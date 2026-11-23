@@ -848,18 +848,18 @@ end
     end
     @test istaskdone(sleeper) && fetch(sleeper)
     foreach(close, windows)
-    @test_throws ArgumentError open_window(headless = true, size = (0, 10))
+    @test_throws ArgumentError open_window(headless = true, software = true, size = (0, 10))
 end
 
 @testset "a window for the length of a function" begin
     kept = nothing
-    result = open_window(; headless = true, size = (16, 8), validation = VALIDATION) do window
+    result = open_window(; headless = true, software = true, size = (16, 8), validation = VALIDATION) do window
         kept = window
         isopen(window) ? :open : :closed
     end
     @test result === :open && !isopen(kept)
     # It is closed when the function throws, too.
-    @test_throws "the body failed" open_window(; headless = true, size = (16, 8)) do window
+    @test_throws "the body failed" open_window(; headless = true, software = true, size = (16, 8)) do window
         kept = window
         error("the body failed")
     end
@@ -869,22 +869,17 @@ end
 @testset "defaults from scoped values" begin
     software_device(window) = (@vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(
         window.physical_device)).deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU
-    only_headless = "software renderer only draws headless windows"
     @test OpenWindows.HEADLESS[] === OpenWindows.SOFTWARE[] === OpenWindows.FRAME_LIMIT[] === nothing
     # Set for a scope, they are the defaults of `open_window`: here, a
     # headless window on the software renderer, without any keyword.
-    window = @with OpenWindows.HEADLESS => true open_window(; size = (16, 8), validation = VALIDATION)
+    window = @with OpenWindows.HEADLESS => true OpenWindows.SOFTWARE => true open_window(;
+        size = (16, 8), validation = VALIDATION)
     @test window.handle == C_NULL && software_device(window)
     close(window)
-    # A keyword wins over the scoped value, which is how this one fails: the
-    # software renderer needs a headless window, on every platform.
-    @with OpenWindows.HEADLESS => true begin
-        @test_throws only_headless open_window(; headless = false, software = true)
-    end
-    @test_throws only_headless open_window(; software = true)
-    @with OpenWindows.SOFTWARE => true begin
-        @test_throws only_headless open_window()
-        window = open_window(; headless = true, size = (16, 8), validation = VALIDATION)
+    # A keyword wins over the scoped value. (The software renderer on screen
+    # is in onscreen.jl.)
+    @with OpenWindows.HEADLESS => false OpenWindows.SOFTWARE => false begin
+        window = open_window(; headless = true, software = true, size = (16, 8), validation = VALIDATION)
         @test window.handle == C_NULL && software_device(window)
         close(window)
     end

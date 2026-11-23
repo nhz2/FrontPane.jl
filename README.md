@@ -611,14 +611,15 @@ point at. The structure only holds the address, so keep those alive with
 ## Testing and precompiling
 
 ```julia
-window = open_window(headless = true, size = (200, 100))
+window = open_window(headless = true, software = true, size = (200, 100))
 feed_button!(window, Buttons.mouse_left, true)
 ...
 image = screenshot(window)      # Matrix{RGBA{N0f8}}
 ```
 
-A headless window needs no display and no GPU: it renders with Lavapipe, a
-software driver that comes with OpenWindows. The driver is given to Vulkan for
+A headless window needs no display. With `software = true` it needs no GPU
+either: it renders with Lavapipe, a software driver that comes with
+OpenWindows. The driver is given to Vulkan for
 that window only; no environment variable is set, and other users of Vulkan
 in the same process do not see it. This needs a Vulkan loader of version
 1.3.234 or newer; with an older one, a software driver installed on the system
@@ -651,7 +652,7 @@ the application, with a scoped value. A keyword wins over a scoped value:
 | Keyword | Scoped value | Default |
 |---|---|---|
 | `headless` | `OpenWindows.HEADLESS` | `false` |
-| `software` | `OpenWindows.SOFTWARE` | the same as `headless` |
+| `software` | `OpenWindows.SOFTWARE` | `false` |
 | `frame_limit` | `OpenWindows.FRAME_LIMIT` | no limit |
 
 After `frame_limit` frames, `should_close(window)` turns `true`, so the
@@ -659,13 +660,10 @@ application's own loop ends. That way a test can run a whole application:
 
 ```julia
 using Base.ScopedValues: @with
-@with OpenWindows.HEADLESS => true OpenWindows.FRAME_LIMIT => 3 begin
+@with OpenWindows.HEADLESS => true OpenWindows.SOFTWARE => true OpenWindows.FRAME_LIMIT => 3 begin
     MyApp.main()                    # calls `open_window()` somewhere inside
 end
 ```
-
-The software renderer only draws headless windows, so `software = true` with
-`headless = false` is an error.
 
 ## How threads are handled
 

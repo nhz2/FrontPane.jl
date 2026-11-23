@@ -479,6 +479,47 @@ function _create_surface!(backend::X11Backend, request::Request)
     return
 end
 
+# A frame of the software renderer is put into the window as an image. Its
+# pixels are 32 bits, B G R and a byte the server does not look at, which is
+# how a 24-bit TrueColor window takes them from a little-endian client. The
+# window has the screen's default visual, as `_create_window!` makes it.
+# XSync waits for the server to have taken the frame; X says nothing about
+# when it reaches the screen, so `_pace_shown!` is not defined here.
+function _show_pixels!(backend::X11Backend, request::Request)
+    id = _window_id(request.handle)
+    haskey(backend.windows, id) || return
+    display = backend.display
+    screen = ccall((:XDefaultScreen, libX11), Cint, (Ptr{Cvoid},), display)
+    visual = ccall((:XDefaultVisual, libX11), Ptr{Cvoid}, (Ptr{Cvoid}, Cint), display, screen)
+    depth = ccall((:XDefaultDepth, libX11), Cint, (Ptr{Cvoid}, Cint), display, screen)
+    width, height = Cuint(request.width), Cuint(request.height)
+    image = ccall((:XCreateImage, libX11), Ptr{Cvoid},
+                  (Ptr{Cvoid}, Ptr{Cvoid}, Cuint, Cint, Cint, Ptr{Cvoid}, Cuint, Cuint, Cint, Cint),
+                  display, visual, depth, 2, 0, request.pixels, width, height, 32, 4 * width)   # ZPixmap
+    if image == C_NULL
+        request.error = "could not make an image of the frame to show"
+        return
+    end
+    # The XImage: bits_per_pixel at 48, then the red, green and blue masks.
+    layout = (unsafe_load(Ptr{Cint}(image + 48)), unsafe_load(Ptr{Culong}(image + 56)),
+              unsafe_load(Ptr{Culong}(image + 64)), unsafe_load(Ptr{Culong}(image + 72)))
+    if layout == (32, 0xff0000, 0x00ff00, 0x0000ff)
+        unsafe_store!(Ptr{Cint}(image + 24), 0)         # byte_order: LSBFirst, as the pixels are
+        gc = ccall((:XDefaultGC, libX11), Ptr{Cvoid}, (Ptr{Cvoid}, Cint), display, screen)
+        ccall((:XPutImage, libX11), Cint,
+              (Ptr{Cvoid}, XID, Ptr{Cvoid}, Ptr{Cvoid}, Cint, Cint, Cint, Cint, Cuint, Cuint),
+              display, id, gc, image, 0, 0, 0, 0, width, height)
+    else
+        request.error = "the X server's windows take pixels in a layout the software renderer " *
+                        "does not draw ($(layout[1]) bits)"
+    end
+    # The pixels are not Xlib's to free, only the XImage around them.
+    unsafe_store!(Ptr{Ptr{Cvoid}}(image + 16), C_NULL)
+    ccall((:XFree, libX11), Cint, (Ptr{Cvoid},), image)
+    ccall((:XSync, libX11), Cint, (Ptr{Cvoid}, Cint), display, 0)
+    return
+end
+
 # Names in the cursor theme, then the shape in the classic cursor font to fall back on.
 const X11_CURSORS = (
     (("default", "left_ptr"), 68),              # arrow

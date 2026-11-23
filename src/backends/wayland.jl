@@ -129,7 +129,10 @@ end
 const WL_DISPLAY_GET_REGISTRY = 1
 const WL_REGISTRY_BIND = 0
 const WL_COMPOSITOR_CREATE_SURFACE = 0
-const WL_SURFACE_DESTROY, WL_SURFACE_FRAME, WL_SURFACE_COMMIT, WL_SURFACE_SET_BUFFER_SCALE = 0, 3, 6, 8
+const WL_SURFACE_DESTROY, WL_SURFACE_ATTACH, WL_SURFACE_DAMAGE, WL_SURFACE_FRAME = 0, 1, 2, 3
+const WL_SURFACE_COMMIT, WL_SURFACE_SET_BUFFER_SCALE = 6, 8
+const WL_SHM_CREATE_POOL, WL_SHM_POOL_CREATE_BUFFER, WL_SHM_POOL_DESTROY, WL_BUFFER_DESTROY = 0, 0, 1, 0
+const WL_SHM_FORMAT_XRGB8888 = 1        # B G R X in memory; every compositor has it
 const WL_SEAT_GET_POINTER, WL_SEAT_GET_KEYBOARD = 0, 1
 const WL_POINTER_SET_CURSOR, WL_POINTER_RELEASE, WL_KEYBOARD_RELEASE = 0, 1, 0
 const WL_DATA_DEVICE_MANAGER_CREATE_DATA_SOURCE, WL_DATA_DEVICE_MANAGER_GET_DATA_DEVICE = 0, 1
@@ -171,10 +174,20 @@ const WAYLAND_CURSOR_SHAPES = (
 # that has events, and handed back by it with every one of them.
 const WL_REGISTRY, WL_WM_BASE, WL_XDG_SURFACE, WL_TOPLEVEL, WL_SURFACE, WL_FRACTIONAL_SCALE = 1, 2, 3, 4, 5, 6
 const WL_SEAT, WL_POINTER, WL_KEYBOARD, WL_DATA_DEVICE, WL_DATA_OFFER, WL_DATA_SOURCE = 7, 8, 9, 10, 11, 12
-const WL_DECORATION, WL_FRAME, WL_LOCKED_POINTER, WL_RELATIVE_POINTER = 13, 14, 15, 16
+const WL_DECORATION, WL_FRAME, WL_LOCKED_POINTER, WL_RELATIVE_POINTER, WL_BUFFER = 13, 14, 15, 16, 17
 
 # ---------------------------------------------------------------------------
 # State.
+
+# Shared memory that frames of the software renderer are handed to the
+# compositor in (`_show_pixels!`), used again once the compositor releases it.
+mutable struct WaylandFrame
+    const buffer::Ptr{Cvoid}            # the wl_buffer
+    const memory::Ptr{Cvoid}
+    const width::Int
+    const height::Int
+    busy::Bool                          # the compositor has it
+end
 
 mutable struct WaylandWindow
     const surface::Ptr{Cvoid}           # the wl_surface, which is also the handle
@@ -192,6 +205,7 @@ mutable struct WaylandWindow
     suspended::Bool
     configured::Bool                    # the compositor has said how it wants the window
     frame_callback::Ptr{Cvoid}          # answers when the compositor has taken the last frame; null once it has
+    const frames::Vector{WaylandFrame}  # what the software renderer's frames are shown from
     cursor::Cursor
     # The lock of the mouse, while the application wants it: the
     # zwp_locked_pointer_v1, and whether the compositor has it in effect.
@@ -216,6 +230,7 @@ mutable struct WaylandBackend <: Backend
     data_device_manager::Ptr{Cvoid}
     pointer_constraints::Ptr{Cvoid}
     relative_pointer_manager::Ptr{Cvoid}
+    shm::Ptr{Cvoid}                     # shared memory, for frames of the software renderer
     compositor_version::UInt32
     # The interfaces that are not part of libwayland.
     const interfaces::Dict{String,Ptr{Cvoid}}
@@ -319,6 +334,13 @@ function _wl_event!(backend::WaylandBackend, kind::Int, proxy::Ptr{Cvoid}, opcod
             factor = max(_arg_int(arguments, 1), Int32(1))
             _wl_send(proxy, WL_SURFACE_SET_BUFFER_SCALE, _wl_int(factor))
             _wl_apply_size!(window, window.width, window.height, Int32(120) * factor)
+        end
+    elseif kind == WL_BUFFER
+        # The compositor is done with a frame of the software renderer.
+        if opcode == 0
+            for window in values(backend.windows), frame in window.frames
+                frame.buffer == proxy && (frame.busy = false)
+            end
         end
     elseif kind == WL_FRAME
         # The compositor has taken the frame and is ready for the next one.
@@ -429,6 +451,8 @@ function _wl_global!(backend::WaylandBackend, name::UInt32, interface::String, v
         backend.pointer_constraints = extension(1)
     elseif interface == "zwp_relative_pointer_manager_v1"
         backend.relative_pointer_manager = extension(1)
+    elseif interface == "wl_shm"
+        backend.shm = bind(_wl_core_interface(:wl_shm_interface), 1)
     end
     return
 end
@@ -822,7 +846,7 @@ function _start_backend(::Type{WaylandBackend}, platform::Platform)
         error("could not create a pipe")
     backend = WaylandBackend(display, ccall((:wl_display_get_fd, libwayland), Cint, (Ptr{Cvoid},), display),
         pipe[][1], pipe[][2], C_NULL, C_NULL, C_NULL, C_NULL, C_NULL, C_NULL, C_NULL, C_NULL, C_NULL,
-        C_NULL, C_NULL, 0, _wayland_interfaces(), Dict{Ptr{Cvoid},WaylandWindow}(),
+        C_NULL, C_NULL, C_NULL, 0, _wayland_interfaces(), Dict{Ptr{Cvoid},WaylandWindow}(),
         C_NULL, C_NULL, nothing, 0, C_NULL, false,
         C_NULL, nothing, ccall((:xkb_context_new, libxkbcommon), Ptr{Cvoid}, (Cint,), 0), C_NULL, C_NULL,
         C_NULL, C_NULL, 0, 0, 0, "", 0, 0,
@@ -942,7 +966,7 @@ function _create_window!(backend::WaylandBackend, platform::Platform, request::R
     inbox = request.inbox::Inbox
     window = WaylandWindow(surface, xdg_surface, toplevel, decoration, viewport, fractional_scale, inbox,
                            request.width, request.height, 120, request.width, request.height,
-                           false, false, C_NULL, Cursors.arrow, C_NULL, false)
+                           false, false, C_NULL, WaylandFrame[], Cursors.arrow, C_NULL, false)
     backend.windows[surface] = window
     _wl_apply_size!(window, window.width, window.height, window.scale)
     # A first commit with nothing to show asks the compositor how it wants the
@@ -964,6 +988,8 @@ function _destroy_window!(backend::WaylandBackend, platform::Platform, handle::P
     window.frame_callback == C_NULL ||
         ccall((:wl_proxy_destroy, libwayland), Cvoid, (Ptr{Cvoid},), window.frame_callback)
     window.frame_callback = C_NULL
+    foreach(_wl_destroy_frame, window.frames)
+    empty!(window.frames)
     _wl_destroy(window.locked_pointer, ZWP_LOCKED_POINTER_DESTROY)
     window.locked_pointer = C_NULL
     _wl_destroy(window.fractional_scale, WP_FRACTIONAL_SCALE_DESTROY)
@@ -991,6 +1017,91 @@ function _frame_pending(backend::WaylandBackend, handle::Ptr{Cvoid})
     window = get(backend.windows, handle, nothing)
     return window !== nothing && window.frame_callback != C_NULL
 end
+
+# A frame of the software renderer goes to the compositor in shared memory,
+# attached to the surface as a swapchain's images are: the viewport or the
+# buffer scale sets the size it is shown at, and the frame callback of
+# `_frame_begins` says when it has been taken. The compositor says when it is
+# done with the memory, which then takes a later frame: there are as many
+# pieces as the compositor holds on to at once, two or three.
+function _show_pixels!(backend::WaylandBackend, request::Request)
+    window = get(backend.windows, request.handle, nothing)
+    window === nothing && return
+    if backend.shm == C_NULL
+        request.error = "the Wayland compositor offers no shared memory (wl_shm) to show frames in"
+        return
+    end
+    width, height = Int(request.width), Int(request.height)
+    # A frame drawn for a scale the window no longer has (it moved to another
+    # screen meanwhile) is left out: a buffer must be a whole multiple of the
+    # buffer scale, or the compositor ends the connection.
+    factor = window.viewport == C_NULL ? cld(Int(window.scale), 120) : 1
+    (width % factor == 0 && height % factor == 0) || return
+    # Memory of another size is of no use any more, once it is free.
+    filter!(window.frames) do frame
+        (frame.busy || (frame.width, frame.height) == (width, height)) && return true
+        _wl_destroy_frame(frame)
+        return false
+    end
+    index = findfirst(frame -> !frame.busy, window.frames)
+    frame = if index === nothing
+        created = _wl_create_frame(backend, width, height)
+        if created === nothing
+            request.error = "could not make shared memory for a frame"
+            return
+        end
+        push!(window.frames, created)
+        created
+    else
+        window.frames[index]
+    end
+    unsafe_copyto!(Ptr{UInt8}(frame.memory), Ptr{UInt8}(request.pixels), 4 * width * height)
+    frame.busy = true
+    surface = window.surface
+    _wl_send(surface, WL_SURFACE_ATTACH, _wl_object(frame.buffer), _wl_int(0), _wl_int(0))
+    _wl_send(surface, WL_SURFACE_DAMAGE, _wl_int(0), _wl_int(0),
+             _wl_int(typemax(Int32)), _wl_int(typemax(Int32)))
+    _wl_send(surface, WL_SURFACE_COMMIT)
+    ccall((:wl_display_flush, libwayland), Cint, (Ptr{Cvoid},), backend.display)
+    return
+end
+
+function _wl_create_frame(backend::WaylandBackend, width::Int, height::Int)
+    size = 4 * width * height
+    # A file with no name, where the compositor's socket is: what there is on
+    # every system (`memfd_create` needs glibc 2.27).
+    directory = get(ENV, "XDG_RUNTIME_DIR", "")
+    path = Vector{UInt8}(joinpath(isempty(directory) ? tempdir() : directory, "openwindows-XXXXXX"))
+    push!(path, 0x00)
+    fd = ccall(:mkostemp, Cint, (Ptr{UInt8}, Cint), path, 0o2000000)       # O_CLOEXEC
+    fd < 0 && return nothing
+    ccall(:unlink, Cint, (Ptr{UInt8},), path)
+    try
+        ccall(:ftruncate, Cint, (Cint, Int64), fd, size) == 0 || return nothing
+        memory = ccall(:mmap, Ptr{Cvoid}, (Ptr{Cvoid}, Csize_t, Cint, Cint, Cint, Int64),
+                       C_NULL, size, 0x3, 0x1, fd, 0)                # read and write, shared
+        memory == Ptr{Cvoid}(typemax(UInt)) && return nothing
+        # libwayland sends a copy of the descriptor; this one is closed below.
+        pool = _wl_send(backend.shm, WL_SHM_CREATE_POOL, WL_NEW, _wl_int(fd), _wl_int(size);
+                        interface = _wl_core_interface(:wl_shm_pool_interface))
+        buffer = _wl_listen(_wl_send(pool, WL_SHM_POOL_CREATE_BUFFER, WL_NEW, _wl_int(0), _wl_int(width),
+            _wl_int(height), _wl_int(4 * width), _wl_uint(WL_SHM_FORMAT_XRGB8888);
+            interface = _wl_core_interface(:wl_buffer_interface)), WL_BUFFER)
+        _wl_destroy(pool, WL_SHM_POOL_DESTROY)              # the buffer keeps the memory
+        return WaylandFrame(buffer, memory, width, height, false)
+    finally
+        ccall(:close, Cint, (Cint,), fd)
+    end
+end
+
+function _wl_destroy_frame(frame::WaylandFrame)
+    _wl_destroy(frame.buffer, WL_BUFFER_DESTROY)
+    ccall(:munmap, Cint, (Ptr{Cvoid}, Csize_t), frame.memory, 4 * frame.width * frame.height)
+    return
+end
+
+# `_after_present` has waited for the frame callback.
+_pace_shown!(::WaylandBackend, handle::Ptr{Cvoid}) = true
 
 function _wait_readable(backend::WaylandBackend, milliseconds::Integer)
     ccall((:wl_display_flush, libwayland), Cint, (Ptr{Cvoid},), backend.display)

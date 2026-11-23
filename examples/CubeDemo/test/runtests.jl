@@ -19,7 +19,7 @@ using Base.ScopedValues: @with
 clip(m, x, y, z) = (p = m * SVector(x, y, z, 1); p[1:3] / p[4])
 
 @testset "CubeDemo" begin
-    window = open_window(; headless = true, size = (800, 600))
+    window = open_window(; headless = true, software = true, size = (800, 600))
     app = App(window)
     state = app.state
     at = layout(window)
@@ -168,6 +168,6 @@ clip(m, x, y, z) = (p = m * SVector(x, y, z, 1); p[1:3] / p[4])
 
     @testset "the program" begin
         # The whole thing, as `main` runs it, for a few frames.
-        @test (@with OpenWindows.HEADLESS => true OpenWindows.FRAME_LIMIT => 3 CubeDemo.main()) == 0
+        @test (@with OpenWindows.HEADLESS => true OpenWindows.SOFTWARE => true OpenWindows.FRAME_LIMIT => 3 CubeDemo.main()) == 0
     end
 end

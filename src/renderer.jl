@@ -156,6 +156,9 @@ mutable struct Target
     const render_finished::Vector{VkSemaphore}
     stale::Bool      # the swapchain must be rebuilt before the next frame
     rendered::Bool   # offscreen only: the color image holds a finished frame
+    # An on-screen window that the software renderer draws: where each frame
+    # is copied to, for the window system to show (`_show_frame!`).
+    readback::Union{Nothing,HostBuffer}
 end
 
 mutable struct Texture
@@ -199,6 +202,8 @@ Base.@kwdef mutable struct Graphics <: AbstractGraphics
     texture_samplers::Dict{NTuple{3,Bool},VkSampler} = Dict{NTuple{3,Bool},VkSampler}()
     max_anisotropy::Float32 = 1
     upload_commands::VkCommandBuffer = C_NULL   # for filling textures, between or during frames
+    show_due::UInt64 = 0                        # `_show_frame!`: when the next frame may be shown,
+    show_paced::Bool = false                    # unless the window system paced the last one
 end
 
 # ---------------------------------------------------------------------------
@@ -512,8 +517,10 @@ function _baseline_missing(physical_device::VkPhysicalDevice)
     return missing_features
 end
 
-# Returns (physical_device, queue_family_index) for the best usable device.
-function _pick_device(g::Graphics, software::Bool, extensions::Vector{String})
+# Returns (physical_device, queue_family_index, seen) for the best usable
+# device, where `seen` lists every device with why it will not do. The device
+# is null if none will.
+function _find_device(g::Graphics, software::Bool, extensions::Vector{String})
     instance, surface = g.instance, g.surface
     best, best_family, best_rank = VkPhysicalDevice(C_NULL), -1, -1
     seen = String[]         # every device, with why it will not do
@@ -540,7 +547,11 @@ function _pick_device(g::Graphics, software::Bool, extensions::Vector{String})
             best, best_family, best_rank = physical_device, family, rank
         end
     end
-    best_rank < 0 && error(
+    return best, best_family, seen
+end
+
+@noinline function _no_device_error(software::Bool, seen::Vector{String})
+    error(
         "no usable Vulkan " * (software ? "software renderer" : "device") * " was found" *
         (isempty(seen) ? "." : " among: " * join(seen, "; ") * ".") *
         "\nOpenWindows needs Vulkan 1.3 with a few of its features, and the extensions that were asked for." *
@@ -549,7 +560,6 @@ function _pick_device(g::Graphics, software::Bool, extensions::Vector{String})
         (!Sys.isapple() || software ? "" :
             "\nOn macOS, drawing with the GPU goes through MoltenVK, which comes with " *
             "OpenWindows; it could not be loaded, or this Mac's GPU is not supported."))
-    return best, best_family
 end
 
 function _pick_surface_format(physical_device::VkPhysicalDevice, surface::VkSurfaceKHR)
@@ -1050,7 +1060,7 @@ function _create_target(w, width::Int, height::Int, old::Union{Nothing,Target})
         swapchain == C_NULL && return nothing
     end
     target = Target(width, height, swapchain, VkImage[], C_NULL, VkImageView[], C_NULL, C_NULL,
-                    C_NULL, VkSemaphore[], false, false)
+                    C_NULL, VkSemaphore[], false, false, nothing)
     try
         color_memory = VkDeviceMemory(C_NULL)
         if offscreen
@@ -1070,7 +1080,10 @@ function _create_target(w, width::Int, height::Int, old::Union{Nothing,Target})
         # The fields above are constant; a target that is complete replaces the draft.
         target = Target(width, height, swapchain, target.color_images, color_memory,
                         target.color_views, depth_image, depth_memory, depth_view,
-                        target.render_finished, false, false)
+                        target.render_finished, false, false, nothing)
+        if offscreen && w.handle != C_NULL
+            target.readback = HostBuffer(g, 4 * width * height, VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+        end
         if !offscreen
             for _ in target.color_views
                 push!(target.render_finished, _create_semaphore(device))
@@ -1100,6 +1113,8 @@ function _destroy(g::Graphics, target::Target)
     for semaphore in target.render_finished
         vkDestroySemaphore(device, semaphore, C_NULL)
     end
+    target.readback === nothing || _destroy(g, target.readback)
+    target.readback = nothing
     # Not called without one: with no swapchain extension enabled (headless),
     # the function does not exist for this device.
     target.swapchain == C_NULL || vkDestroySwapchainKHR(device, target.swapchain, C_NULL)
@@ -1483,6 +1498,16 @@ function _end_frame!(w, image_index::Int)
             _transition!(cmd, image, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT)
+            readback = target.readback
+            if readback !== nothing
+                vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer, 1,
+                                       Ref(_whole_image(target.width, target.height)))
+                # For the CPU to read once the frame's fence has been signaled.
+                barrier = Ref(@vkstruct VkMemoryBarrier(srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                                                        dstAccessMask = VK_ACCESS_HOST_READ_BIT))
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
+                                     1, barrier, 0, C_NULL, 0, C_NULL)
+            end
         end
         @vkcheck vkEndCommandBuffer(cmd)
         if onscreen
@@ -1515,6 +1540,48 @@ function _end_frame!(w, image_index::Int)
     _wait_fence(w, slot)
     # Only now for the display, and that wait has a limit of its own.
     onscreen && _after_present(w.handle)
+    target.readback === nothing || _show_frame!(w, target)
+    return
+end
+
+# How often the frames of the software renderer are shown, at most, where the
+# window system does not say when it is ready for the next one (as it does
+# for a swapchain): an application whose frames are quick would otherwise
+# draw far more than are seen.
+const SHOW_INTERVAL_NS = 16_666_667        # 60 a second
+
+# Hand the frame that was copied to `target.readback` to the window system,
+# and wait until it is ready for the next one, as `vkQueuePresentKHR` and
+# `_after_present` do for a swapchain.
+function _show_frame!(w, target::Target)
+    g = w.graphics
+    platform = PLATFORM[]::Platform
+    # The window system did not pace the last frame: hold this one back until
+    # it is due. The thread sleeps, as it would in the driver with a GPU: a
+    # task's `sleep` is too coarse to keep a steady 60 a second.
+    g.show_paced || _sleep_ns(Int64(g.show_due) - Int64(time_ns()))
+    readback = target.readback::HostBuffer
+    _before_present(w.handle)
+    _request(platform, :show; handle = w.handle, width = target.width,
+             height = target.height, pixels = readback.pointer)
+    @atomic w.inbox.presented = _pack_size(target.width, target.height)
+    @atomic w.inbox.frames += 1
+    # Frames are due at even intervals, whatever the time it took to draw and
+    # to show this one, unless that was more than an interval.
+    g.show_due = max(g.show_due + SHOW_INTERVAL_NS, time_ns())
+    _after_present(w.handle)
+    g.show_paced = (@atomic platform.state) === :running && _pace_shown!(platform.backend::Backend, w.handle)
+    return
+end
+
+# Put the thread to sleep, letting the garbage collector run meanwhile.
+function _sleep_ns(ns::Int64)
+    ns <= 0 && return
+    @static if Sys.iswindows()
+        @ccall gc_safe = true "kernel32".Sleep(((ns + 999_999) ÷ 1_000_000)::UInt32)::Cvoid
+    else
+        @ccall gc_safe = true usleep((ns ÷ 1000)::Cuint)::Cint
+    end
     return
 end
 

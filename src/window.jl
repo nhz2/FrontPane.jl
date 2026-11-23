@@ -161,18 +161,20 @@ function Base.show(io::IO, window::Window)
 end
 
 # Some of `open_window`'s defaults can be set for a scope, so that a test or a
-# precompile workload can make every window an application opens headless
-# without a keyword passed through it. A keyword wins over a scoped value.
+# precompile workload can make every window an application opens headless,
+# drawn by the software renderer, without a keyword passed through it. A keyword wins over a scoped value.
 
 """
     OpenWindows.HEADLESS
 
 The default of `open_window`'s `headless` keyword, a
 `ScopedValue{Union{Nothing,Bool}}`. Where it is not set, `headless` is `false`.
+With [`OpenWindows.SOFTWARE`](@ref), it makes every window an application
+opens one that a test can use, with no display and no GPU:
 
 ```julia
 using Base.ScopedValues: @with
-@with OpenWindows.HEADLESS => true begin
+@with OpenWindows.HEADLESS => true OpenWindows.SOFTWARE => true begin
     app = MyApp()            # opens its window with `open_window()`
     ...
 end
@@ -184,8 +186,8 @@ const HEADLESS = ScopedValue{Union{Nothing,Bool}}(nothing)
     OpenWindows.SOFTWARE
 
 The default of `open_window`'s `software` keyword, a
-`ScopedValue{Union{Nothing,Bool}}`. Where it is not set, `software` is the same
-as `headless`. See [`OpenWindows.HEADLESS`](@ref).
+`ScopedValue{Union{Nothing,Bool}}`. Where it is not set, `software` is `false`.
+See [`OpenWindows.HEADLESS`](@ref).
 """
 const SOFTWARE = ScopedValue{Union{Nothing,Bool}}(nothing)
 
@@ -212,12 +214,17 @@ closes it for you.
 - `headless = false`: do not create an on-screen window. Everything is drawn to an image that [`screenshot`](@ref)
   can read back, and the only events are the ones fed in with
   [`feed_button!`](@ref), [`feed_text!`](@ref), [`feed_motion!`](@ref),
-  [`feed_scroll!`](@ref) and [`feed_close!`](@ref). Use this for tests and
-  precompile workloads; it needs no display.
-- `software = headless`: render on the CPU with Lavapipe (it comes with
+  [`feed_scroll!`](@ref) and [`feed_close!`](@ref). It needs no display.
+- `software = false`: render on the CPU with Lavapipe (it comes with
   OpenWindows) instead of on a GPU, so no graphics hardware or driver is
-  needed. Only for headless windows: `software = true` with `headless = false`
-  is an error.
+  needed. An on-screen window drawn this way has each frame copied to it by
+  the CPU, which is much slower than a GPU showing it.
+
+  The two do not depend on each other. Tests and precompile workloads want
+  both, `headless = true, software = true`: no display and no GPU.
+
+  An on-screen window is also drawn this way, with a warning, when no GPU has
+  what OpenWindows needs (see "What every window has" below).
 - `frame_limit = nothing`: after this many calls to [`done_drawing!`](@ref),
   [`should_close`](@ref) turns `true`, so that the application's loop ends.
   For running an application's `main` in a test: `nothing` is no limit.
@@ -290,7 +297,7 @@ scope, with [`OpenWindows.HEADLESS`](@ref), [`OpenWindows.SOFTWARE`](@ref) and
 function open_window(; title::String = "OpenWindows",
                      size::Tuple{Integer,Integer} = (1280, 720),
                      headless::Bool = something(HEADLESS[], false),
-                     software::Bool = something(SOFTWARE[], headless),
+                     software::Bool = something(SOFTWARE[], false),
                      frame_limit::Union{Nothing,Integer} = FRAME_LIMIT[],
                      background::Colorant = RGBA{Float32}(0, 0, 0, 1),
                      font::Font = default_font(),
@@ -302,9 +309,6 @@ function open_window(; title::String = "OpenWindows",
                      vulkan_version::VersionNumber = v"1.3") where {F}
     width, height = Int(size[1]), Int(size[2])
     (width > 0 && height > 0) || throw(ArgumentError("the window size must be positive, got $size"))
-    (software && !headless) && throw(ArgumentError(
-        "the software renderer only draws headless windows, but `open_window` got `software = true` " *
-        "and `headless = false` (see `OpenWindows.SOFTWARE` and `OpenWindows.HEADLESS`)"))
     (frame_limit === nothing || frame_limit >= 1) ||
         throw(ArgumentError("the frame limit must be positive, got $frame_limit"))
     frames_left = frame_limit === nothing ? typemax(Int) : Int(frame_limit)
@@ -381,16 +385,30 @@ function _open_window(title::String, width::Int, height::Int, headless::Bool, so
         if platform !== nothing
             handle = _request(platform, :create; title, width, height, inbox).handle
         end
+        # The software renderer draws offscreen, also for a window on the
+        # screen: its frames are copied there (see `_show_frame!`).
+        swapchain = platform !== nothing && !software
         _create_instance!(graphics, title,
-            union(platform === nothing ? String[] : platform.vulkan_extensions, instance_extensions),
+            union(swapchain ? platform.vulkan_extensions : String[], instance_extensions),
             validation, software, version)
-        if platform !== nothing
+        if swapchain
             graphics.surface = VkSurfaceKHR(
                 _request(platform, :surface; handle, instance = graphics.instance).surface)
             pushfirst!(device_extensions, "VK_KHR_swapchain")
         end
+        physical_device, family, seen = _find_device(graphics, software, device_extensions)
+        if physical_device == C_NULL && swapchain
+            # No GPU will do. Start over with the software renderer.
+            _warn_software_fallback(seen)
+            _release!(graphics)
+            graphics = Graphics()
+            software = true
+            filter!(!=("VK_KHR_swapchain"), device_extensions)
+            _create_instance!(graphics, title, instance_extensions, validation, software, version)
+            physical_device, family, seen = _find_device(graphics, software, device_extensions)
+        end
+        physical_device == C_NULL && _no_device_error(software, seen)
         offscreen = graphics.surface == C_NULL
-        physical_device, family = _pick_device(graphics, software, device_extensions)
         graphics.physical_device = physical_device
         configure_device === nothing ||
             _add_request!(device_extensions, basic, chain, configure_device(physical_device))
@@ -403,8 +421,10 @@ function _open_window(title::String, width::Int, height::Int, headless::Bool, so
         device = graphics.device = _create_device(physical_device, family, device_extensions,
                                                   basic[], chain)
         queue = graphics.queue = @vkout VkQueue vkGetDeviceQueue(device, family, 0)
-        color_format = offscreen ? VK_FORMAT_R8G8B8A8_SRGB :
-                       _pick_surface_format(physical_device, graphics.surface)
+        # A frame that is copied to a window is laid out as the window systems
+        # take one: B G R and a byte they do not look at (see `_show_pixels!`).
+        color_format = !offscreen ? _pick_surface_format(physical_device, graphics.surface) :
+                       handle != C_NULL ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_R8G8B8A8_SRGB
         depth_format = _pick_depth_format(physical_device)
         _create_gui_objects!(graphics, family, color_format, depth_format)
         properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(physical_device)
@@ -434,6 +454,14 @@ function _open_window(title::String, width::Int, height::Int, headless::Bool, so
     # application that waits for an event before drawing would wait forever.
     _start_events!(inbox)
     return window
+end
+
+@noinline function _warn_software_fallback(seen::Vector{String})
+    message = "OpenWindows: no graphics device has what OpenWindows needs, so this window is drawn " *
+              "on the CPU with the software renderer, which is much slower."
+    Sys.isapple() && (message *= " On macOS, MoltenVK gives a GPU bufferDeviceAddress only from macOS 13 on.")
+    @warn message devices = join(seen, "; ")
+    return
 end
 
 function _retire_inbox!(inbox::Inbox)
@@ -1734,7 +1762,7 @@ sRGB-encoded like any other `Colors.jl` color.
 """
 function screenshot(window::Window)
     _check_open(window)
-    window.graphics.surface == C_NULL || throw(ArgumentError(
+    window.handle == C_NULL || throw(ArgumentError(
         "`screenshot` is only available for windows opened with `headless = true`"))
     return _read_pixels(window)
 end

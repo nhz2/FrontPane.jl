@@ -259,7 +259,8 @@ mutable struct CocoaWindow
     const view::id                  # its content view, an OpenWindowsView
     const delegate::id              # an OpenWindowsWindowDelegate
     const inbox::Inbox
-    layer::id                       # the CAMetalLayer, once there is a surface
+    layer::id                       # the CAMetalLayer, once there is a surface, or the
+                                    # CALayer that frames are copied to (`_show_pixels!`)
     tracking_area::id
     cursor::id                      # the NSCursor to show over the window
     const pressed::Vector{Bool}     # by button number: what is held down
@@ -1394,6 +1395,68 @@ function _create_surface!(backend::CocoaBackend, request::Request)
         else
             request.error = "could not create a Vulkan surface for the window (VkResult $code)"
         end
+    end
+    return
+end
+
+# 32-bit pixels, little-endian, the top byte not looked at: B G R X in memory.
+const kCGImageAlphaNoneSkipFirst = UInt32(6)
+const kCGBitmapByteOrder32Little = UInt32(2 << 12)
+const kCGRenderingIntentDefault = Int32(0)
+
+# A frame drawn by the software renderer becomes the contents of the view's
+# layer: a plain CALayer, which shows an image as it is given, stretched to
+# the view until the next frame, of the new size, comes after a resize. The
+# pixels are copied, as the renderer reuses its buffer for the next frame.
+function _show_pixels!(backend::CocoaBackend, request::Request)
+    w = get(backend.windows, request.handle, nothing)
+    w === nothing && return         # closed in the meantime
+    @autoreleasepool begin
+        # The view may have a Metal layer: when no GPU would do, the window
+        # was given one before the software renderer took over.
+        metal = _objc_class("CAMetalLayer")
+        if w.layer == nil || (metal != nil && (@msg BOOL w.layer "isKindOfClass:" id => metal) == YES)
+            Libdl.dlopen(QUARTZ_CORE)
+            layer = @msg id _objc_class("CALayer") "layer"
+            if layer == nil
+                request.error = "could not give the window a layer to show frames in"
+                return
+            end
+            @msg Cvoid layer "setContentsScale:" Cdouble => (@msg Cdouble w.window "backingScaleFactor")
+            @msg Cvoid layer "setOpaque:" BOOL => YES
+            @msg Cvoid w.view "setLayer:" id => layer
+            @msg Cvoid w.view "setWantsLayer:" BOOL => YES
+            w.layer = layer         # the view keeps it alive
+        end
+        width, height = Int(request.width), Int(request.height)
+        data = ccall((:CFDataCreate, CORE_FOUNDATION), Ptr{Cvoid}, (Ptr{Cvoid}, Ptr{Cvoid}, Clong),
+                     C_NULL, request.pixels, 4 * width * height)
+        provider = ccall((:CGDataProviderCreateWithCFData, CORE_GRAPHICS), Ptr{Cvoid}, (Ptr{Cvoid},), data)
+        space = ccall((:CGColorSpaceCreateWithName, CORE_GRAPHICS), Ptr{Cvoid}, (Ptr{Cvoid},),
+                      _objc_constant(CORE_GRAPHICS, :kCGColorSpaceSRGB))
+        image = ccall((:CGImageCreate, CORE_GRAPHICS), Ptr{Cvoid},
+                      (Csize_t, Csize_t, Csize_t, Csize_t, Csize_t, Ptr{Cvoid}, UInt32, Ptr{Cvoid},
+                       Ptr{Cdouble}, Bool, Int32),
+                      width, height, 8, 32, 4 * width, space,
+                      kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little, provider,
+                      C_NULL, false, kCGRenderingIntentDefault)
+        space == C_NULL || ccall((:CGColorSpaceRelease, CORE_GRAPHICS), Cvoid, (Ptr{Cvoid},), space)
+        provider == C_NULL || ccall((:CGDataProviderRelease, CORE_GRAPHICS), Cvoid, (Ptr{Cvoid},), provider)
+        data == C_NULL || ccall((:CFRelease, CORE_FOUNDATION), Cvoid, (Ptr{Cvoid},), data)
+        if image == C_NULL
+            request.error = "could not make an image of the frame to show"
+            return
+        end
+        # Without animation: a layer fades between old and new contents by default.
+        transaction = _objc_class("CATransaction")
+        @msg Cvoid transaction "begin"
+        @msg Cvoid transaction "setDisableActions:" BOOL => YES
+        @msg Cvoid w.layer "setContents:" id => image        # the layer keeps the image
+        @msg Cvoid transaction "commit"
+        # Shown now, rather than when the run loop next goes round: the task
+        # that draws may be keeping this thread busy.
+        @msg Cvoid transaction "flush"
+        ccall((:CGImageRelease, CORE_GRAPHICS), Cvoid, (Ptr{Cvoid},), image)
     end
     return
 end

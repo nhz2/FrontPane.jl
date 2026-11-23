@@ -9,7 +9,7 @@ using Test
 using Base.ScopedValues: @with
 
 # Every window the gallery opens, the second one too, is headless.
-@with OpenWindows.HEADLESS => true @testset "Gallery" begin
+@with OpenWindows.HEADLESS => true OpenWindows.SOFTWARE => true @testset "Gallery" begin
     window = open_window(; size = (1000, 700))
     app = App(window)
     state = app.state

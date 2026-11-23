@@ -1,6 +1,6 @@
 # Shared by the test files.
 
-headless(; kwargs...) = open_window(; headless = true, validation = VALIDATION, kwargs...)
+headless(; kwargs...) = open_window(; headless = true, software = true, validation = VALIDATION, kwargs...)
 
 const WHITE = RGBA(1, 1, 1, 1)
 

@@ -12,6 +12,8 @@
 const user32 = "user32"
 const kernel32 = "kernel32"
 const imm32 = "imm32"
+const gdi32 = "gdi32"
+const dwmapi = "dwmapi"
 
 const HWND = Ptr{Cvoid}
 
@@ -565,6 +567,45 @@ function _create_surface!(backend::Win32Backend, request::Request)
     end
     return
 end
+
+struct BITMAPINFOHEADER
+    biSize::UInt32
+    biWidth::Int32
+    biHeight::Int32                 # negative: the top row comes first
+    biPlanes::UInt16
+    biBitCount::UInt16
+    biCompression::UInt32           # BI_RGB, 0: 32-bit pixels are B G R and a byte that is not used
+    biSizeImage::UInt32
+    biXPelsPerMeter::Int32
+    biYPelsPerMeter::Int32
+    biClrUsed::UInt32
+    biClrImportant::UInt32
+end
+
+# A frame of the software renderer is copied into the window's client area.
+function _show_pixels!(backend::Win32Backend, request::Request)
+    hwnd = request.handle
+    haskey(backend.windows, hwnd) || return
+    width, height = Int32(request.width), Int32(request.height)
+    header = Ref(BITMAPINFOHEADER(40, width, -height, 1, 32, 0, 0, 0, 0, 0, 0))
+    dc = ccall((:GetDC, user32), Ptr{Cvoid}, (HWND,), hwnd)
+    if dc == C_NULL
+        request.error = _win32_error("getting the window's device context")
+        return
+    end
+    lines = ccall((:SetDIBitsToDevice, gdi32), Cint,
+                  (Ptr{Cvoid}, Cint, Cint, UInt32, UInt32, Cint, Cint, UInt32, UInt32, Ptr{Cvoid},
+                   Ptr{BITMAPINFOHEADER}, UInt32),
+                  dc, 0, 0, width, height, 0, 0, 0, height, request.pixels, header, 0)  # DIB_RGB_COLORS
+    ccall((:ReleaseDC, user32), Cint, (HWND, Ptr{Cvoid}), hwnd, dc)
+    lines == 0 && (request.error = _win32_error("showing a frame in the window"))
+    return
+end
+
+# Wait for the desktop window manager to compose the screen once more, which
+# it does once per refresh of the display, taking the frame in.
+_pace_shown!(::Win32Backend, handle::Ptr{Cvoid}) =
+    (@ccall gc_safe = true dwmapi.DwmFlush()::Int32) == 0
 
 # The numbers of the system's cursors: arrow, text, hand, crosshair, and the
 # two-headed arrows.

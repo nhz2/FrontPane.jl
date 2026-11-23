@@ -4,6 +4,28 @@
 # An on-screen window's clock: real time since it opened, in nanoseconds.
 clock(window) = OpenWindows._clock(window.inbox)
 
+@testset "on-screen window drawn by the software renderer" begin
+    # Also what is used where no GPU has what OpenWindows needs.
+    window = open_window(; title = "OpenWindows software test", size = (160, 120), software = true,
+                         validation = VALIDATION)
+    try
+        properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(window.physical_device)
+        @test properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU
+        @test window.handle != C_NULL && window.color_format == VK_FORMAT_B8G8R8A8_SRGB
+        shown = 0
+        for _ in 1:10
+            empty!(poll_events!(window))
+            begin_drawing!(window)
+            rect!(window, 0, 0, window.size[1] / 2, window.size[2], colorant"orange")
+            shown += done_drawing!(window)
+        end
+        @test shown == 10 && (@atomic window.inbox.frames) == 10
+        @test_throws ArgumentError screenshot(window)
+    finally
+        close(window)
+    end
+end
+
 @testset "on-screen window" begin
     function exercise()
         window = open_window(; title = "OpenWindows test", size = (320, 240), validation = VALIDATION)

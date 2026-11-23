@@ -65,6 +65,14 @@ A window system. Each subtype has methods for:
 - `_destroy_window!(backend, platform, handle)`.
 - `_create_surface!(backend, request)`: create a Vulkan surface, setting
   `request.surface`, or `request.error`.
+- `_show_pixels!(backend, request)`: show a frame the software renderer drew
+  in the window `request.handle`: `request.width` x `request.height` pixels of
+  8-bit sRGB, each B G R and a byte that means nothing, at `request.pixels`,
+  top row first. The pixels are only there until this returns.
+- `_pace_shown!(backend, handle) -> Bool`: called by the task that draws,
+  after `_show_pixels!` and `_after_present`: wait until the window system is
+  ready for the next frame, and say whether it could tell. Optional: where it
+  cannot, frames are shown at most `SHOW_INTERVAL_NS` apart.
 - `_set_cursor!(backend, handle, cursor)`.
 - `_set_text_input!(backend, handle, inbox, active, caret)`: tell the input
   method whether text is being entered, and where.
@@ -87,13 +95,14 @@ const MAIN_THREAD_DRIVER = Ref(Sys.isapple())
 const PUMP_INTERVAL = 0.004
 
 mutable struct Request
-    const op::Symbol                # :init, :create, :surface, :destroy, :stop,
+    const op::Symbol                # :init, :create, :surface, :show, :destroy, :stop,
                                     # :get_clipboard or :set_clipboard
     const title::String             # in for :create; the text, in for :set_clipboard
     const width::Cint
     const height::Cint
     const inbox::Union{Nothing,Inbox}
     const instance::Ptr{Cvoid}      # in for :surface
+    const pixels::Ptr{Cvoid}        # in for :show
     handle::Ptr{Cvoid}              # in for :surface and :destroy, out for :create
     surface::UInt64                 # out for :surface
     text::String                    # out for :get_clipboard
@@ -214,6 +223,8 @@ function _execute!(platform::Platform, request::Request)
                     (platform.inboxes[request.handle] = request.inbox::Inbox)
             elseif op === :surface
                 _create_surface!(backend, request)
+            elseif op === :show
+                _show_pixels!(backend, request)
             elseif op === :destroy
                 if haskey(platform.inboxes, request.handle)
                     delete!(platform.inboxes, request.handle)
@@ -302,6 +313,10 @@ function _frame_done()
     end
     return
 end
+
+_show_pixels!(::Backend, request::Request) =
+    (request.error = "this window system cannot show frames drawn by the software renderer"; nothing)
+_pace_shown!(::Backend, handle::Ptr{Cvoid}) = false
 
 # What a backend has to do after the drawing task has used the window system
 # for a frame; nothing, for most.
@@ -667,7 +682,7 @@ function _platform()
         if platform === nothing
             ccall(:jl_generating_output, Cint, ()) == 1 && error(
                 "on-screen windows cannot be opened while precompiling; " *
-                "use `open_window(headless = true)` in precompile workloads.")
+                "use `open_window(headless = true, software = true)` in precompile workloads.")
             _prepare_environment()
             # On Linux the window system does not care which thread uses it, so
             # it is used by the task that draws.
@@ -725,9 +740,10 @@ end
 
 function _request(platform::Platform, op::Symbol; title::String = "", width::Integer = 0,
                   height::Integer = 0, inbox::Union{Nothing,Inbox} = nothing,
-                  instance::Ptr{Cvoid} = C_NULL, handle::Ptr{Cvoid} = C_NULL)
-    request = Request(op, title, width, height, inbox, instance, handle, 0, "", nothing, nothing,
-                      Waker())
+                  instance::Ptr{Cvoid} = C_NULL, pixels::Ptr{Cvoid} = C_NULL,
+                  handle::Ptr{Cvoid} = C_NULL)
+    request = Request(op, title, width, height, inbox, instance, pixels, handle, 0, "", nothing,
+                      nothing, Waker())
     _dispatch!(platform, request) || _wait!(request.done)
     # With a window more or less, there may be something to watch, or no longer.
     (op === :create || op === :destroy) && _update_watch(platform)
@@ -747,7 +763,7 @@ function _stop_platform()
         end
     end
     _stop_watch(platform)
-    request = Request(:stop, "", 0, 0, nothing, C_NULL, C_NULL, 0, "", nothing, nothing, Waker())
+    request = Request(:stop, "", 0, 0, nothing, C_NULL, C_NULL, C_NULL, 0, "", nothing, nothing, Waker())
     _dispatch!(platform, request) && return
     # Give the platform thread a moment to hand its windows back to the OS,
     # but never hold up process exit for it.

@@ -5,7 +5,7 @@ using PrecompileTools: @compile_workload
 # every application uses is here: the widgets and layout helpers are left out,
 # and an application compiles the ones it calls on first use.
 function _precompile_workload()
-    window = open_window(; headless = true, size = (64, 48))
+    window = open_window(; headless = true, software = true, size = (64, 48))
     try
         empty!(poll_events!(window))
         feed_motion!(window, 10, 20)
