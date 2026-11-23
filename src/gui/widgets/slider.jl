@@ -1,0 +1,93 @@
+# `slider!`: a number in a range, dragged along a bar.
+
+# Sliders work on a position between 0 and 1; these go back and forth between
+# that and the values of a range, or of an interval given as `(low, high)`.
+function _slider_position(value, range::AbstractRange)
+    length(range) <= 1 && return 0.0
+    # The element nearest to `value`, found by arithmetic so that ranges with
+    # millions of elements cost nothing.
+    nearest = clamp(round((value - first(range)) / step(range)), 0, length(range) - 1)
+    return nearest / (length(range) - 1)
+end
+_slider_value(position, range::AbstractRange) =
+    range[begin + round(Int, clamp(position, 0, 1) * (length(range) - 1))]
+_slider_step(range::AbstractRange) = length(range) <= 1 ? 0.0 : 1 / (length(range) - 1)
+
+_slider_position(value, (low, high)::Tuple{Real,Real}) =
+    high == low ? 0.0 : clamp((value - low) / (high - low), 0.0, 1.0)
+_slider_value(position, (low, high)::Tuple{Real,Real}) =
+    float(low) + clamp(position, 0, 1) * (float(high) - float(low))
+_slider_step(::Tuple{Real,Real}) = 0.01
+
+_format_value(value::Integer) = string(value)
+_format_value(value::AbstractFloat) = string(round(value; sigdigits = 4))
+_format_value(value) = string(value)
+
+"""
+    slider!(window, id::ID, rect, value, range; format = ...)
+
+A slider filling `rect`, showing its value. Returns the new value: `value`, or
+what the user chose by dragging along the slider, or with the Left and Right
+keys while it has keyboard focus.
+
+`range` is either a range such as `0:10` or `0:0.25:5`, in which case what the
+user chooses is always one of its elements, or a tuple `(low, high)` for any
+number in between, which is returned as a floating-point number.
+
+`format` turns the value into the text shown on the slider. By default
+numbers are shown with up to four significant digits.
+
+```julia
+gain = slider!(window, ID(AUDIO, 1), rect, gain, 0:0.1:2)
+angle = slider!(window, ID(VIEW, 1), rect, angle, (0, 2π); format = a -> "\$(round(Int, rad2deg(a)))°")
+```
+"""
+function slider!(window::Window, id::ID, rect::Rect, value,
+                 range::Union{AbstractRange,Tuple{Real,Real}}; format = _format_value)
+    _check_drawing(window)
+    rect = pixel_rect(window, rect)
+    gui = window.gui
+    style = gui.style
+    widget = id
+    hovered, held, _ = _interact!(window, widget, rect)
+    focused = gui.focus == widget
+    position = _slider_position(value, range)
+    if held && rect.width > 0 && !isnan(gui.mouse[1])    # NaN: the mouse left the window
+        position = clamp((gui.mouse[1] - rect.x) / rect.width, 0.0, 1.0)
+        value = _slider_value(position, range)
+    elseif focused
+        steps = _presses(window, Buttons.key_right; repeats = true) -
+                _presses(window, Buttons.key_left; repeats = true)
+        if steps != 0
+            value = _slider_value(position + steps * _slider_step(range), range)
+        end
+    end
+    use = _take_use!(gui, id, :slider)
+    use === nothing || (value = _slider_value(_slider_position(use.number, range), range))
+    range isa Tuple && (value = float(value))
+    position = _slider_position(value, range)
+    (hovered || held) && (gui.cursor = Cursors.resize_horizontal)
+
+    # Unlike the other widgets, a slider has rounded corners, which tell it apart.
+    radius = floor(rect.height / 4)
+    _draw_box!(window, rect, hovered || held ? style.hover : style.widget; focused, radius)
+    # The filled part is the whole bar in the accent color, seen through a
+    # clip, so that its left corners stay rounded.
+    edge = focused ? max(1.0f0, _px(window, 1.5)) : 0.0f0
+    push_clip!(window, Rect(rect.x, rect.y, round(rect.width * position), rect.height))
+    draw_rect!(window, inset(rect, edge), style.accent; radius = max(0, radius - edge))
+    pop_clip!(window)
+    _draw_label!(window, string(format(value)), rect, style.text; align = :center)
+    return value
+end
+
+"""
+    use_slider!(window, id::ID, value::Real)
+
+Use the slider `id` as a user would: in the next frame, [`slider!`](@ref)
+returns `value`, or what the user could choose nearest to it: the nearest
+element of its range, or the nearest number in its interval. See
+[`use_button!`](@ref) for what the `use_*!` functions have in common.
+"""
+use_slider!(window::Window, id::ID, value::Real) =
+    _use!(window, id, Use(:slider; number = value))

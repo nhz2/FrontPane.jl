@@ -55,6 +55,7 @@ struct Batch
     count::Int32
     texture::Int32      # what it is drawn from: an index in the window's array of textures
     mode::Int32         # how: one of the three below
+    layer::Int32        # the overlay it was drawn in (see `push_overlay!`); 1 for none
 end
 
 # The interface's own two textures have the first two places in the array.
@@ -888,7 +889,7 @@ function _clear_texture!(g::Graphics, image::VkImage)
         _transition!(cmd, image, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, transfer)
-        color = Ref(VkClearColorValue(ntuple(_ -> 0x00, 16)))
+        color = Ref(VkClearColorValue(ZEROS_16))
         range = Ref(VkImageSubresourceRange(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1))
         vkCmdClearColorImage(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, color, 1, range)
         _transition!(cmd, image, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,

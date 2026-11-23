@@ -318,7 +318,7 @@ function _wl_event!(backend::WaylandBackend, kind::Int, proxy::Ptr{Cvoid}, opcod
         if opcode == 2 && window !== nothing && window.fractional_scale == C_NULL
             factor = max(_arg_int(arguments, 1), Int32(1))
             _wl_send(proxy, WL_SURFACE_SET_BUFFER_SCALE, _wl_int(factor))
-            _wl_apply_size!(window, window.width, window.height, 120 * factor)
+            _wl_apply_size!(window, window.width, window.height, Int32(120) * factor)
         end
     elseif kind == WL_FRAME
         # The compositor has taken the frame and is ready for the next one.

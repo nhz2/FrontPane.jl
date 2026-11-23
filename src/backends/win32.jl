@@ -124,7 +124,7 @@ end
 # ---------------------------------------------------------------------------
 # Helpers.
 
-_wide(string::AbstractString) = Base.cwstring(string)       # UTF-16, with a 0 at the end
+_wide(string::String) = Base.cwstring(string)       # UTF-16, with a 0 at the end
 
 _loword(value::Integer) = (value % UInt) & 0xffff
 _hiword(value::Integer) = ((value % UInt) >> 16) & 0xffff

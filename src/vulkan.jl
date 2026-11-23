@@ -135,6 +135,10 @@ const libvulkan = LibVulkan.libvulkan
 
 # --- Structures.
 
+# Sixteen zero bytes, for C structures that are 16 bytes of zeros (a
+# `VkClearColorValue`, X11's `XColor`).
+const ZEROS_16 = Tuple(zeros(UInt8, 16))
+
 # The value of a field that is not given: all bits zero.
 @inline _vk_zero(::Type{T}) where {T<:Union{Integer,AbstractFloat}} = zero(T)
 @inline _vk_zero(::Type{T}) where {T<:Ptr} = T(0)

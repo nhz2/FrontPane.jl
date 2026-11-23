@@ -26,6 +26,7 @@ Base.@kwdef mutable struct State
     pitch::Float64 = 0.0            # ... and down
     clicks::Int = 0                 # left clicks while looking around
     paused::Bool = false
+    color::RGB{Float32} = RGB(0.85, 0.29, 0.23)     # of the cube, in sRGB as pickers have it
     title::String = "A spinning cube"
 end
 
@@ -96,14 +97,14 @@ function step!(app::App)
     commands === nothing && return false    # dropped: the window is hidden, or was just resized
     begin_pass!(commands)                   # the window's render pass, cleared to the background
     draw_scene(app.scene, window, commands.command_buffer, state.angle, state.distance,
-               state.yaw, state.pitch)
+               state.yaw, state.pitch; state.color)
     draw_gui!(commands)
     submit_commands!(commands)              # ends the pass; to the GPU and the display, and waits for them
     return true
 end
 
 # What the controls are known by, from one frame to the next, and to the tests.
-const SPEED, DISTANCE, TITLE, PAUSED, RESET = ID(1, 1), ID(1, 2), ID(1, 3), ID(1, 4), ID(1, 5)
+const SPEED, DISTANCE, TITLE, PAUSED, RESET, COLOR = ID(1, 1), ID(1, 2), ID(1, 3), ID(1, 4), ID(1, 5), ID(1, 6)
 
 # Draw the controls, let them change the state, and draw the title.
 function interface!(app::App)
@@ -114,6 +115,9 @@ function interface!(app::App)
     state.speed = slider!(window, SPEED, at.speed, state.speed, 0:0.25:4)
     label!(window, at.distance_name, "Distance")
     state.distance = slider!(window, DISTANCE, at.distance, state.distance, (2.5, 50.0))
+    label!(window, at.color_name, "Color")
+    # Clicking the swatch opens a popup over the rest of the interface.
+    state.color = color_picker!(window, COLOR, at.color, state.color)
     label!(window, at.title_name, "Title")
     state.title = text_field!(window, TITLE, at.title, state.title)
     state.paused = checkbox!(window, PAUSED, at.paused, "Paused", state.paused)
@@ -146,19 +150,16 @@ function layout(window::Window)
     row_height = max(0.045, fit_text(window, "")[2])
     names = fit_text(window, "Distance"; padding = 0)[1]
     gap = 0.012
-    panel = Rect(0.02, 0.025, 0.38, 4 * row_height + 3 * gap + 0.03)
-    area = inset(panel, 0.012, 0.015)
-    rows = map(1:4) do _
-        row, area = cut_top(area, row_height; gap)
-        row
-    end
+    panel = Rect(0.02, 0.025, 0.38, 5 * row_height + 4 * gap + 0.03)
+    rows = split_rows(inset(panel, 0.012, 0.015), 5; gap)
     name(row) = first(cut_left(row, names; gap))
     control(row) = last(cut_left(row, names; gap))
-    paused, reset = split_columns(rows[4], 2; gap)
+    paused, reset = split_columns(rows[5], 2; gap)
     return (; panel,
             speed_name = name(rows[1]), speed = control(rows[1]),
             distance_name = name(rows[2]), distance = control(rows[2]),
-            title_name = name(rows[3]), title = control(rows[3]),
+            color_name = name(rows[3]), color = control(rows[3]),
+            title_name = name(rows[4]), title = control(rows[4]),
             paused, reset)
 end
 

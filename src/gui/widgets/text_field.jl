@@ -1,0 +1,265 @@
+# `text_field!`: a line of text to edit.
+
+# Fill `positions` with where the pen is before each character of `text`, and
+# at its end.
+function _pen_positions!(positions::Vector{Float32}, window::Window, text::String, size)
+    empty!(positions)
+    width, _ = _layout((glyph, pen, line) -> push!(positions, pen), window.gui.atlas,
+                       window.gui.font, text, _size_key(size))
+    push!(positions, width)
+    return positions
+end
+
+_in_word(character::Char) = isletter(character) || isnumeric(character) || character == '_'
+
+# The pen position at caret position `caret`, and the caret position whose pen
+# position is nearest to `target`.
+_pen_at(positions::Vector{Float32}, caret::Int) =
+    positions[clamp(caret, 0, length(positions) - 1) + 1]
+function _nearest_boundary(positions::Vector{Float32}, target::Real)
+    nearest = 1
+    for i in eachindex(positions)
+        abs(positions[i] - target) < abs(positions[nearest] - target) && (nearest = i)
+    end
+    return nearest - 1
+end
+
+# The editing steps of a text field, on the characters of its text. The first
+# two return whether the text changed.
+function _delete_selection!(gui::Gui, characters::Vector{Char})
+    from, to = minmax(gui.anchor, gui.caret)
+    from == to && return false
+    deleteat!(characters, from + 1:to)
+    gui.anchor = gui.caret = from
+    return true
+end
+function _insert_text!(gui::Gui, characters::Vector{Char}, text::String)
+    changed = _delete_selection!(gui, characters)
+    for character in text
+        # Pasted text may have line breaks and tabs; a field has one line.
+        character = character in ('\n', '\r', '\t') ? ' ' : character
+        iscntrl(character) && continue
+        insert!(characters, gui.caret + 1, character)
+        gui.caret += 1
+        changed = true
+    end
+    gui.anchor = gui.caret
+    return changed
+end
+function _move_caret!(gui::Gui, characters::Vector{Char}, to::Int, selecting::Bool)
+    gui.caret = clamp(to, 0, length(characters))
+    selecting || (gui.anchor = gui.caret)
+    return
+end
+
+# Caret positions count the characters before the caret. These find the start
+# of the word at or before a position, and the end of the word at or after it.
+function _word_start(characters::Vector{Char}, position::Int)
+    while position > 0 && !_in_word(characters[position])
+        position -= 1
+    end
+    while position > 0 && _in_word(characters[position])
+        position -= 1
+    end
+    return position
+end
+
+function _word_end(characters::Vector{Char}, position::Int)
+    while position < length(characters) && !_in_word(characters[position + 1])
+        position += 1
+    end
+    while position < length(characters) && _in_word(characters[position + 1])
+        position += 1
+    end
+    return position
+end
+
+"""
+    text_field!(window, id::ID, rect, text::String) -> String
+
+A one-line text field filling `rect`. Returns the new text: `text`, or
+what it became through the user's editing in this frame.
+
+```julia
+name = text_field!(window, ID(FORM, 1), rect, name)
+```
+
+Click the field to put the caret there, or reach it with Tab, which selects
+all of its text. Then:
+
+- Typing inserts at the caret, replacing what is selected.
+- Left, Right, Home and End move the caret; with Shift they select. With
+  Ctrl (Option on macOS), Left, Right, Backspace and Delete work on whole words.
+- Dragging the mouse selects, a double click selects a word and a triple
+  click everything.
+- Ctrl+A selects everything, and Ctrl+C, Ctrl+X and Ctrl+V copy, cut and
+  paste through the clipboard (Cmd on macOS).
+- Enter or Escape, or a click elsewhere, ends the editing.
+
+Keys repeat while they are held. Text that is longer than the field scrolls to
+keep the caret in view. While a text field has focus,
+[`wants_keyboard`](@ref) is `true`, and the operating system is told where the
+caret is (see [`start_text_input!`](@ref)).
+"""
+function text_field!(window::Window, id::ID, rect::Rect, text::String)
+    _check_drawing(window)
+    rect = pixel_rect(window, rect)
+    gui = window.gui
+    style = gui.style
+    field = rect
+    widget = id
+    hovered, held, _ = _interact!(window, widget, field; focus_on_click = true)
+    focused = gui.focus == widget
+    size = _font_px(window)
+    inner = inset(field, _px(window, style.padding), 0)
+    use = _take_use!(gui, id, :text_field)
+    use === nothing || (text = use.text)
+    result = text
+
+    if focused
+        characters = collect(text)
+        changed = false
+        if gui.caret_owner != widget         # focus just arrived: everything is selected
+            gui.caret_owner = widget
+            gui.anchor = 0
+            gui.caret = length(characters)
+            gui.text_offset = 0
+            gui.dragging_text = false
+        end
+        gui.caret = clamp(gui.caret, 0, length(characters))
+        gui.anchor = clamp(gui.anchor, 0, length(characters))
+
+        # The mouse. Its position is NaN while it is outside the window.
+        pressed = hovered && gui.mouse_pressed
+        if (pressed || held && gui.dragging_text) && !isnan(gui.mouse[1])
+            # The character boundary nearest to the mouse.
+            nearest = _nearest_boundary(_pen_positions!(gui.positions, window, text, size),
+                                        gui.mouse[1] - inner.x + gui.text_offset)
+            if pressed
+                # A click soon after the last one, in the same place, adds to it.
+                press = _last_press(window)
+                repeated = gui.click_widget == widget &&
+                           press.time - gui.click_time < style.double_click &&
+                           abs(gui.mouse[1] - gui.click_x) <= _px(window, 4)
+                gui.click_count = repeated ? gui.click_count + 1 : 1
+                gui.click_widget, gui.click_time, gui.click_x = widget, press.time, gui.mouse[1]
+                if gui.click_count == 2
+                    gui.anchor, gui.caret = _word_start(characters, nearest), _word_end(characters, nearest)
+                elseif gui.click_count >= 3
+                    gui.anchor, gui.caret = 0, length(characters)
+                else
+                    gui.caret = nearest
+                    # Shift, as it was when the button went down, extends the selection.
+                    _shift_held(press.buttons) || (gui.anchor = nearest)
+                end
+                # Dragging extends a selection that a single click started.
+                gui.dragging_text = gui.click_count == 1
+            else
+                gui.caret = nearest
+            end
+        end
+        held || (gui.dragging_text = false)
+
+        # The keyboard, in the order things were typed.
+        for event in window.frame_events
+            if event.tag === EventTags.text
+                # Some systems also report a character for Ctrl or Cmd with a letter.
+                _command_held(event.buttons) ||
+                    (changed |= _insert_text!(gui, characters, event.text))
+            elseif event.tag === EventTags.button && event.pressed
+                key = event.button
+                shift, words = _shift_held(event.buttons), _word_held(event.buttons)
+                from, to = minmax(gui.anchor, gui.caret)
+                if _command_held(event.buttons) && key === Buttons.key_a
+                    gui.anchor, gui.caret = 0, length(characters)
+                elseif _command_held(event.buttons) && (key === Buttons.key_c || key === Buttons.key_x)
+                    if from != to
+                        set_clipboard!(window, String(characters[from + 1:to]))
+                        key === Buttons.key_x && (changed |= _delete_selection!(gui, characters))
+                    end
+                elseif _command_held(event.buttons) && key === Buttons.key_v
+                    changed |= _insert_text!(gui, characters, get_clipboard(window))
+                elseif key === Buttons.key_left
+                    # Without Shift, a selection collapses to its near end.
+                    _move_caret!(gui, characters, !shift && from != to ? from :
+                                 words ? _word_start(characters, gui.caret) : gui.caret - 1, shift)
+                elseif key === Buttons.key_right
+                    _move_caret!(gui, characters, !shift && from != to ? to :
+                                 words ? _word_end(characters, gui.caret) : gui.caret + 1, shift)
+                elseif key === Buttons.key_home
+                    _move_caret!(gui, characters, 0, shift)
+                elseif key === Buttons.key_end
+                    _move_caret!(gui, characters, length(characters), shift)
+                elseif key === Buttons.key_backspace
+                    if _delete_selection!(gui, characters)
+                        changed = true
+                    elseif gui.caret > 0
+                        gui.anchor = words ? _word_start(characters, gui.caret) : gui.caret - 1
+                        changed |= _delete_selection!(gui, characters)
+                    end
+                elseif key === Buttons.key_delete
+                    if _delete_selection!(gui, characters)
+                        changed = true
+                    elseif gui.caret < length(characters)
+                        gui.anchor = words ? _word_end(characters, gui.caret) : gui.caret + 1
+                        changed |= _delete_selection!(gui, characters)
+                    end
+                elseif (key === Buttons.key_enter || key === Buttons.key_kp_enter ||
+                        key === Buttons.key_escape) && !event.repeat
+                    _set_focus!(gui, NO_ID)
+                    focused = false
+                    break                       # what follows is not for this field
+                end
+            end
+        end
+        changed && (result = String(characters))
+    end
+    # Once the field is left, the caret is forgotten: coming back by Tab starts
+    # with everything selected again.
+    if !focused && gui.caret_owner == widget
+        gui.caret_owner = NO_ID
+        gui.click_widget = NO_ID    # and a later click is a first click
+    end
+    hovered && (gui.cursor = Cursors.text)
+
+    _draw_box!(window, field, style.field; focused, outline = hovered ? style.hover : style.border)
+    offset = 0.0f0
+    if focused
+        stops = _pen_positions!(gui.positions, window, result, size)
+        # Scroll just far enough to keep the caret inside the field.
+        caret_x = _pen_at(stops, gui.caret)
+        offset = clamp(gui.text_offset, max(0.0f0, caret_x - inner.width), caret_x)
+        offset = min(offset, max(0.0f0, last(stops) - inner.width))
+        gui.text_offset = offset
+        metrics = font_metrics(gui.font, size)
+        top = round(field.y + (field.height - metrics.line_height) / 2)
+        left, right = _pen_at(stops, min(gui.anchor, gui.caret)), _pen_at(stops, max(gui.anchor, gui.caret))
+        if left != right
+            push_clip!(window, inner)
+            draw_rect!(window, Rect(round(inner.x + left - offset), top,
+                                    round(right - left), metrics.line_height), style.selection)
+            pop_clip!(window)
+        end
+        _draw_label!(window, result, inner, style.text; offset)
+        caret = Rect(round(inner.x + caret_x - offset), top, max(1.0f0, _px(window, 1)),
+                     metrics.line_height)
+        draw_rect!(window, caret, style.text)
+        start_text_input!(window, caret)
+        gui.started_text_input = true
+        gui.text_field_active = true
+    else
+        _draw_label!(window, result, inner, style.text)
+    end
+    return result
+end
+
+"""
+    use_text_field!(window, id::ID, text::String)
+
+Use the text field `id` as a user would: in the next frame,
+[`text_field!`](@ref) returns `text`, as if the user had put it in place of
+what was there. See [`use_button!`](@ref) for what the `use_*!` functions have
+in common.
+"""
+use_text_field!(window::Window, id::ID, text::String) =
+    _use!(window, id, Use(:text_field; text))

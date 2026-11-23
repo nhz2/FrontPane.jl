@@ -23,7 +23,7 @@ module OpenWindows
 
 using Artifacts: Artifacts, @artifact_str
 using Base.ScopedValues: ScopedValue
-using Colors: Colors, Colorant, RGBA, Gray, gray, N0f8
+using Colors: Colors, Colorant, Color, TransparentColor, RGB, RGBA, HSV, Gray, gray, N0f8
 using Colors.FixedPointNumbers: Normed
 using FreeType: FreeType
 # Only the libraries of the window system in use are loaded. Loading a binary
@@ -48,13 +48,15 @@ export open_window, begin_drawing!, done_drawing!, Commands, begin_commands!, be
        draw_tri!, poll_events!, wait_events!, should_close, should_close!, feed_button!,
        feed_text!, feed_motion!, feed_scroll!, feed_close!, feed_visible!, feed_time!, sleep_until,
        feed_key!, feed_click!, feed_mouse_moved!, feed_focus!, lock_mouse!, mouse_moved,
+       use_button!, use_checkbox!, use_slider!, use_choice!, use_text_field!, use_color_picker!, use_scroll!,
        screenshot,
        set_cursor!, start_text_input!, stop_text_input!, get_clipboard, set_clipboard!,
        Cursor, Cursors, Gui,
        Window, Event, EventTag, EventTags, Button, Buttons, ButtonSet, Vertex, Rect,
        GPUBuffer, GPUPipeline, GPUTexture, draw_pipeline!, @glsl_str, @glsl_file,
        Font, default_font, font_metrics, draw_text!, measure_text, draw_rect!,
-       ID, Style, label!, button!, checkbox!, slider!, choice!, text_field!, scroll!,
+       ID, Style, label!, button!, checkbox!, slider!, choice!, text_field!, color_picker!, scroll!,
+       push_overlay!, pop_overlay!,
        background!, block_mouse!, over_gui, wants_mouse, wants_keyboard, pressed, scrolled, dragged,
        pixel_rect, relative_rect, fit_text,
        inset, cut_top, cut_bottom, cut_left, cut_right, split_columns, split_rows
@@ -86,6 +88,14 @@ include("gui/text.jl")
 include("gui/layout.jl")
 include("gui/shapes.jl")
 include("gui/widgets.jl")
+include("gui/widgets/label.jl")
+include("gui/widgets/button.jl")
+include("gui/widgets/checkbox.jl")
+include("gui/widgets/slider.jl")
+include("gui/widgets/choice.jl")
+include("gui/widgets/text_field.jl")
+include("gui/widgets/color_picker.jl")
+include("gui/widgets/scroll.jl")
 include("precompile.jl")
 
 end # module OpenWindows

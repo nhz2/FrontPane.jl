@@ -55,7 +55,7 @@ mutable struct Font
     end
 end
 
-Font(path::AbstractString) = Font(read(path))
+Font(path::String) = Font(read(path))
 
 function Base.close(font::Font)
     if font.face != C_NULL

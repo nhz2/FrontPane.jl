@@ -1,0 +1,356 @@
+# `color_picker!`: a color, chosen in a popup with a color wheel.
+
+# The parts of a popup have IDs of OpenWindows's own (see `ID`). Only one
+# popup is open at a time, so they need not say whose they are.
+const _PICKER_SV = ID(1, 0, 0, _POPUP)          # the square of saturation and value
+const _PICKER_HUE = ID(2, 0, 0, _POPUP)         # the ring of hues around it
+const _PICKER_HEX = ID(3, 0, 0, _POPUP)         # the field for the hex code
+const _PICKER_ORIGINAL = ID(4, 0, 0, _POPUP)    # the color it had when opened, to go back to
+
+# Six digits, as `hex` writes an opaque color. (`hex(color, :RRGGBB)` would
+# say the same, but picks the format from the value of a symbol, which the
+# compiler cannot follow.)
+_hex(color::RGB{Float32}) = "#" * Colors.hex(color)
+
+# The color written as `#RRGGBB` or `#RGB`, with or without the `#`, or
+# `nothing` if that is not what the text is.
+function _parse_hex(text::String)
+    digits = strip(text)
+    startswith(digits, '#') && (digits = chop(digits; head = 1, tail = 0))
+    (length(digits) in (3, 6) && all(isxdigit, digits)) || return nothing
+    length(digits) == 3 && (digits = join(c^2 for c in digits))
+    value = parse(UInt32, digits; base = 16)
+    return convert(RGB{Float32}, RGB{N0f8}(reinterpret(N0f8, UInt8(value >> 16)),
+                                            reinterpret(N0f8, UInt8((value >> 8) & 0xff)),
+                                            reinterpret(N0f8, UInt8(value & 0xff))))
+end
+
+_from_hsv(h, s, v) = convert(RGB{Float32}, HSV{Float32}(h, s, v))
+
+# What the picker keeps while its popup is open (see `PopupState`).
+mutable struct PickerPopup <: PopupState
+    hsv::NTuple{3,Float32}      # hue (degrees), saturation, value being edited
+    color::RGB{Float32}         # the color it last returned
+    original::RGB{Float32}      # the color when the popup opened
+    text::String                # the hex code while it is being typed
+end
+
+# The hue, saturation and value of `color`. A gray has no hue, and black no
+# saturation either: those of `like` are kept, so that the marks do not jump
+# when the color passes through them.
+function _to_hsv(color::RGB{Float32}, like::NTuple{3,Float32})
+    hsv = convert(HSV{Float32}, color)
+    h = isfinite(hsv.h) && hsv.s > 0 && hsv.v > 0 ? hsv.h : like[1]
+    s = hsv.v > 0 ? hsv.s : like[2]
+    return (Float32(h), Float32(s), Float32(hsv.v))
+end
+
+# Text that can be read on `color`: dark on light colors, white on dark ones.
+_text_on(color::RGB{Float32}) =
+    gray(convert(Gray{Float32}, color)) > 0.6f0 ? RGBA{Float32}(0.08, 0.08, 0.1, 1) : RGBA{Float32}(1, 1, 1, 1)
+
+_picker_result(::Colorant, color::RGB{Float32}) = color
+_picker_result(given::TransparentColor, color::RGB{Float32}) =
+    RGBA{Float32}(color.r, color.g, color.b, Colors.alpha(given))
+
+# How far the arrow keys `plus` and `minus` moved something in this frame's
+# input: one step per press, and per repeat while held; ten with Shift.
+function _arrow_steps(window::Window, plus::Button, minus::Button)
+    steps = 0
+    for event in window.frame_events
+        if event.tag === EventTags.button && event.pressed && (event.button === plus || event.button === minus)
+            steps += (event.button === plus ? 1 : -1) * (_shift_held(event.buttons) ? 10 : 1)
+        end
+    end
+    return steps
+end
+
+"""
+    color_picker!(window, id::ID, rect, color) -> color
+
+A swatch of `color` filling `rect`, with its hex code on it. Clicking it, or
+pressing Enter or Space while it has keyboard focus, opens a popup under it
+(or above it, where there is no room under it) in which the color is
+chosen:
+
+- a wheel: a ring of hues, around a square in which to pick saturation
+  (across) and value (up) for that hue,
+- a field for the hex code, which takes `#RRGGBB` or `#RGB` (the `#` may be
+  left out),
+- and the color as it was when the popup opened, beside the new one: click it
+  to go back.
+
+Returns the new color: `color`, or what the user made of it in this frame.
+It is an `RGB{Float32}`, or an `RGBA{Float32}` with the alpha of `color` if
+that has one, which is kept as it is.
+
+The popup is an overlay (see [`push_overlay!`](@ref)), drawn over everything
+else, and while it is open the rest of the interface and the application do
+not see the mouse or the keyboard (see [`wants_mouse`](@ref) and
+[`wants_keyboard`](@ref)). A click outside it, or Escape, closes it. Tab
+moves through its parts; the arrow keys turn the ring (Up and Right go
+counterclockwise) or move the mark in the square (Up and Down for value, Left
+and Right for saturation), ten times as far with Shift.
+
+```julia
+state.color = color_picker!(window, ID(LOOK, 1), rect, state.color)
+```
+
+To choose a color in a test, use [`use_color_picker!`](@ref).
+"""
+function color_picker!(window::Window, id::ID, rect::Rect, color::Colorant)
+    _check_drawing(window)
+    rect = pixel_rect(window, rect)
+    gui = window.gui
+    style = gui.style
+    current = convert(RGB{Float32}, Colors.color(color))
+    use = _take_use!(gui, id, :color_picker)
+    use === nothing || (current = use.color)
+    was_open = gui.popup == id
+    hovered, held, clicked = _interact!(window, id, rect)
+    focused = gui.focus == id
+    if focused && _presses(window, Buttons.key_enter) + _presses(window, Buttons.key_space) > 0
+        clicked = true
+    end
+    if clicked
+        if was_open
+            _close_popup!(gui, id)
+        else
+            # Opening a popup closes any other.
+            _open_popup!(gui, id, PickerPopup(_to_hsv(current, (0.0f0, 0.0f0, 0.0f0)),
+                                              current, current, ""); focused)
+        end
+    end
+    open = gui.popup == id
+    hovered && (gui.cursor = Cursors.hand)
+
+    _draw_box!(window, rect, held || hovered || open ? style.hover : style.widget; focused,
+               outline = style.border)
+    edge = max(2.0f0, _px(window, 3))
+    draw_rect!(window, inset(rect, edge), current)
+    _draw_label!(window, _hex(current), rect, _text_on(current); align = :center)
+
+    if open
+        gui.popup_seen = true
+        current = _color_popup!(window, id, rect, current, was_open)
+    end
+    return _picker_result(color, current)
+end
+
+"""
+    use_color_picker!(window, id::ID, color)
+
+Use the color picker `id` as a user would: in the next frame,
+[`color_picker!`](@ref) returns `color`, as if the user had picked it in its
+popup. Its alpha is not used: a picker keeps the alpha of the color it is
+given. See [`use_button!`](@ref) for what the `use_*!` functions have in
+common.
+
+```julia
+use_color_picker!(window, ID(LOOK, 1), colorant"teal")
+step!(app)
+@test app.state.color == colorant"teal"
+```
+"""
+use_color_picker!(window::Window, id::ID, color::Colorant) =
+    _use!(window, id, Use(:color_picker; color = convert(RGB{Float32}, Colors.color(color))))
+
+# The popup of the color picker `id`, whose swatch is at `anchor`, in pixels.
+# Returns the new color.
+function _color_popup!(window::Window, id::ID, anchor::Rect, current::RGB{Float32}, was_open::Bool)
+    gui = window.gui
+    style = gui.style
+    # What is being edited, unless the application changed the color meanwhile.
+    state = gui.popup_state::PickerPopup
+    h, s, v = state.hsv
+    current == state.color || ((h, s, v) = _to_hsv(current, state.hsv))
+    # The color chosen in this frame, if any. A color typed or taken back is
+    # returned as it is, not as it comes back from hue, saturation and value.
+    chosen = nothing
+
+    # Where everything goes, in pixels: the wheel, and a row under it.
+    pad, gap = _px(window, 10), _px(window, 8)
+    diameter, thickness = _px(window, 220), _px(window, 22)
+    row = ceil(font_metrics(gui.font, _font_px(window)).line_height) + 2 * _px(window, style.padding)
+    width, height = pad + diameter + pad, pad + diameter + gap + row + pad
+    window_width, window_height = Float32.(window.size)
+    x = clamp(anchor.x, 0.0f0, max(0.0f0, window_width - width))
+    y = anchor.y + anchor.height + _px(window, 4)
+    if y + height > window_height
+        above = anchor.y - _px(window, 4) - height
+        y = above >= 0 ? above : max(0.0f0, window_height - height)
+    end
+    panel = Rect(x, y, width, height)
+    hex_focused = gui.focus == _PICKER_HEX
+
+    # A press outside the popup, or Escape, closes it, and then it is not
+    # drawn, so that the next frame's input is not kept from what is under
+    # it. Escape in the hex field only leaves the field.
+    if (was_open && gui.mouse_pressed && !_contains(panel, gui.mouse)) ||
+       (!hex_focused && _presses(window, Buttons.key_escape) > 0)
+        _close_popup!(gui, id)
+        return current
+    end
+
+    wheel = Rect(x + pad, y + pad, diameter, diameter)
+    cx, cy = wheel.x + diameter / 2, wheel.y + diameter / 2
+    outer = diameter / 2
+    inner = outer - thickness
+    side = floor(sqrt(2.0f0) * (inner - _px(window, 6)))       # the square, inside the ring
+    square = Rect(round(cx - side / 2), round(cy - side / 2), side, side)
+    preview, field = cut_left(Rect(x + pad, y + pad + diameter + gap, diameter, row), _px(window, 64);
+                              gap = gap)
+    background = RGBA{Float32}(style.panel.r, style.panel.g, style.panel.b, 1)
+
+    push_overlay!(window)
+    try
+        # Nothing under the popup takes the mouse while it is open: a click
+        # anywhere else only closes it.
+        _add_region!(gui, NO_ID, Rect(0, 0, window_width, window_height))
+
+        # A soft shadow, the border, and the panel.
+        for i in 1:4
+            spread = _px(window, i)
+            draw_rect!(window, Rect(x - spread, y - spread + _px(window, 3), width + 2spread, height + 2spread),
+                       RGBA{Float32}(0, 0, 0, 0.07))
+        end
+        draw_rect!(window, panel, style.border)
+        draw_rect!(window, inset(panel, max(1.0f0, _px(window, 1))), background)
+
+        # The ring: the hue is the angle around the middle, red to the right
+        # and counterclockwise from there, as on a color wheel. The whole
+        # wheel takes the mouse, except for the square, which is drawn over it.
+        over, pressing, _ = _interact!(window, _PICKER_HUE, wheel)
+        if pressing && !isnan(gui.mouse[1])
+            h = mod(rad2deg(atan(cy - gui.mouse[2], gui.mouse[1] - cx)), 360.0f0)
+            chosen = _from_hsv(h, s, v)
+        elseif gui.focus == _PICKER_HUE
+            steps = _arrow_steps(window, Buttons.key_up, Buttons.key_down) +
+                    _arrow_steps(window, Buttons.key_right, Buttons.key_left)
+            if steps != 0
+                h = mod(h + steps, 360.0f0)
+                chosen = _from_hsv(h, s, v)
+            end
+        end
+        (over || pressing) && (gui.cursor = Cursors.hand)
+
+        # The square: saturation across, value up, for the hue on the ring.
+        over, pressing, _ = _interact!(window, _PICKER_SV, square)
+        if pressing && !isnan(gui.mouse[1]) && side > 0
+            s = clamp((gui.mouse[1] - square.x) / side, 0.0f0, 1.0f0)
+            v = 1 - clamp((gui.mouse[2] - square.y) / side, 0.0f0, 1.0f0)
+            chosen = _from_hsv(h, s, v)
+        elseif gui.focus == _PICKER_SV
+            across = _arrow_steps(window, Buttons.key_right, Buttons.key_left)
+            up = _arrow_steps(window, Buttons.key_up, Buttons.key_down)
+            if across != 0 || up != 0
+                s = clamp(s + 0.01f0 * across, 0.0f0, 1.0f0)
+                v = clamp(v + 0.01f0 * up, 0.0f0, 1.0f0)
+                chosen = _from_hsv(h, s, v)
+            end
+        end
+        (over || pressing) && (gui.cursor = Cursors.crosshair)
+
+        # The new color beside the original, which takes the color back.
+        over, _, back = _interact!(window, _PICKER_ORIGINAL,
+                                   Rect(preview.x + preview.width / 2, preview.y, preview.width / 2, preview.height))
+        if back || (gui.focus == _PICKER_ORIGINAL &&
+                    _presses(window, Buttons.key_enter) + _presses(window, Buttons.key_space) > 0)
+            (h, s, v) = _to_hsv(state.original, (h, s, v))
+            chosen = state.original
+        end
+        over && (gui.cursor = Cursors.hand)
+
+        # The hex code. While it is typed, the text is kept as typed, and the
+        # color follows whenever it is a whole code.
+        shown = hex_focused ? state.text : _hex(something(chosen, current))
+        typed = text_field!(window, _PICKER_HEX, relative_rect(window, field), shown)
+        if hex_focused && typed != shown
+            parsed = _parse_hex(typed)
+            if parsed !== nothing
+                (h, s, v) = _to_hsv(parsed, (h, s, v))
+                chosen = parsed
+            end
+        end
+        gui.focus == _PICKER_HEX && (state.text = typed)
+
+        _draw_picker!(window, cx, cy, inner, outer, square, preview, h, s, v,
+                      something(chosen, current), state.original)
+    finally
+        pop_overlay!(window)
+    end
+    state.hsv = (h, s, v)
+    state.color = something(chosen, current)
+    return state.color
+end
+
+# Append a band of the ring between radii `r0` and `r1` and angles `a0` and
+# `a1` (radians, counterclockwise), in the colors `c0` and `c1` at those
+# angles, with opacities `o0` and `o1` at those radii.
+function _ring_band!(shape::Vector{Vertex}, cx, cy, r0, r1, a0, a1,
+                     c0::RGBA{Float32}, c1::RGBA{Float32}, o0, o1)
+    point(r, a, c, o) = Vertex(cx + r * cos(a), cy - r * sin(a), 0, 0,
+                               RGBA{Float32}(c.r, c.g, c.b, o))
+    p, q = point(r0, a0, c0, o0), point(r1, a0, c0, o1)
+    t, u = point(r1, a1, c1, o1), point(r0, a1, c1, o0)
+    push!(shape, p, q, t, p, t, u)
+    return
+end
+
+# Draw the wheel (the ring of hues between radii `inner` and `outer` around
+# `(cx, cy)`, and the square) and the preview, with their marks, for
+# `current`, whose hue, saturation and value are `h`, `s` and `v`.
+function _draw_picker!(window::Window, cx, cy, inner, outer, square::Rect, preview::Rect,
+                       h::Float32, s::Float32, v::Float32, current::RGB{Float32},
+                       original::RGB{Float32})
+    gui = window.gui
+    # Colors are blended in linear light across a triangle, and these change
+    # in sRGB, so both are cut into pieces small enough not to show it. The
+    # edges of the ring fade out over a pixel, so that they are smooth.
+    shape = empty!(gui.shape)
+    segments = 120
+    for k in 0:segments - 1
+        a0, a1 = 2Float32(π) * k / segments, 2Float32(π) * (k + 1) / segments
+        c0 = RGBA{Float32}(_from_hsv(360.0f0 * k / segments, 1, 1))
+        c1 = RGBA{Float32}(_from_hsv(360.0f0 * (k + 1) / segments, 1, 1))
+        _ring_band!(shape, cx, cy, inner - 0.5f0, inner + 0.5f0, a0, a1, c0, c1, 0, 1)
+        _ring_band!(shape, cx, cy, inner + 0.5f0, outer - 0.5f0, a0, a1, c0, c1, 1, 1)
+        _ring_band!(shape, cx, cy, outer - 0.5f0, outer + 0.5f0, a0, a1, c0, c1, 1, 0)
+    end
+    draw_tri!(window, shape)
+
+    shape = empty!(gui.shape)
+    cells = 16
+    for i in 0:cells - 1, j in 0:cells - 1
+        x0, x1 = square.x + square.width * i / cells, square.x + square.width * (i + 1) / cells
+        y0, y1 = square.y + square.height * j / cells, square.y + square.height * (j + 1) / cells
+        color(a, b) = RGBA{Float32}(_from_hsv(h, a / cells, 1 - b / cells))
+        a, b = Vertex(x0, y0, 0, 0, color(i, j)), Vertex(x1, y0, 0, 0, color(i + 1, j))
+        c, d = Vertex(x1, y1, 0, 0, color(i + 1, j + 1)), Vertex(x0, y1, 0, 0, color(i, j + 1))
+        push!(shape, a, b, c, a, c, d)
+    end
+    draw_tri!(window, shape)
+
+    # The marks: rings, white with a dark edge, so that they show on any color.
+    shadow, white = RGBA{Float32}(0, 0, 0, 0.45), RGBA{Float32}(1, 1, 1, 1)
+    line = max(1.0f0, _px(window, 1))
+    ring = _px(window, 2)
+    dot(x, y, radius, color) = draw_rect!(window, Rect(x - radius, y - radius, 2radius, 2radius), color; radius)
+    function mark(x, y, radius, color)
+        x, y = round(x), round(y)
+        dot(x, y, radius + line, shadow)
+        dot(x, y, radius, white)
+        dot(x, y, radius - ring, color)
+    end
+    mark(square.x + s * square.width, square.y + (1 - v) * square.height, _px(window, 7), current)
+    middle, angle = (inner + outer) / 2, deg2rad(h)
+    mark(cx + middle * cos(angle), cy - middle * sin(angle), round((outer - inner) / 2),
+         RGBA{Float32}(_from_hsv(h, 1, 1)))
+
+    # The preview: the new color on the left, the original on the right.
+    draw_rect!(window, inset(preview, -line), gui.style.border)
+    half = round(preview.width / 2)
+    draw_rect!(window, Rect(preview.x, preview.y, half, preview.height), current)
+    draw_rect!(window, Rect(preview.x + half, preview.y, preview.width - half, preview.height), original)
+    return
+end

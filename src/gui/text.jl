@@ -3,7 +3,7 @@
 # Call `place(glyph, pen_x, line)` for every character of `text`, with the pen
 # position on its line before the glyph and the zero-based line number.
 # Returns the widest line and the number of lines.
-function _layout(place::F, atlas::GlyphAtlas, font::Font, text::AbstractString,
+function _layout(place::F, atlas::GlyphAtlas, font::Font, text::String,
                  size_key::Int32) where {F}
     _set_size!(font, size_key)
     pen = 0.0f0
@@ -43,7 +43,7 @@ at `size` pixels. The width is that of the longest line, and the height is
 the number of lines times the font's line height, so it does not depend on
 which characters the text happens to contain.
 """
-function measure_text(window::Window, text::AbstractString; size::Real,
+function measure_text(window::Window, text::String; size::Real,
                       font::Font = window.gui.font)
     key = _size_key(size)
     width, lines = _layout((glyph, pen, line) -> nothing, window.gui.atlas, font, text, key)
@@ -73,7 +73,7 @@ scripts that need contextual forms are not handled.
 
 This must be called between `begin_drawing!` and `done_drawing!`.
 """
-function draw_text!(window::Window, text::AbstractString, x::Real, y::Real; size::Real,
+function draw_text!(window::Window, text::String, x::Real, y::Real; size::Real,
                     color::Colorant = RGBA{Float32}(1, 1, 1, 1), font::Font = window.gui.font)
     _check_drawing(window)
     atlas = window.gui.atlas

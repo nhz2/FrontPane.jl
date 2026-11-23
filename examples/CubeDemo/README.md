@@ -75,10 +75,11 @@ julia --project -e 'using Pkg; Pkg.test()'
 ```
 
 `test/runtests.jl` uses the application as a user would, without a display:
-feed input, step, and look at the state or at `screenshot(app.window)`.
+use its controls (or feed it mouse and keyboard input), step, and look at the
+state or at `screenshot(app.window)`.
 
 ```julia
-feed_click!(window, PAUSED)         # move to the checkbox and click it
+use_checkbox!(window, PAUSED, true) # tick the checkbox, as a user would
 step!(app)
 @test state.paused
 angle = state.angle

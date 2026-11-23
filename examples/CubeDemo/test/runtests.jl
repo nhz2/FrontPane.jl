@@ -7,7 +7,7 @@
 
 using CubeDemo
 using CubeDemo: App, State, layout, step!, cube_transform, perspective,
-                SPEED, TITLE, PAUSED, RESET
+                SPEED, TITLE, PAUSED, RESET, COLOR
 using StaticArrays: SVector
 using OpenWindows
 using Colors
@@ -29,10 +29,10 @@ clip(m, x, y, z) = (p = m * SVector(x, y, z, 1); p[1:3] / p[4])
         @test step!(app)
         image = screenshot(window)
         @test size(image) == (600, 800)
-        # The cube is in the middle of the picture, in the colors of its faces,
-        # and the corners show the background.
+        # The cube is in the middle of the picture, in its color, and the
+        # corners show the background.
         middle = image[300, 400]
-        @test max(red(middle), green(middle), blue(middle)) > 0.5
+        @test max(red(middle), green(middle), blue(middle)) > 0.3
         @test all(pixel -> max(red(pixel), green(pixel), blue(pixel)) < 0.1,
                   (image[590, 10], image[590, 790], image[10, 790]))
         # The controls are drawn over the scene, on a panel.
@@ -73,31 +73,34 @@ clip(m, x, y, z) = (p = m * SVector(x, y, z, 1); p[1:3] / p[4])
     @testset "the controls" begin
         step!(app)
         # The checkbox pauses, and a paused cube stays where it is.
-        feed_click!(window, PAUSED); step!(app)
+        use_checkbox!(window, PAUSED, true); step!(app)
         @test state.paused
         angle = state.angle
         feed_time!(window, 1_000_000_000)                # a second passes
         step!(app)
         @test state.angle == angle
-        feed_click!(window, PAUSED); step!(app)
+        use_checkbox!(window, PAUSED, false); step!(app)
         @test !state.paused
 
-        # The middle of the speed slider is half the highest speed.
-        feed_click!(window, SPEED); step!(app)
+        # The slider sets the speed, and the text field the title.
+        use_slider!(window, SPEED, 2); step!(app)
         @test state.speed == 2
-
-        # The text field edits the title that is drawn over the scene.
-        feed_click!(window, TITLE); step!(app)
-        @test wants_keyboard(window)
-        feed_key!(window, Buttons.key_a; holding = Buttons.key_left_control)    # select everything
-        feed_text!(window, "Hello"); step!(app)
+        use_text_field!(window, TITLE, "Hello"); step!(app)
         @test state.title == "Hello"
-        feed_key!(window, Buttons.key_enter); step!(app)
-        @test !wants_keyboard(window)
+
+        # The color picker colors the cube.
+        use_color_picker!(window, COLOR, RGB(0.2, 0.6, 0.8)); step!(app)
+        @test state.color == RGB{Float32}(0.2, 0.6, 0.8)
+        middle = screenshot(window)[300, 400]
+        @test blue(middle) > green(middle) > red(middle)
+        # Escape while the picker is open closes it, and does not quit.
+        feed_click!(window, COLOR); step!(app)
+        feed_key!(window, Buttons.key_escape); step!(app)
+        @test !should_close(window)
 
         # The button puts things back.
         state.distance = 20
-        feed_click!(window, RESET); step!(app)
+        use_button!(window, RESET); step!(app)
         @test (state.angle, state.distance, state.speed) == (0, 5, 1)
     end
 

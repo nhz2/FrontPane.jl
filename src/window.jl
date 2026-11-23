@@ -287,7 +287,7 @@ The defaults of `headless`, `software` and `frame_limit` can be changed for a
 scope, with [`OpenWindows.HEADLESS`](@ref), [`OpenWindows.SOFTWARE`](@ref) and
 [`OpenWindows.FRAME_LIMIT`](@ref). A keyword wins over a scoped value.
 """
-function open_window(; title::AbstractString = "OpenWindows",
+function open_window(; title::String = "OpenWindows",
                      size::Tuple{Integer,Integer} = (1280, 720),
                      headless::Bool = something(HEADLESS[], false),
                      software::Bool = something(SOFTWARE[], headless),
@@ -295,10 +295,10 @@ function open_window(; title::AbstractString = "OpenWindows",
                      background::Colorant = RGBA{Float32}(0, 0, 0, 1),
                      font::Font = default_font(),
                      validation::Bool = false,
-                     device_extensions::AbstractVector{<:AbstractString} = String[],
+                     device_extensions::AbstractVector{String} = String[],
                      device_features = (),
                      configure_device::F = nothing,
-                     instance_extensions::AbstractVector{<:AbstractString} = String[],
+                     instance_extensions::AbstractVector{String} = String[],
                      vulkan_version::VersionNumber = v"1.3") where {F}
     width, height = Int(size[1]), Int(size[2])
     (width > 0 && height > 0) || throw(ArgumentError("the window size must be positive, got $size"))
@@ -728,7 +728,7 @@ end
 Deliver an `EventTags.text` event to `window`, as if the user had entered
 `text`. May be called from any task or thread. See also [`feed_button!`](@ref).
 """
-function feed_text!(window::Window, text::AbstractString)
+function feed_text!(window::Window, text::String)
     isempty(text) || _post!(window.inbox, EventTags.text; text = String(text))
     return nothing
 end
@@ -996,7 +996,7 @@ end
 Put `text` on the operating system's clipboard, replacing what was there.
 See also [`get_clipboard`](@ref).
 """
-function set_clipboard!(window::Window, text::AbstractString)
+function set_clipboard!(window::Window, text::String)
     _check_open(window)
     # The clipboard takes C strings, which end at the first NUL character.
     text = replace(String(text), '\0' => "")
@@ -1129,7 +1129,8 @@ end
     push_clip!(window, rect::Rect)
 
 Restrict drawing to `rect` until the matching [`pop_clip!`](@ref). Clips nest:
-the area drawn to is the intersection of every clip that is currently pushed.
+the area drawn to is the intersection of every clip that is currently pushed,
+in the current overlay (see [`push_overlay!`](@ref)), which starts with none.
 The edges of `rect` are rounded to whole pixels.
 """
 function push_clip!(window::Window, rect::Rect)
@@ -1165,10 +1166,11 @@ function _reserve_batch!(window::Window, count::Int; texture::Int32 = ATLAS_TEXT
     (scissor[3] > 0 && scissor[4] > 0) || return false
     batches = window.batches
     batch = isempty(batches) ? nothing : last(batches)
-    if batch !== nothing && (batch.scissor, batch.texture, batch.mode) == (scissor, texture, mode)
-        batches[end] = Batch(scissor, batch.first, batch.count + count, texture, mode)
+    layer = last(window.gui.layer_stack)
+    if batch !== nothing && (batch.scissor, batch.texture, batch.mode, batch.layer) == (scissor, texture, mode, layer)
+        batches[end] = Batch(scissor, batch.first, batch.count + count, texture, mode, layer)
     else
-        push!(batches, Batch(scissor, length(window.vertices), count, texture, mode))
+        push!(batches, Batch(scissor, length(window.vertices), count, texture, mode, layer))
     end
     return true
 end
@@ -1181,7 +1183,8 @@ Draw a triangle, or one triangle for every three consecutive elements of
 `vertices` (a tuple or vector of [`Vertex`](@ref)).
 
 Triangles are drawn in the order they are submitted, later ones over earlier
-ones, on top of the 3D scene if there is one. Either winding order is drawn.
+ones, on top of the 3D scene if there is one; what is drawn in an overlay (see
+[`push_overlay!`](@ref)) goes over the rest. Either winding order is drawn.
 Colors are blended in linear light and interpolated across the triangle.
 """
 function draw_tri!(window::Window, a::Vertex, b::Vertex, c::Vertex)
@@ -1483,6 +1486,9 @@ function begin_commands!(window::Window)
     _check_open(window)
     _check_drawing(window)
     window.drawing = false
+    overlays = length(window.gui.layer_stack) - 1
+    overlays == 0 || throw(ArgumentError(
+        "`done_drawing!` with $overlays `push_overlay!` not yet popped"))
     isempty(window.clips) || throw(ArgumentError(
         "`done_drawing!` with $(length(window.clips)) `push_clip!` not yet popped"))
     _end_gui_frame!(window)

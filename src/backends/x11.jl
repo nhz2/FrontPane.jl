@@ -1171,7 +1171,7 @@ function _x11_blank_cursor(backend::X11Backend)
     pixmap = ccall((:XCreateBitmapFromData, libX11), XID, (Ptr{Cvoid}, XID, Ptr{UInt8}, Cuint, Cuint),
                    display, backend.root, data, 1, 1)
     pixmap == 0 && return XID(0)            # None: the pointer is not hidden
-    color = Ref(ntuple(_ -> 0x00, 16))
+    color = Ref(ZEROS_16)
     backend.blank_cursor = ccall((:XCreatePixmapCursor, libX11), XID,
                                  (Ptr{Cvoid}, XID, XID, Ptr{Cvoid}, Ptr{Cvoid}, Cuint, Cuint),
                                  display, pixmap, pixmap, color, color, 0, 0)

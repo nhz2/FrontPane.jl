@@ -272,6 +272,8 @@ done_drawing!(window)
 | `slider!(window, id, rect, value, range)` | `range` is a range (the result is one of its elements) or `(low, high)`. |
 | `choice!(window, id, rect, value, options)` | One of a few options, all visible. |
 | `text_field!(window, id, rect, text)` | One line of editable text, with selection and the clipboard. |
+| `color_picker!(window, id, rect, color)` | A swatch that opens a popup with a color wheel (a ring of hues around a saturation/value square) and a hex field. Returns the new color. |
+| `push_overlay!(window)` / `pop_overlay!(window)` | What is drawn between them goes over the rest of the frame, for the eye and the mouse: for popups, menus and tooltips. Overlays nest. |
 | `background!(window, rect)` | A rounded surface behind a group of widgets; the mouse on it belongs to the interface. |
 | `scroll!(window, id, rect, content_height)` | Tracks wheel scrolling over a rectangle; returns the offset to draw content at. |
 
@@ -328,8 +330,7 @@ shortcuts keep working after a button or slider has been used.
 double and triple clicks, moving and deleting by words, and copy, cut and paste
 (Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+A; Cmd on macOS).
 
-**Looks.** `window.gui.style` has the colors, the font size and the corner
-radius. The pointer changes with what it is over.
+**Looks.** `window.gui.style` has the colors and the font size.
 
 Not there yet: drop-down lists, multi-line text and undo.
 
@@ -345,8 +346,8 @@ a typical high-DPI ("Retina") display, and sometimes a fraction such as 1.5.
 It matters for anything sized in pixels: text that is 14 pixels high is a
 comfortable size at scale 1 and half that size, physically, at scale 2. To make
 something the same physical size on every display, choose its size for scale 1
-and multiply by `window.scale`. Widgets do this themselves for their text,
-corner radius and caret. Both `window.size` and `window.scale` can change
+and multiply by `window.scale`. Widgets do this themselves for their text
+and caret. Both `window.size` and `window.scale` can change
 while the program runs, for instance when the window is moved to another
 display; they are updated by `begin_drawing!`.
 
@@ -624,6 +625,25 @@ in the same process do not see it. This needs a Vulkan loader of version
 is used if there is one. It is safe to use in `PrecompileTools` workloads.
 Pass `validation = true` to run under the Vulkan validation layers when they
 are installed.
+
+A test can drive the widgets of an application by their IDs, without knowing
+where they are or how they work inside. Each widget that takes input has a
+`use_*!` function named after it, which makes the widget return, in the next
+frame, what a user could have made it return:
+
+```julia
+use_button!(window, RESET)                      # button! returns true
+use_checkbox!(window, PAUSED, true)
+use_slider!(window, SPEED, 2.0)
+use_choice!(window, MODE, :pan)
+use_text_field!(window, TITLE, "Hello")
+use_color_picker!(window, COLOR, colorant"teal")
+use_scroll!(window, LOG, 0.3)
+step!(app)                                      # the application's frame
+```
+
+`feed_click!(window, id)` and `feed_key!(window, key)` go through the mouse and
+keyboard instead.
 
 A few defaults of `open_window` can be set without passing a keyword through
 the application, with a scoped value. A keyword wins over a scoped value:

@@ -6,8 +6,8 @@
 How widgets look. Every window has one, `window.gui.style`, and its fields
 can be assigned.
 
-- `font_size`, `radius` (of rounded corners) and `padding` (between a widget's
-  edge and its text) are lengths in units that are multiplied by
+- `font_size` and `padding` (between a widget's edge and its text) are
+  lengths in units that are multiplied by
   `window.scale`, so that widgets look the same on every display.
 - `double_click`: two clicks less than this many nanoseconds apart count as a
   double click; `0` turns double clicks off.
@@ -17,7 +17,6 @@ can be assigned.
 """
 Base.@kwdef mutable struct Style
     font_size::Float32 = 14
-    radius::Float32 = 5
     padding::Float32 = 6
     double_click::Int64 = 400_000_000
     panel::RGBA{Float32} = RGBA{Float32}(0.11, 0.12, 0.15, 0.94)
@@ -34,16 +33,16 @@ end
 """
     ID(a, b = 0, c = 0, d = 0)
 
-The identity of a widget: four integers that you choose.
+The identity of a widget: three integers that you choose, `a`, `b` and `c`.
 
 A widget is a function call, not an object, so something has to say that the
 slider drawn in this frame is the same one that was being dragged in the last
 frame. That something is its `ID`. Every widget that reacts to input takes
 one, and no two widgets drawn in the same frame may have the same.
 
-How the four numbers are used is up to you. One workable scheme is a number
-for the part of the interface, one for the widget in it, and the remaining
-two for indices when widgets are made in loops:
+How the three numbers are used is up to you. One workable scheme is a number
+for the part of the interface, one for the widget in it, and the third for an
+index when widgets are made in a loop:
 
 ```julia
 const SETTINGS = 1
@@ -53,7 +52,9 @@ for (i, layer) in enumerate(layers)
 end
 ```
 
-`ID(0, 0, 0, 0)` is reserved: it stands for "no widget".
+The fourth number, `d`, is OpenWindows's own: leave it 0. IDs whose `d` is not
+0 are reserved for OpenWindows, which uses them for the parts of widgets, such
+as the inside of a color picker's popup, and for "no widget".
 """
 struct ID
     a::Int64
@@ -63,9 +64,35 @@ struct ID
     ID(a::Integer, b::Integer = 0, c::Integer = 0, d::Integer = 0) = new(a, b, c, d)
 end
 
-const NO_ID = ID(0, 0, 0, 0)
+# OpenWindows's own IDs have a fourth number that is not 0 (see `ID`): 1 for
+# "no widget", 2 for the parts of popups.
+const NO_ID = ID(0, 0, 0, 1)
+const _POPUP = 2
+_in_popup(id::ID) = id.d == _POPUP
 
 Base.show(io::IO, id::ID) = print(io, "ID(", id.a, ", ", id.b, ", ", id.c, ", ", id.d, ")")
+
+# What a `use_*!` function asks of a widget in the next frame: the kind of
+# widget it is for (`:slider` for `use_slider!`), and the value, in the field
+# that kind of widget uses.
+struct Use
+    kind::Symbol
+    number::Float64             # a slider's value, a scroll area's offset
+    flag::Bool                  # a checkbox's state
+    text::String                # a text field's text, a choice's option (its `string`)
+    color::RGB{Float32}         # a color picker's color
+end
+
+Use(kind::Symbol; number::Real = 0.0, flag::Bool = false, text::String = "",
+    color::RGB{Float32} = RGB{Float32}(0, 0, 0)) = Use(kind, number, flag, text, color)
+
+# What the open popup's widget keeps between frames. Each widget with a popup
+# defines a subtype in its own file, such as `PickerPopup` in
+# `widgets/color_picker.jl`, stores it in `gui.popup_state` when the popup
+# opens, and reads it back with a type assertion (`gui.popup_state::PickerPopup`),
+# which keeps its code free of dynamic dispatch.
+abstract type PopupState end
+struct NoPopup <: PopupState end
 
 """
     Gui
@@ -78,73 +105,96 @@ The user-interface state of a window, reached as `window.gui`.
 The rest is internal: which widget is being pressed, which has focus, where
 the widgets of the last frame were, and the window's glyph atlas.
 """
-mutable struct Gui
+Base.@kwdef mutable struct Gui
+    # Each field has its starting value here; a new one needs nothing else.
     font::Font
-    style::Style
-    const atlas::GlyphAtlas
+    style::Style = Style()
+    const atlas::GlyphAtlas = GlyphAtlas()
 
     # Input: what the widgets make of `window.frame_events`.
-    mouse::Tuple{Float32,Float32}
-    mouse_down::Bool
-    mouse_pressed::Bool         # the left button went down since the last frame
-    mouse_released::Bool
-    press_taken::Bool           # a widget has claimed this frame's press
-    scroll::Float32             # vertical scrolling since the last frame, not yet used
-    keyboard_taken::Bool        # a widget had keyboard focus at some point in this frame
+    mouse::Tuple{Float32,Float32} = (NaN32, NaN32)
+    mouse_down::Bool = false
+    mouse_pressed::Bool = false         # the left button went down since the last frame
+    mouse_released::Bool = false
+    press_taken::Bool = false           # a widget has claimed this frame's press
+    scroll::Float32 = 0                 # vertical scrolling since the last frame, not yet used
+    keyboard_taken::Bool = false        # a widget had keyboard focus at some point in this frame
 
     # Dragging the scene: from a press of the left button that is not on the
     # interface to its release.
-    scene_drag::Bool
-    drag::Tuple{Float32,Float32}            # how far it was dragged in this frame's events
+    scene_drag::Bool = false
+    drag::Tuple{Float32,Float32} = (0, 0)   # how far it was dragged in this frame's events
 
     # Widgets are known by the `ID` they are given.
-    const drawn::Set{ID}        # the ids used so far in this frame
-    active::ID                  # the widget the mouse button is held on, or NO_ID
-    focus::ID                   # the widget that has keyboard focus, or NO_ID
-    seen_active::Bool           # the active / focused widget was drawn this frame
-    seen_focus::Bool
-    const focusable::Vector{ID}             # in the order drawn, for Tab
-    const focusable_before::Vector{ID}      # the same for the last frame
+    const drawn::Set{ID} = Set{ID}()    # the ids used so far in this frame
+    active::ID = NO_ID                  # the widget the mouse button is held on, or NO_ID
+    focus::ID = NO_ID                   # the widget that has keyboard focus, or NO_ID
+    seen_active::Bool = false           # the active / focused widget was drawn this frame
+    seen_focus::Bool = false
+    const focusable::Vector{ID} = ID[]          # in the order drawn, for Tab
+    const focusable_before::Vector{ID} = ID[]   # the same for the last frame
 
     # Where the interface is: the rectangle of every widget and of everything
     # given to `block_mouse!`, in the order drawn. What the mouse is over is the
     # topmost of last frame's that contains it, so that it is known before
     # anything is drawn, and something drawn later covers what is underneath.
-    # A region of `block_mouse!` has NO_ID.
-    const regions::Vector{Tuple{ID,Rect}}
-    const regions_before::Vector{Tuple{ID,Rect}}
-    hovered::ID
-    wants_mouse::Bool
-    wants_keyboard::Bool
-    const scrolls::Dict{ID,Float32}         # how far each scroll area is scrolled
+    # A region of `block_mouse!` has NO_ID. Add to them with `_add_region!`.
+    const regions::Vector{Tuple{ID,Rect}} = Tuple{ID,Rect}[]
+    const regions_before::Vector{Tuple{ID,Rect}} = Tuple{ID,Rect}[]
+    hovered::ID = NO_ID
+    wants_mouse::Bool = false
+    wants_keyboard::Bool = false
+    const scrolls::Dict{ID,Float32} = Dict{ID,Float32}()    # how far each scroll area is scrolled
 
     # The text field that has focus.
-    caret_owner::ID
-    caret::Int                  # the caret is after this many characters
-    anchor::Int                 # the other end of the selection; equal to `caret` if none
-    dragging_text::Bool         # the mouse is extending the selection
-    click_widget::ID            # for double and triple clicks
-    click_time::Int64
-    click_x::Float32
-    click_count::Int
-    text_offset::Float32        # how far the text is scrolled to the left
-    text_field_active::Bool     # a focused text field was drawn this frame
-    started_text_input::Bool
+    caret_owner::ID = NO_ID
+    caret::Int = 0                      # the caret is after this many characters
+    anchor::Int = 0                     # the other end of the selection; equal to `caret` if none
+    dragging_text::Bool = false         # the mouse is extending the selection
+    click_widget::ID = NO_ID            # for double and triple clicks
+    click_time::Int64 = 0
+    click_x::Float32 = 0
+    click_count::Int = 0
+    text_offset::Float32 = 0            # how far the text is scrolled to the left
+    text_field_active::Bool = false     # a focused text field was drawn this frame
+    started_text_input::Bool = false
 
-    cursor::Cursor              # the pointer shape the frame's widgets ask for
-    requested_cursor::Union{Nothing,Cursor}   # what `set_cursor!` asked for during the frame
-    used::Bool                  # any widget was drawn this frame
-    const positions::Vector{Float32}    # scratch: pen positions in a string
-    const shape::Vector{Vertex}         # scratch: one rounded rectangle
+    # Overlays (see `push_overlay!`): the layers of this frame, which form a
+    # tree. Layer 1 is the frame itself; each other was pushed from its parent.
+    # Batches and regions note their layer, and are put in the order of the
+    # tree at the end of the frame.
+    const layer_parents::Vector{Int32} = Int32[0]       # of each layer; 0 for layer 1
+    const layer_stack::Vector{Int32} = Int32[1]         # pushed and not yet popped, from layer 1
+    const region_layers::Vector{Int32} = Int32[]        # the layer of each of `regions`
+    const saved_clips::Vector{NTuple{4,Int32}} = NTuple{4,Int32}[]  # the clips of the layers below
+    const saved_clip_counts::Vector{Int} = Int[]        # ... how many each has
+    # Scratch space for putting the frame in order.
+    const layer_ranks::Vector{Int32} = Int32[]
+    const order::Vector{Int} = Int[]
+    const new_firsts::Vector{Int32} = Int32[]
+    const sorted_vertices::Vector{Vertex} = Vertex[]
+    const sorted_batches::Vector{Batch} = Batch[]
+    const sorted_regions::Vector{Tuple{ID,Rect}} = Tuple{ID,Rect}[]
+
+    # The open popup: one at a time, of any widget (see `_open_popup!`).
+    popup::ID = NO_ID                   # the widget whose popup is open, or NO_ID
+    popup_seen::Bool = false            # ... and it was drawn this frame
+    popup_restore_focus::Bool = false   # opened from the keyboard: give the focus back on closing
+    popup_state::PopupState = NoPopup() # what that widget keeps (see `PopupState`)
+
+    # What `use_*!` functions asked of widgets: for the next frame, and what
+    # this frame took in, by widget. A widget takes out what is for it.
+    next_uses::Dict{ID,Use} = Dict{ID,Use}()
+    uses::Dict{ID,Use} = Dict{ID,Use}()
+
+    cursor::Cursor = Cursors.arrow      # the pointer shape the frame's widgets ask for
+    requested_cursor::Union{Nothing,Cursor} = nothing   # what `set_cursor!` asked for during the frame
+    used::Bool = false                  # any widget was drawn this frame
+    const positions::Vector{Float32} = Float32[]    # scratch: pen positions in a string
+    const shape::Vector{Vertex} = Vertex[]          # scratch: one rounded rectangle
 end
 
-Gui(font::Font) = Gui(font, Style(), GlyphAtlas(),
-    (NaN32, NaN32), false, false, false, false, 0.0f0, false,
-    false, (0.0f0, 0.0f0),
-    Set{ID}(), NO_ID, NO_ID, false, false, ID[], ID[],
-    Tuple{ID,Rect}[], Tuple{ID,Rect}[], NO_ID, false, false, Dict{ID,Float32}(),
-    NO_ID, 0, 0, false, NO_ID, 0, 0.0f0, 0, 0.0f0, false, false,
-    Cursors.arrow, nothing, false, Float32[], Vertex[])
+Gui(font::Font) = Gui(; font)
 
 _contains(rect::Rect, (x, y)::Tuple{Float32,Float32}) =
     rect.x <= x < rect.x + rect.width && rect.y <= y < rect.y + rect.height

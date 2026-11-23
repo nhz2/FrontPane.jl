@@ -95,9 +95,8 @@ end
     @test_throws ArgumentError button!(window, ID(1), rect, "b")
     @test_throws ArgumentError slider!(window, ID(1), rect, 1, 0:3)
     @test_throws ArgumentError scroll!(window, ID(1), rect, 5)
-    # ... and one that is not the reserved "no widget".
-    @test_throws ArgumentError button!(window, ID(0), rect, "c")
     button!(window, ID(1, 1), rect, "d")
+    button!(window, ID(0), rect, "e")               # all zeros is an ID like any other
     done_drawing!(window)
     begin_drawing!(window)                      # the next frame starts afresh
     button!(window, ID(1), rect, "a")
@@ -111,7 +110,6 @@ end
     spot = Rect(0.25, 0.5, 0.5, 0.25)
     for size in ((200, 100), (100, 200), (333, 77))
         window = headless(; size, background = colorant"white")
-        window.gui.style.radius = 0
         window.gui.style.widget = RGBA{Float32}(0, 0, 0, 1)
         draw() = gui_frame(() -> button!(window, ID(1), spot, ""), window)
         draw()
@@ -893,7 +891,6 @@ end
     window = headless(size = (300, 240), background = colorant"white")
     @test window.gui.style isa Style
     window.gui.style.widget = RGBA{Float32}(1, 0, 0, 1)
-    window.gui.style.radius = 0
     gui_frame(() -> button!(window, ID(1), placed(window, 20, 20, 100, 30), ""), window)
     @test all(==(RGBA{N0f8}(1, 0, 0, 1)), screenshot(window)[21:50, 21:120])
     window.gui.style = Style(font_size = 20)
@@ -1202,5 +1199,271 @@ end
     # Its keys are the application's again.
     feed_key!(window, Buttons.key_right)
     @test frame(() -> pressed(window, Buttons.key_right)) && level == 1
+    close(window)
+end
+
+@testset "color picker" begin
+    (; _PICKER_SV, _PICKER_HUE, _PICKER_HEX, _PICKER_ORIGINAL, _parse_hex, _hex, NO_ID) = OpenWindows
+    window = headless(size = (320, 320))
+    color = RGB{Float32}(1, 0, 0)
+    clicks = 0
+    draw_picker = true
+    function frame(ask = () -> nothing)
+        begin_drawing!(window)
+        answer = ask()
+        draw_picker && (color = color_picker!(window, ID(1), placed(window, 10, 10, 100, 24), color))
+        # Drawn after the picker, where its popup opens.
+        button!(window, ID(2), placed(window, 10, 40, 300, 270), "Under") && (clicks += 1)
+        done_drawing!(window)
+        return answer
+    end
+    part(id) = Dict(window.gui.regions)[id]
+    picked_hsv() = (window.gui.popup_state::OpenWindows.PickerPopup).hsv
+    drag!(x, y) = (press!(window, x, y); frame(); release!(window); frame())
+    frame()
+    @test close_to(screenshot(window)[22, 16], RGB(1, 0, 0))       # the swatch shows the color
+
+    # A click opens the popup, over the button drawn after it.
+    feed_click!(window, ID(1)); frame()
+    @test window.gui.popup == ID(1) && wants_keyboard(window) && wants_mouse(window)
+    frame()
+    square, wheel = part(_PICKER_SV), part(_PICKER_HUE)
+    # The middle of the ring at an angle, counterclockwise from the right.
+    function on_ring(degrees)
+        cx, cy, middle = wheel.x + wheel.width / 2, wheel.y + wheel.height / 2, wheel.width / 2 - 11
+        return cx + middle * cosd(degrees), cy - middle * sind(degrees)
+    end
+    image = screenshot(window)
+    pixel(x, y) = image[round(Int, y) + 1, round(Int, x) + 1]
+    pixel((x, y)) = pixel(x, y)
+    @test close_to(pixel(square.x + 6, square.y + 6), RGB(1, 1, 1); tolerance = 0.12)
+    @test close_to(pixel(square.x + square.width - 6, square.y + 6), RGB(1, 0, 0); tolerance = 0.12)
+    @test close_to(pixel(square.x + 6, square.y + square.height - 6), RGB(0, 0, 0); tolerance = 0.06)
+    @test close_to(pixel(on_ring(120)), RGB(0, 1, 0); tolerance = 0.06)
+    @test close_to(pixel(on_ring(240)), RGB(0, 0, 1); tolerance = 0.06)
+
+    # The square sets saturation and value, the ring the hue; the button
+    # underneath sees none of it.
+    drag!(square.x + square.width / 2, square.y + square.height / 4)
+    @test color ≈ RGB{Float32}(0.75, 0.375, 0.375)
+    drag!(on_ring(120)...)
+    @test color ≈ RGB{Float32}(0.375, 0.75, 0.375)
+    @test clicks == 0 && window.gui.popup == ID(1)
+    # A gray keeps the hue it had.
+    drag!(square.x, square.y + square.height / 4)
+    @test color ≈ RGB{Float32}(0.75, 0.75, 0.75)
+    drag!(square.x + square.width - 1, square.y)
+    @test color.g ≈ 1 && color.r < 0.01 && color.b < 0.01
+
+    # The original color takes it back.
+    feed_click!(window, _PICKER_ORIGINAL); frame()
+    @test color == RGB{Float32}(1, 0, 0)
+
+    # A hex code can be typed; the color follows once it is whole.
+    feed_click!(window, _PICKER_HEX); frame()
+    feed_key!(window, Buttons.key_a; holding = Buttons.key_left_control)
+    feed_text!(window, "#00"); frame()
+    @test color == RGB{Float32}(1, 0, 0)
+    feed_text!(window, "f"); frame()
+    @test color == RGB{Float32}(0, 0, 1)
+    # Escape leaves the field and then closes the popup, without reaching the application.
+    feed_key!(window, Buttons.key_escape)
+    @test !frame(() -> pressed(window, Buttons.key_escape)) && window.gui.popup == ID(1)
+    feed_key!(window, Buttons.key_escape)
+    @test !frame(() -> pressed(window, Buttons.key_escape)) && window.gui.popup == NO_ID
+    frame()
+    @test !wants_keyboard(window)
+
+    # A click outside closes the popup, and is not a click on what is there.
+    feed_click!(window, ID(1)); frame(); frame()
+    click!(window, 300, 300); frame()
+    @test window.gui.popup == NO_ID && clicks == 0
+    click!(window, 300, 300); frame()
+    @test clicks == 1
+
+    # From the keyboard: Enter opens, Tab goes through the popup only, the
+    # arrows move the marks (ten times as far with Shift), and Escape gives the
+    # focus back to the swatch.
+    feed_key!(window, Buttons.key_tab); frame()
+    @test window.gui.focus == ID(1)
+    feed_key!(window, Buttons.key_enter); frame()
+    @test window.gui.popup == ID(1)
+    order = map(1:5) do _
+        feed_key!(window, Buttons.key_tab); frame()
+        window.gui.focus
+    end
+    @test order == [_PICKER_HUE, _PICKER_SV, _PICKER_ORIGINAL, _PICKER_HEX, _PICKER_HUE]
+    feed_key!(window, Buttons.key_up; holding = Buttons.key_left_shift); frame()
+    @test picked_hsv()[1] ≈ 250                   # counterclockwise, from blue
+    foreach(_ -> feed_key!(window, Buttons.key_right; holding = Buttons.key_left_shift), 1:12); frame()
+    @test picked_hsv()[1] ≈ 10                    # round past red
+    feed_key!(window, Buttons.key_tab)
+    feed_key!(window, Buttons.key_down); frame()
+    @test picked_hsv()[2:3] == (1, 0.99f0)
+    feed_key!(window, Buttons.key_escape); frame()
+    @test window.gui.popup == NO_ID && window.gui.focus == ID(1)
+
+    # The popup closes when its picker is no longer drawn.
+    feed_key!(window, Buttons.key_enter); frame()
+    @test window.gui.popup == ID(1)
+    draw_picker = false
+    frame()
+    @test window.gui.popup == NO_ID && !wants_keyboard(window)
+
+    # Alpha is kept as it is.
+    begin_drawing!(window)
+    @test color_picker!(window, ID(1), placed(window, 10, 10, 100, 24), RGBA(1, 0, 0, 0.5)) ===
+          RGBA{Float32}(1, 0, 0, 0.5)
+    done_drawing!(window)
+    close(window)
+
+    @test _parse_hex("#3399CC") == _parse_hex("3399cc") == RGB{Float32}(0.2, 0.6, 0.8)
+    @test _parse_hex(" #39c ") == RGB{Float32}(0.2, 0.6, 0.8)
+    @test _parse_hex("#39") === _parse_hex("#3399CG") === nothing
+    @test _hex(RGB{Float32}(0.2, 0.6, 0.8)) == "#3399CC"
+end
+
+@testset "overlays" begin
+    window = headless(size = (80, 40))
+    band!(x0, x1, color; y0 = 0, y1 = 20) = draw_rect!(window, Rect(x0, y0, x1 - x0, y1 - y0), color)
+    red, green, blue, yellow, magenta = colorant"red", colorant"lime", colorant"blue", colorant"yellow", colorant"magenta"
+
+    # The tree, drawn depth first: the frame, then A with its own drawing
+    # (also what comes after A1 is popped), then A1, then A's later sibling B.
+    begin_drawing!(window)
+    push_overlay!(window)                   # A
+    band!(0, 40, green)
+    push_overlay!(window)                   # A1, A's child
+    band!(20, 60, blue)
+    pop_overlay!(window)
+    band!(25, 35, magenta)                  # A's, so under A1
+    pop_overlay!(window)
+    push_overlay!(window)                   # B, after A
+    band!(50, 80, yellow)
+    pop_overlay!(window)
+    band!(0, 80, red; y1 = 40)              # the frame's, drawn last but under all
+    done_drawing!(window)
+    image = screenshot(window)
+    at(x, y = 10) = image[y + 1, x + 1]
+    @test close_to(at(10), green) && close_to(at(30), blue) && close_to(at(45), blue)
+    @test close_to(at(55), yellow) && close_to(at(70), yellow) && close_to(at(30, 30), red)
+
+    # An overlay starts with no clip, and the clips come back after it.
+    begin_drawing!(window)
+    push_clip!(window, Rect(0, 0, 10, 40))
+    push_overlay!(window)
+    band!(0, 80, green)
+    @test_throws ArgumentError pop_clip!(window)        # the frame's clip is not the overlay's
+    push_clip!(window, Rect(0, 0, 5, 5))
+    @test_throws ArgumentError pop_overlay!(window)     # its own clip is still pushed
+    pop_clip!(window)
+    pop_overlay!(window)
+    band!(0, 80, red; y0 = 20, y1 = 40)
+    pop_clip!(window)
+    done_drawing!(window)
+    image = screenshot(window)
+    @test close_to(at(70), green) && close_to(at(5, 30), red) && close_to(at(70, 30), RGB(0, 0, 0))
+
+    # Images move with their overlay, and those of the frame stay where they are.
+    begin_drawing!(window)
+    draw_image!(window, fill(RGB(0, 0, 1), 4, 4), 2, 2)
+    push_overlay!(window)
+    draw_image!(window, fill(RGB(0, 1, 0), 4, 4), 20, 2)
+    pop_overlay!(window)
+    band!(0, 80, red)
+    draw_image!(window, fill(RGB(1, 1, 0), 4, 4), 40, 2)
+    done_drawing!(window)
+    image = screenshot(window)
+    @test close_to(at(3, 3), red) && close_to(at(21, 3), green) && close_to(at(41, 3), yellow)
+
+    # Widgets in an overlay are on top for the mouse as well.
+    clicked = Int[]
+    function frame()
+        begin_drawing!(window)
+        push_overlay!(window)
+        button!(window, ID(1), placed(window, 0, 0, 40, 40), "Over") && push!(clicked, 1)
+        pop_overlay!(window)
+        button!(window, ID(2), placed(window, 0, 0, 80, 40), "Under") && push!(clicked, 2)
+        done_drawing!(window)
+    end
+    frame()
+    feed_motion!(window, 20, 20); frame()
+    @test window.gui.hovered == ID(1)
+    click!(window, 20, 20); frame()
+    click!(window, 60, 20); frame(); frame()
+    @test clicked == [1, 2]
+
+    # Overlays must be popped, and only those pushed.
+    begin_drawing!(window)
+    @test_throws ArgumentError pop_overlay!(window)
+    push_overlay!(window)
+    @test_throws ArgumentError done_drawing!(window)
+    begin_drawing!(window)                  # the next frame starts afresh
+    done_drawing!(window)
+    close(window)
+end
+
+@testset "using widgets" begin
+    window = headless(size = (300, 300))
+    clicks, checked, level, amount, mode = 0, false, 1, 0.5, :a
+    text, color, offset = "text", RGBA{Float32}(1, 0, 0, 0.5), 0.0f0
+    drawn = true
+    function frame()
+        begin_drawing!(window)
+        if drawn
+            row(i) = placed(window, 10, 10 + 30 * (i - 1), 200, 24)
+            button!(window, ID(1), row(1), "Go") && (clicks += 1)
+            checked = checkbox!(window, ID(2), row(2), "Check", checked)
+            level = slider!(window, ID(3), row(3), level, 0:3)
+            amount = slider!(window, ID(4), row(4), amount, (0, 1))
+            mode = choice!(window, ID(5), row(5), mode, (:a, :b))
+            text = text_field!(window, ID(6), row(6), text)
+            color = color_picker!(window, ID(7), row(7), color)
+            offset = scroll!(window, ID(8), placed(window, 220, 10, 70, 90), 2.0)
+        end
+        done_drawing!(window)
+    end
+    # Only a widget seen in the last frame can be used.
+    @test_throws ArgumentError use_button!(window, ID(1))
+    frame()
+    @test_throws ArgumentError use_button!(window, ID(9))
+
+    # Each widget returns what it was given, in the next frame, once.
+    use_button!(window, ID(1)); frame()
+    @test clicks == 1
+    frame()
+    @test clicks == 1
+    use_checkbox!(window, ID(2), true); frame()
+    @test checked
+    frame()
+    @test checked
+    use_slider!(window, ID(3), 2.4); use_slider!(window, ID(4), 1.7); frame()
+    @test level === 2 && amount === 1.0             # as near as the user could choose
+    use_choice!(window, ID(5), :b); frame()
+    @test mode === :b
+    use_choice!(window, ID(5), "a"); frame()        # an option may be given by its `string`
+    @test mode === :a
+    use_text_field!(window, ID(6), "Hello"); frame()
+    @test text == "Hello"
+    use_color_picker!(window, ID(7), RGBA(0, 0, 1, 1)); frame()
+    @test color === RGBA{Float32}(0, 0, 1, 0.5)     # with the picker's own alpha
+    @test window.gui.popup != ID(7)                 # and no popup
+    use_scroll!(window, ID(8), 0.5); frame()
+    @test offset ≈ 0.5
+    use_scroll!(window, ID(8), 5); frame()
+    @test offset ≈ 2.0 - 0.3                        # no further than the content goes
+
+    # A value meant for another kind of widget, or an option there is not, is an error.
+    use_slider!(window, ID(1), 1)
+    @test_throws "use_slider!" frame()
+    use_choice!(window, ID(5), :c)
+    @test_throws "not an option" frame()
+    frame()                                         # the next frame starts afresh
+
+    # What a widget that is not drawn in the next frame was given is lost.
+    use_checkbox!(window, ID(2), false)
+    drawn = false; frame()
+    drawn = true; frame()
+    @test checked
     close(window)
 end

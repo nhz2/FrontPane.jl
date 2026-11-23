@@ -1,8 +1,8 @@
-# Tests for the gallery, run without a display: feed input as a user would
-# make it, step, and look at the state or at `screenshot(window)`.
+# Tests for the gallery, run without a display: use the widgets as a user
+# would, or feed input, step, and look at the state or at `screenshot(window)`.
 
 using Gallery
-using Gallery: App, State, step!, layout
+using Gallery: App, State, step!
 using OpenWindows
 using Colors
 using Test
@@ -14,11 +14,13 @@ using Base.ScopedValues: @with
     app = App(window)
     state = app.state
     @test step!(app)
+    # The tabs at the top: a choice of the page.
+    show!(page) = (use_choice!(window, ID(0, 1), page); step!(app))
 
     @testset "every page draws" begin
         for page in Gallery.PAGES
-            state.page = page
-            @test step!(app) && step!(app)
+            show!(page)
+            @test state.page === page && step!(app)
             image = screenshot(window)
             @test size(image) == (700, 1000)
             @test length(unique(image)) > 20            # not a blank frame
@@ -34,45 +36,36 @@ using Base.ScopedValues: @with
         @test state.time ≈ time + 0.5 && state.angle ≈ angle + 0.3
     end
 
-    @testset "the tabs change the page" begin
-        # The tabs are one widget, so the click goes where a tab is drawn.
-        state.page = :widgets
-        step!(app)
-        tabs = split_columns(pixel_rect(window, layout(window).tabs), length(Gallery.PAGES))
-        for (index, page) in ((3, :input), (1, :widgets))
-            feed_motion!(window, tabs[index].x + tabs[index].width / 2, tabs[index].y + tabs[index].height / 2)
-            feed_button!(window, Buttons.mouse_left, true)
-            feed_button!(window, Buttons.mouse_left, false)
-            step!(app)
-            @test state.page === page
-        end
-    end
-
     @testset "widgets" begin
-        state.page = :widgets
-        step!(app)
+        show!(:widgets)
         clicks = state.clicks
-        feed_click!(window, ID(1, 1)); step!(app)       # "Click me"
+        use_button!(window, ID(1, 1)); step!(app)       # "Click me"
         @test state.clicks == clicks + 1
-        feed_click!(window, ID(1, 2)); step!(app)       # the checkbox
+        use_checkbox!(window, ID(1, 2), false); step!(app)
         @test !state.checked
-        feed_click!(window, ID(1, 100, 2)); step!(app)  # a row of the list
+        use_slider!(window, ID(1, 3), 7); use_slider!(window, ID(1, 4), 0.25)
+        use_choice!(window, ID(1, 5), Gallery.FRUITS[2]); use_text_field!(window, ID(1, 6), "Ada")
+        step!(app)
+        @test (state.level, state.amount, state.fruit, state.name) == (7, 0.25, Gallery.FRUITS[2], "Ada")
+        use_button!(window, ID(1, 100, 2)); step!(app)  # a row of the list
         @test state.row_clicked == 2
-        # The list scrolls with the wheel while the mouse is over it.
+        # The list scrolls with the wheel while the mouse is over it, until
+        # its first row is out of sight.
+        feed_click!(window, ID(1, 100, 2)); step!(app)  # the mouse on the list
         feed_scroll!(window, 0, -3)
         step!(app)
-        @test window.gui.scrolls[ID(1, 100)] > 0
+        @test_throws ArgumentError use_button!(window, ID(1, 100, 1))
+        use_scroll!(window, ID(1, 100), 0); step!(app)  # and back to the top
+        use_button!(window, ID(1, 100, 1)); step!(app)
+        @test state.row_clicked == 1
         # The style follows the slider's value.
-        state.font_size = 18
-        step!(app)
+        use_slider!(window, ID(1, 8), 18); step!(app)
         @test window.gui.style.font_size == 18
-        state.font_size = 14
-        step!(app)
+        use_slider!(window, ID(1, 8), 14); step!(app)
     end
 
     @testset "input is reported" begin
-        state.page = :input
-        step!(app)
+        show!(:input)
         empty!(state.log)
         scrolled = state.scrolled[2]
         feed_text!(window, "ok")
@@ -85,17 +78,17 @@ using Base.ScopedValues: @with
         feed_button!(window, Buttons.key_f1, false)
         step!(app)
         # Copy and Paste go through the clipboard.
-        state.clipboard = "from the gallery"
-        feed_click!(window, ID(3, 3)); step!(app)
-        state.clipboard = ""
-        feed_click!(window, ID(3, 4)); step!(app)
+        use_text_field!(window, ID(3, 2), "from the gallery"); step!(app)
+        use_button!(window, ID(3, 3)); step!(app)       # Copy
+        use_text_field!(window, ID(3, 2), ""); step!(app)
+        use_button!(window, ID(3, 4)); step!(app)       # Paste
         @test state.clipboard == "from the gallery"
     end
 
     @testset "the window" begin
-        state.page = :window
-        state.red, state.green, state.blue = 0.2, 0.4, 0.6
-        state.show_scene = false
+        show!(:window)
+        use_slider!(window, ID(4, 1), 0.2); use_slider!(window, ID(4, 2), 0.4); use_slider!(window, ID(4, 3), 0.6)
+        use_checkbox!(window, ID(4, 4), false)          # no 3D scene behind
         step!(app)
         @test window.background == RGBA{Float32}(0.2, 0.4, 0.6, 1)
         corner = screenshot(window)[1, 1]                      # outside the panel: background
@@ -107,7 +100,7 @@ using Base.ScopedValues: @with
         feed_visible!(window, true)
         @test step!(app)
         # A second window opens with a button, draws alongside, and closes.
-        feed_click!(window, ID(4, 5)); step!(app)
+        use_button!(window, ID(4, 5)); step!(app)
         other = app.other
         @test other isa Window && isopen(other)
         @test step!(app)
@@ -118,8 +111,7 @@ using Base.ScopedValues: @with
 
     @testset "Escape" begin
         # Leaves a text field first, and quits after.
-        state.page = :widgets
-        step!(app)
+        show!(:widgets)
         feed_click!(window, ID(1, 6)); step!(app)
         @test wants_keyboard(window)
         feed_key!(window, Buttons.key_escape); step!(app)

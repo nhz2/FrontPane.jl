@@ -1,0 +1,79 @@
+# `choice!`: one of a few options, side by side.
+
+"""
+    choice!(window, id::ID, rect, value, options; format = string)
+
+A row of buttons filling `rect`, one for each of `options` (a tuple or
+vector), of which the one equal to `value` is lit. Returns the new value:
+`value`, or the option the user clicked, or moved to with the Left and Right
+keys while it has keyboard focus.
+
+Use it to pick one of a few alternatives that are all worth seeing at once.
+`format` turns an option into the text shown for it.
+
+```julia
+mode = choice!(window, ID(VIEW, 2), rect, mode, (:orbit, :pan, :zoom))
+```
+"""
+function choice!(window::Window, id::ID, rect::Rect, value,
+                 options::Union{Tuple,AbstractVector}; format = string)
+    _check_drawing(window)
+    rect = pixel_rect(window, rect)
+    gui = window.gui
+    style = gui.style
+    widget = id
+    hovered, held, clicked = _interact!(window, widget, rect)
+    focused = gui.focus == widget
+    count = length(options)
+    segment = count == 0 ? rect.width : rect.width / count
+    # The mouse position is NaN while the mouse is outside the window.
+    under_mouse = count == 0 || segment <= 0 || !(hovered || held) || isnan(gui.mouse[1]) ? 0 :
+                  clamp(floor(Int, (gui.mouse[1] - rect.x) / segment) + 1, 1, count)
+    selected = something(findfirst(isequal(value), options), 0)
+    if clicked && under_mouse != 0
+        selected = under_mouse
+    elseif focused && count > 0
+        steps = _presses(window, Buttons.key_right; repeats = true) -
+                _presses(window, Buttons.key_left; repeats = true)
+        steps != 0 && (selected = clamp(max(selected, 1) + steps, 1, count))
+    end
+    use = _take_use!(gui, id, :choice)
+    if use !== nothing
+        chosen = findfirst(option -> string(option) == use.text, options)
+        chosen === nothing && throw(ArgumentError(
+            "`use_choice!` was given $(repr(use.text)), which is not an option of $id"))
+        selected = chosen
+    end
+    selected != 0 && (value = options[selected])
+    hovered && (gui.cursor = Cursors.hand)
+
+    _draw_box!(window, rect, style.widget; focused)
+    edge = focused ? max(1.0f0, _px(window, 1.5)) : 0.0f0
+    inner = inset(rect, edge)
+    for (index, option) in enumerate(options)
+        # Segment edges are shared, so that rounding never leaves a gap.
+        x0 = round(rect.x + (index - 1) * segment)
+        x1 = round(rect.x + index * segment)
+        lit = index == selected ? style.accent :
+              index == under_mouse && (hovered || held) ? style.hover : nothing
+        if lit !== nothing
+            left, right = max(x0, inner.x), min(x1, inner.x + inner.width)
+            draw_rect!(window, Rect(left, inner.y, right - left, inner.height), lit)
+        end
+        _draw_label!(window, string(format(option)), Rect(x0, rect.y, x1 - x0, rect.height), style.text;
+                     align = :center)
+    end
+    return value
+end
+
+"""
+    use_choice!(window, id::ID, option)
+
+Use the choice `id` as a user would: in the next frame, [`choice!`](@ref)
+returns its option equal to `option`. Options are told apart by their
+`string`, so `option` may also be given as that. The widget throws an
+`ArgumentError` if it has no such option. See [`use_button!`](@ref) for what
+the `use_*!` functions have in common.
+"""
+use_choice!(window::Window, id::ID, option) =
+    _use!(window, id, Use(:choice; text = string(option)))
