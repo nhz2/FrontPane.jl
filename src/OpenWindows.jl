@@ -29,7 +29,11 @@ using FreeType: FreeType
 # Only the libraries of the window system in use are loaded. Loading a binary
 # package runs its start-up code and that of everything it depends on, which
 # a program should not pay for, or have compiled in, when it never uses it.
-@static if Sys.islinux() || Sys.isbsd()
+#
+# Whether this system's windows are X11 or Wayland ones: Linux and the BSDs,
+# but not macOS, which `Sys.isbsd()` counts as a BSD.
+const X11_OR_WAYLAND = Sys.islinux() || (Sys.isbsd() && !Sys.isapple())
+@static if X11_OR_WAYLAND
     using Xorg_libX11_jll: Xorg_libX11_jll
     using Xorg_libXcursor_jll: Xorg_libXcursor_jll
     using Xorg_libXi_jll: Xorg_libXi_jll
@@ -69,7 +73,7 @@ include("vulkan.jl")
 include("drivers.jl")
 include("events.jl")
 include("platform.jl")
-@static if Sys.islinux() || Sys.isbsd()
+@static if X11_OR_WAYLAND
     include("backends/x11.jl")
     include("backends/wayland.jl")
 elseif Sys.iswindows()

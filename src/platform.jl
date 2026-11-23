@@ -628,7 +628,7 @@ end
 # Cheap and idempotent, so it simply runs every time a window is opened; a
 # "done" flag would be frozen as true by the precompile workload.
 function _prepare_environment()
-    if Sys.islinux() || Sys.isbsd()
+    if X11_OR_WAYLAND
         # The bundled xkbcommon looks for keyboard data where its build machine
         # kept it. Point it at this system's copy, so that dead keys and
         # compose sequences work and it does not print errors about a missing
@@ -647,7 +647,7 @@ end
 
 # Which backend to use: there is one for each kind of system.
 function _backend_type()
-    @static if Sys.islinux() || Sys.isbsd()
+    @static if X11_OR_WAYLAND
         return LinuxBackend         # Wayland or X11, see backends/wayland.jl
     elseif Sys.iswindows()
         return Win32Backend
@@ -671,7 +671,7 @@ function _platform()
             _prepare_environment()
             # On Linux the window system does not care which thread uses it, so
             # it is used by the task that draws.
-            linux = Sys.islinux() || Sys.isbsd()
+            linux = X11_OR_WAYLAND
             platform = Platform(MAIN_THREAD_DRIVER[] || linux, linux,
                                 Threads.SpinLock(), Threads.SpinLock(), Request[], false,
                                 UInt64(0), Waker(), nothing,
