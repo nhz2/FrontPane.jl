@@ -42,7 +42,9 @@ main()
 ## Drawing
 
 Everything between `begin_drawing!(window)` and `done_drawing!(window)` is one
-frame. Calling `begin_drawing!` again discards an unfinished frame.
+frame. Calling `begin_drawing!` again discards an unfinished frame. An
+application that also draws with Vulkan ends the frame differently; see
+[Your 3D scene](#your-3d-scene).
 
 | | |
 |---|---|
@@ -375,9 +377,14 @@ way.
 
 ## Your 3D scene
 
-`done_drawing!` takes a function that draws into the frame, underneath the
-interface. Three things are enough for a scene: memory on the GPU, a pipeline
-made from two shaders, and a call that draws with it.
+`done_drawing!` draws the interface and nothing else. An application with a
+scene of its own records the frame itself instead: `begin_commands!` returns the
+frame, with a command buffer that takes any Vulkan command, and `submit_commands!`
+hands it over. In between, the application decides what is drawn and where the
+interface goes.
+
+Three things are enough for a scene: memory on the GPU, a pipeline made from
+two shaders, and a call that draws with it.
 
 ```julia
 struct Corner                        # as `Vertex` in the vertex shader
@@ -408,9 +415,15 @@ const FRAGMENT_SHADER = @glsl_file "shaders/cube.frag"    # or in a file of its 
 corners = GPUBuffer(window, Corner[...])                   # copies the data to the GPU
 pipeline = GPUPipeline(window, VERTEX_SHADER, FRAGMENT_SHADER)
 
-done_drawing!(window) do command_buffer
-    draw_pipeline!(command_buffer, pipeline, Constants(transform, corners.address);
+begin_drawing!(window)
+# ... the interface: widgets, text, triangles ...
+commands = begin_commands!(window)             # `nothing` if the frame is dropped
+if commands !== nothing
+    begin_pass!(commands)                   # the window's render pass, cleared
+    draw_pipeline!(commands.command_buffer, pipeline, Constants(transform, corners.address);
                    vertices = 36)
+    draw_gui!(commands)                     # the interface, over the scene
+    submit_commands!(commands)              # ends the pass; to the GPU and the display
 end
 ```
 
@@ -433,23 +446,140 @@ the corners.
 - `draw_pipeline!` passes up to 128 bytes of constants to the shaders and
   draws `vertices` corners, three to a triangle.
 
-Buffers and pipelines are destroyed with their window, or earlier by `close`.
-When `done_drawing!` returns, the GPU has finished the frame, so a buffer can
+Pictures work the same way. `GPUTexture(window, image)` copies a matrix of
+colors to the GPU, and its `index` goes to the shaders with the draw call,
+which look it up in the one array that holds every texture of the window:
+
+```julia
+const FRAGMENT_SHADER = glsl"""
+    #version 450
+    #extension GL_EXT_nonuniform_qualifier : require
+    layout(set = 0, binding = 0) uniform sampler2D textures[];
+    layout(push_constant) uniform Constants { mat4 transform; uint picture; } constants;
+    layout(location = 0) in vec2 in_uv;
+    layout(location = 0) out vec4 out_color;
+
+    void main() {
+        out_color = texture(textures[constants.picture], in_uv);
+    }
+    """frag
+
+wood = GPUTexture(window, image)             # any matrix of colors, such as FileIO's `load` gives
+draw_pipeline!(commands.command_buffer, pipeline, Constants(transform, wood.index); vertices = 36)
+```
+
+- `GPUTexture(window, image; filter = :linear, repeat = false, mipmaps = true, srgb = true)`:
+  `:nearest` shows the pixels, `repeat` tiles the picture, `mipmaps` keeps it
+  from flickering where it is drawn small, and `srgb = false` is for pictures
+  that hold numbers rather than colors.
+- `copyto!(texture, image)` replaces the picture with one of the same size.
+
+A texture can also be drawn to. `GPUTexture(window, width, height)` makes an
+empty one, and `begin_pass!(commands, texture)` begins a render pass that
+draws to it instead of to the window. Afterwards it is a texture like any
+other: for a shader of a later pass, or for the interface, where
+`draw_image!(window, texture, rect)` shows it. That puts a 3D view in a panel:
+
+```julia
+view = GPUTexture(window, 512, 512)                 # once
+
+begin_drawing!(window)
+draw_image!(window, view, Rect(20, 20, 512, 512))   # where it goes in the interface
+commands = begin_commands!(window)
+if commands !== nothing
+    begin_pass!(commands, view)                     # the scene, to the texture
+    draw_pipeline!(commands.command_buffer, pipeline, constants; vertices = 36)
+    end_pass!(commands)
+    begin_pass!(commands)                           # the window, with the interface
+    draw_gui!(commands)
+    submit_commands!(commands)
+end
+```
+
+Buffers, pipelines and textures are destroyed with their window, or earlier by `close`.
+When `submit_commands!` returns, the GPU has finished the frame, so a buffer can
 be given new contents right away.
 
 ### Going further with Vulkan
 
 Whatever these do not cover is done with Vulkan itself; the objects expose
-their handles (`buffer.handle`, `pipeline.handle`, `pipeline.layout`), and the
-function given to `done_drawing!` can record any command. Vulkan is used
+their handles (`buffer.handle`, `pipeline.handle`, `pipeline.layout`), and
+`commands.command_buffer` takes any command. Vulkan is used
 through its C API, as `VulkanCore.LibVulkan` declares it: the
 `vk...` functions, `Vk...` structures and `VK_...` constants, with the names
 and arguments of the Vulkan specification, so its documentation and any C
-tutorial apply as they are. The window exposes the handles needed to build a
-pipeline: `instance`, `physical_device`, `device`, `queue`,
-`queue_family_index`, `render_pass`, `color_format` and `depth_format`. The
-render pass has an sRGB color attachment and a depth attachment, both cleared
-at the start of each frame.
+tutorial apply as they are. The window exposes the handles needed:
+`instance`, `physical_device`, `device`, `queue`, `queue_family_index`,
+`color_format` and `depth_format`.
+
+The window's render pass is a convenience, not a requirement. Between
+`begin_commands!` and `submit_commands!` no render pass is in progress unless you begin
+one, so a frame can hold whatever it needs: copies and compute, shadow maps
+and other passes to images of your own, and a final pass of your own to
+`commands.view`, with more samples per pixel or other attachments.
+
+Render passes are begun with the images they draw to (Vulkan's dynamic
+rendering); there are no render pass or framebuffer objects to make, or to
+make again when the window is resized. `begin_pass!(commands, info)` begins one
+of your own from a `VkRenderingInfo`, and `GPUPipeline` and `draw_gui!` take
+the formats and the samples per pixel of the pass they are to draw in:
+
+```julia
+using OpenWindows: @vkstruct, RenderingAttachment, clear_value
+
+# Four samples per pixel, resolved into the frame's image.
+color = Ref(RenderingAttachment(imageView = my_multisampled_view,
+    imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT, resolveImageView = commands.view,
+    resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+    clearValue = clear_value(0, 0, 0)))
+GC.@preserve color begin_pass!(commands, @vkstruct VkRenderingInfo(
+    renderArea = VkRect2D(VkOffset2D(0, 0), VkExtent2D(commands.width, commands.height)),
+    layerCount = 1, colorAttachmentCount = 1, pColorAttachments = color))
+# ... your draws, with pipelines made for these formats and samples ...
+draw_gui!(commands; depth_format = VK_FORMAT_UNDEFINED, samples = VK_SAMPLE_COUNT_4_BIT)
+end_pass!(commands)
+```
+
+`end_pass!` is needed between passes, and before commands that cannot be in
+one. The last pass of a frame can be left to `submit_commands!`, which ends it.
+
+`commands.image` is in the layout `VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL` from
+`begin_commands!` to `submit_commands!`, with nothing in it at the start.
+
+Any feature of the graphics device can be turned on when the window is
+opened. `device_features` takes the feature structures of Vulkan,
+`device_extensions` the names of extensions, and `configure_device` a function
+that is shown the device first and decides then:
+
+```julia
+open_window(;
+    device_features = (@vkstruct(VkPhysicalDeviceFeatures(samplerAnisotropy = true)),
+                       @vkstruct(VkPhysicalDeviceVulkan12Features(descriptorIndexing = true))),
+    configure_device = physical_device -> begin
+        names = OpenWindows.device_extension_names(physical_device)
+        "VK_EXT_mesh_shader" in names || return nothing     # do without it
+        (extensions = ["VK_EXT_mesh_shader"],
+         features = @vkstruct(VkPhysicalDeviceMeshShaderFeaturesEXT(meshShader = true)))
+    end)
+```
+
+On a machine with more than one GPU, the separate, faster one is used.
+
+Some of Vulkan needs no asking. Only a graphics device with Vulkan 1.3 and
+these features is used, and they are always on:
+
+- dynamic rendering and `synchronization2`;
+- the addresses of buffers, which `GPUBuffer` is built on;
+- `scalarBlockLayout`: a block declared `scalar` in a shader is laid out like
+  the Julia structure it is filled from, a `vec3` being an `NTuple{3,Float32}`;
+- `timelineSemaphore` and `samplerAnisotropy`;
+- descriptor indexing: arrays of textures of any length, which a shader
+  indexes with any number.
+
+`open_window`'s documentation has the exact list. Everything else, such as
+geometry shaders, ray tracing or mesh shaders, is asked for as above.
 
 Vulkan objects that you create yourself from `window.device` are not garbage
 collected. Destroy them before closing the window.

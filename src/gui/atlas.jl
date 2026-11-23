@@ -81,17 +81,23 @@ end
 const FT_PIXEL_MODE_GRAY = 2
 
 # Light hinting snaps glyphs to the pixel grid vertically only, which keeps
-# text crisp without distorting its spacing.
+# text crisp without distorting the shapes of its letters.
 const LOAD_FLAGS = Int32(FT.FT_LOAD_RENDER) | FT.FT_LOAD_TARGET_LIGHT
+
+# A distance of `value / unit` pixels as a whole number of them. It is
+# rounded up, since letters that are a little too far apart read better than
+# ones that touch, unless it is less than a tenth of a pixel over.
+_whole_pixels(value::Integer, unit::Integer) = cld(value - unit ÷ 10, unit)
 
 function _rasterize!(atlas::GlyphAtlas, font::Font, size_key::Int32, index::UInt32)
     _set_size!(font, size_key)
     _check_ft(FT.FT_Load_Glyph(font.face, index, LOAD_FLAGS), "FT_Load_Glyph")
     slot = unsafe_load(unsafe_load(font.face).glyph)
     bitmap = slot.bitmap
-    # The unhinted advance, in 1/65536 pixel: positions stay exact however
-    # long the line is.
-    advance = Float32(slot.linearHoriAdvance / 65536)
+    # Glyphs are drawn on whole pixels, so the advance is a whole number of
+    # them: the same letters are then evenly spaced. It is the unhinted
+    # advance, which is in 1/65536 pixel.
+    advance = Float32(_whole_pixels(slot.linearHoriAdvance, 65536))
     width, height = Int(bitmap.width), Int(bitmap.rows)
     if width == 0 || height == 0 || bitmap.pixel_mode != FT_PIXEL_MODE_GRAY
         return Glyph(0, 0, 0, 0, 0, 0, advance)

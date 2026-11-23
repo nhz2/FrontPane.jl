@@ -91,10 +91,15 @@ function step!(app::App)
     state.pitch = clamp(state.pitch + 0.003 * dy, -1.5, 1.5)
     state.paused || (state.angle += state.speed * window.dt / 1e9)
     interface!(app)
-    return done_drawing!(window) do command_buffer      # the scene goes under the interface
-        draw_scene(app.scene, window, command_buffer, state.angle, state.distance,
-                   state.yaw, state.pitch)
-    end
+    # The interface is complete. Record the frame: the cube, and the interface over it.
+    commands = begin_commands!(window)
+    commands === nothing && return false    # dropped: the window is hidden, or was just resized
+    begin_pass!(commands)                   # the window's render pass, cleared to the background
+    draw_scene(app.scene, window, commands.command_buffer, state.angle, state.distance,
+               state.yaw, state.pitch)
+    draw_gui!(commands)
+    submit_commands!(commands)              # ends the pass; to the GPU and the display, and waits for them
+    return true
 end
 
 # What the controls are known by, from one frame to the next, and to the tests.

@@ -51,9 +51,15 @@ end
     @test measure_text(window, ""; size = 20) == (0, line)
     width, height = measure_text(window, "Hello"; size = 20)
     @test width > 0 && height == line
-    # Advances add up, and scale with the size.
-    @test measure_text(window, "HelloHello"; size = 20)[1] ≈ 2 * width
-    @test measure_text(window, "Hello"; size = 40)[1] ≈ 2 * width rtol = 0.01
+    # Advances add up, and are whole pixels, so the same letters are evenly spaced.
+    @test measure_text(window, "HelloHello"; size = 20)[1] == 2 * width
+    @test all(size -> isinteger(measure_text(window, "i"; size)[1]), 9:0.5:24)
+    @test measure_text(window, "iiiiiii"; size = 13)[1] == 7 * measure_text(window, "i"; size = 13)[1]
+    # They scale with the size, each rounded up by less than a pixel, or down
+    # by less than a tenth of one.
+    @test 2 * width - 5 <= measure_text(window, "Hello"; size = 40)[1] <= 2 * width + 1
+    whole = OpenWindows._whole_pixels
+    @test whole.((0, 64, 70, 71, 127, 128, -32, -57, -58, -64), 64) == (0, 1, 1, 2, 2, 2, 0, 0, -1, -1)
     # Kerning pulls some pairs together.
     a, v = measure_text(window, "A"; size = 40)[1], measure_text(window, "V"; size = 40)[1]
     @test measure_text(window, "AV"; size = 40)[1] < a + v

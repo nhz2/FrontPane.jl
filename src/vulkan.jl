@@ -165,6 +165,8 @@ end
 function _vk_structure_type(T::DataType)
     name = String(nameof(T))
     startswith(name, "Vk") || return nothing
+    # VkPhysicalDeviceVulkan13Features -> ..._VULKAN_1_3_FEATURES
+    name = replace(name, r"Vulkan(\d)(\d)" => s"Vulkan_\1_\2")
     words = replace(name[3:end], r"(?<=[a-z0-9])(?=[A-Z])" => "_")
     for candidate in (words, replace(words, r"(?<=[A-Za-z])(?=[0-9]+$)" => "_"))
         constant = Symbol("VK_STRUCTURE_TYPE_", uppercase(candidate))
@@ -247,5 +249,89 @@ _vk_version_text(version::UInt32) =
 
 # The two clear values a frame uses. `VkClearValue` is a C union, 16 bytes.
 _vk_clear_color(color::NTuple{4,Float32}) = VkClearValue(reinterpret(NTuple{16,UInt8}, color))
-_vk_clear_depth(depth::Float32) =
-    VkClearValue(reinterpret(NTuple{16,UInt8}, (depth, UInt32(0), UInt32(0), UInt32(0))))
+_vk_clear_depth(depth::Float32, stencil::UInt32 = UInt32(0)) =
+    VkClearValue(reinterpret(NTuple{16,UInt8}, (depth, stencil, UInt32(0), UInt32(0))))
+
+"""
+    OpenWindows.clear_value(red, green, blue, alpha = 1) -> VkClearValue
+    OpenWindows.clear_value(depth; stencil = 0) -> VkClearValue
+
+What an attachment is cleared to, for [`RenderingAttachment`](@ref): a color,
+its four numbers written to the attachment as they are, or a depth and a
+stencil value. `VkClearValue` is a C union, which is why it takes a function
+to make one.
+"""
+clear_value(red::Real, green::Real, blue::Real, alpha::Real = 1) =
+    _vk_clear_color((Float32(red), Float32(green), Float32(blue), Float32(alpha)))
+clear_value(depth::Real; stencil::Integer = 0) = _vk_clear_depth(Float32(depth), UInt32(stencil))
+
+"""
+    OpenWindows.RenderingAttachment(; imageView, imageLayout, loadOp, storeOp, clearValue, ...)
+
+Vulkan's `VkRenderingAttachmentInfo`: one image that a render pass draws to,
+for the `pColorAttachments`, `pDepthAttachment` and `pStencilAttachment` of a
+`VkRenderingInfo` (see [`begin_pass!`](@ref)). It has the fields of the C
+structure, which `VulkanCore` cannot spell out because one of them is a union.
+Fields that are not given are zero, which means: no resolve, the contents
+loaded and stored.
+
+```julia
+color = Ref(OpenWindows.RenderingAttachment(imageView = frame.view,
+    imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, clearValue = OpenWindows.clear_value(0, 0, 0)))
+```
+"""
+Base.@kwdef struct RenderingAttachment
+    sType::VkStructureType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO
+    pNext::Ptr{Cvoid} = C_NULL
+    imageView::VkImageView = C_NULL
+    imageLayout::VkImageLayout = VK_IMAGE_LAYOUT_UNDEFINED
+    resolveMode::VkResolveModeFlagBits = VK_RESOLVE_MODE_NONE
+    resolveImageView::VkImageView = C_NULL
+    resolveImageLayout::VkImageLayout = VK_IMAGE_LAYOUT_UNDEFINED
+    loadOp::VkAttachmentLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD
+    storeOp::VkAttachmentStoreOp = VK_ATTACHMENT_STORE_OP_STORE
+    clearValue::VkClearValue = _vk_clear_depth(0.0f0)
+end
+@assert sizeof(RenderingAttachment) == sizeof(VkRenderingAttachmentInfo)
+
+# --- Chains of structures.
+#
+# Features of a device are asked for with a chain of structures, each pointing
+# at the next. Applications give theirs by value; here they are copied into
+# memory that stays put, one block each, so that they can be changed (to turn
+# on what OpenWindows itself needs) and linked.
+
+function _chain_block(structure::T) where {T}
+    (isbitstype(T) && fieldcount(T) >= 2 && fieldname(T, 1) === :sType && fieldname(T, 2) === :pNext) ||
+        throw(ArgumentError("device features are Vulkan structures such as " *
+            "`VkPhysicalDeviceVulkan12Features` or a `VkPhysicalDeviceFeatures`, not a `$T`"))
+    block = Vector{UInt8}(undef, sizeof(T))
+    GC.@preserve block unsafe_store!(Ptr{T}(pointer(block)), structure)
+    return block
+end
+
+_chain_tag(block::Vector{UInt8}) = GC.@preserve block unsafe_load(Ptr{UInt32}(pointer(block)))
+
+# Set the feature `field` of the structure `T`, whose `sType` is `tag`, if the
+# chain has one. Returns whether it has.
+function _chain_enable!(chain::Vector{Vector{UInt8}}, tag::VkStructureType, ::Type{T}, field::Symbol) where {T}
+    for block in chain
+        _chain_tag(block) == UInt32(tag) || continue
+        offset = fieldoffset(T, Base.fieldindex(T, field))
+        GC.@preserve block unsafe_store!(Ptr{VkBool32}(pointer(block) + offset), VkBool32(VK_TRUE))
+        return true
+    end
+    return false
+end
+
+# Point each block at the next. Returns the address of the first, for a
+# `pNext`; the chain must be kept alive while that is in use.
+function _chain_link!(chain::Vector{Vector{UInt8}})
+    next = fieldoffset(VkPhysicalDeviceFeatures2, 2)
+    for (i, block) in enumerate(chain)
+        after = i == length(chain) ? Ptr{Cvoid}(0) : Ptr{Cvoid}(pointer(chain[i + 1]))
+        GC.@preserve block unsafe_store!(Ptr{Ptr{Cvoid}}(pointer(block) + next), after)
+    end
+    return isempty(chain) ? Ptr{Cvoid}(0) : Ptr{Cvoid}(pointer(chain[1]))
+end

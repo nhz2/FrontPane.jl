@@ -396,7 +396,7 @@ end
     step!(app) -> Bool
 
 Do one frame: take in the input, advance by the time since the last frame and
-draw. Returns what `done_drawing!` did: `false` if the frame was dropped.
+draw. Returns `false` if the frame was dropped.
 """
 function step!(app::App)
     window, state = app.window, app.state
@@ -418,12 +418,15 @@ function step!(app::App)
     page === :drawing ? drawing_page!(app, at) :
     page === :input ? input_page!(app, at) : window_page!(app, at)
 
-    shown = if state.show_scene
-        done_drawing!(window) do command_buffer
-            CubeDemo.draw_scene(app.scene, window, command_buffer, state.angle, 5.0)
-        end
-    else
-        done_drawing!(window)
+    # The frame: the cube if it is wanted, and the interface over it.
+    commands = begin_commands!(window)
+    shown = commands !== nothing           # dropped: the window is hidden, or was just resized
+    if commands !== nothing
+        begin_pass!(commands)
+        state.show_scene &&
+            CubeDemo.draw_scene(app.scene, window, commands.command_buffer, state.angle, 5.0)
+        draw_gui!(commands)
+        submit_commands!(commands)
     end
     state.frames += 1
     shown || (state.dropped += 1)

@@ -283,33 +283,146 @@ end
 @testset "3D scene underneath" begin
     window = headless(size = (40, 20))
     @test window.device isa VkDevice && window.device != C_NULL
-    @test window.render_pass isa VkRenderPass && window.render_pass != C_NULL
     @test window.queue isa VkQueue && window.queue_family_index >= 0
     @test window.color_format == VK_FORMAT_R8G8B8A8_SRGB
-    calls = 0
+    @test_throws ArgumentError begin_commands!(window)             # not in a frame
     begin_drawing!(window)
     rect!(window, 0, 0, 10, 20, WHITE)
-    shown = done_drawing!(window) do command_buffer
-        calls += 1
-        # Stand-in for a real scene: fill the left half with green.
-        green = OpenWindows._vk_clear_color((0.0f0, 1.0f0, 0.0f0, 1.0f0))
+    # Stand-in for a real scene: fill the left half with green.
+    green = OpenWindows._vk_clear_color((0.0f0, 1.0f0, 0.0f0, 1.0f0))
+    function fill_left_half(command_buffer)
         attachment = Ref(VkClearAttachment(VK_IMAGE_ASPECT_COLOR_BIT, 0, green))
         area = Ref(VkClearRect(VkRect2D(VkOffset2D(0, 0), VkExtent2D(20, 20)), 0, 1))
         vkCmdClearAttachments(command_buffer, 1, attachment, 1, area)
     end
-    @test shown && calls == 1
+    commands = begin_commands!(window)
+    @test commands isa Commands && commands.window === window
+    @test (commands.width, commands.height) == (40, 20)
+    @test commands.image != C_NULL && commands.view != C_NULL && commands.depth_view != C_NULL
+    @test_throws ArgumentError rect!(window, 0, 0, 1, 1, WHITE)  # the interface is complete
+    @test_throws ErrorException screenshot(window)              # the frame is not
+    @test_throws ArgumentError end_pass!(commands)                 # none has begun
+    begin_pass!(commands)
+    @test_throws ArgumentError begin_pass!(commands)               # one is in progress
+    fill_left_half(commands.command_buffer)
+    draw_gui!(commands)
+    @test end_pass!(commands) === nothing
+    @test_throws ArgumentError end_pass!(commands)
+    @test submit_commands!(commands) === nothing
+    @test_throws ArgumentError submit_commands!(commands)                # it is over
+    @test_throws ArgumentError draw_gui!(commands)
     image = screenshot(window)
     @test all(==(RGBA{N0f8}(1, 1, 1, 1)), image[:, 1:10])     # 2D on top of the scene
     @test all(==(RGBA{N0f8}(0, 1, 0, 1)), image[:, 11:20])    # the scene
     @test all(==(RGBA{N0f8}(0, 0, 0, 1)), image[:, 21:40])    # the background
 
-    # A scene that throws loses its frame but not the window.
+    # A frame that is never ended, here in the middle of a render pass, is
+    # lost, but not the window.
     begin_drawing!(window)
-    @test_throws ErrorException done_drawing!(_ -> error("scene failed"), window)
+    lost = begin_commands!(window)
+    begin_pass!(lost)
+    fill_left_half(lost.command_buffer)
     begin_drawing!(window)
+    @test_throws ArgumentError submit_commands!(lost)
     @test done_drawing!(window)
     @test all(==(RGBA{N0f8}(0, 0, 0, 1)), screenshot(window))
+
+    # A frame can be closed on, too.
+    begin_drawing!(window)
+    begin_pass!(begin_commands!(window))
     close(window)
+end
+
+@testset "A render pass of the application's own" begin
+    window = headless(size = (40, 20))
+    device, g = window.device, window.graphics
+    # Four samples per pixel and no depth, cleared to blue, and resolved into
+    # the frame's image: nothing like the window's own pass.
+    samples = VK_SAMPLE_COUNT_4_BIT
+    info = @vkstruct VkImageCreateInfo(imageType = VK_IMAGE_TYPE_2D, format = window.color_format,
+        extent = VkExtent3D(40, 20, 1), mipLevels = 1, arrayLayers = 1, samples = samples,
+        tiling = VK_IMAGE_TILING_OPTIMAL, usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        sharingMode = VK_SHARING_MODE_EXCLUSIVE, initialLayout = VK_IMAGE_LAYOUT_UNDEFINED)
+    image = @vkout VkImage vkCreateImage(device, Ref(info), C_NULL)
+    requirements = @vkout VkMemoryRequirements vkGetImageMemoryRequirements(device, image)
+    memory = OpenWindows._allocate(g, requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+    @vkcheck vkBindImageMemory(device, image, memory, 0)
+    view = OpenWindows._create_view(g, image, window.color_format, VK_IMAGE_ASPECT_COLOR_BIT)
+    for round in 1:2            # the second with the pipeline the first one made
+        begin_drawing!(window)
+        rect!(window, 0, 0, 10, 20, WHITE)
+        commands = begin_commands!(window)
+        OpenWindows._transition!(commands.command_buffer, image, 0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
+        color = Ref(RenderingAttachment(imageView = view,
+            imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT, resolveImageView = commands.view,
+            resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            clearValue = clear_value(0, 0, 1)))
+        GC.@preserve color begin_pass!(commands, @vkstruct VkRenderingInfo(
+            renderArea = VkRect2D(VkOffset2D(0, 0), VkExtent2D(commands.width, commands.height)),
+            layerCount = 1, colorAttachmentCount = 1, pColorAttachments = color))
+        draw_gui!(commands; depth_format = VK_FORMAT_UNDEFINED, samples)
+        end_pass!(commands)
+        submit_commands!(commands)
+        shot = screenshot(window)
+        @test all(==(RGBA{N0f8}(1, 1, 1, 1)), shot[:, 1:10])
+        @test all(==(RGBA{N0f8}(0, 0, 1, 1)), shot[:, 11:40])
+    end
+    @test length(g.gui_pipelines) == 2
+    begin_drawing!(window)
+    @test done_drawing!(window)                                 # the window's own pass still works
+    @test all(==(RGBA{N0f8}(0, 0, 0, 1)), screenshot(window))
+    vkDestroyImageView(device, view, C_NULL)
+    vkDestroyImage(device, image, C_NULL)
+    vkFreeMemory(device, memory, C_NULL)
+    close(window)
+end
+
+@testset "device features" begin
+    # Structures of whole Vulkan versions, in which what OpenWindows needs
+    # itself has to be turned on, next to a feature of Vulkan 1.0.
+    seen = Ref{VkPhysicalDevice}(C_NULL)
+    window = headless(size = (8, 8);
+        device_features = (@vkstruct(VkPhysicalDeviceFeatures(samplerAnisotropy = true)),
+                           @vkstruct(VkPhysicalDeviceVulkan12Features(scalarBlockLayout = true))),
+        configure_device = function (physical_device)
+            seen[] = physical_device
+            @test OpenWindows.device_extension_names(physical_device) isa Set{String}
+            return (extensions = String[],
+                    features = @vkstruct(VkPhysicalDeviceVulkan13Features(synchronization2 = true)))
+        end)
+    @test seen[] == window.physical_device
+    buffer = GPUBuffer(window, UInt32[1, 2, 3, 4])     # buffer addresses were turned on too
+    @test buffer.address != 0
+    begin_drawing!(window)
+    rect!(window, 0, 0, 8, 8, WHITE)
+    @test done_drawing!(window)
+    @test all(==(RGBA{N0f8}(1, 1, 1, 1)), screenshot(window))
+    close(window)
+
+    # Nothing from the function, and a structure that OpenWindows has no part in.
+    window = headless(size = (8, 8); configure_device = Returns(nothing),
+        device_features = @vkstruct(VkPhysicalDeviceVulkan11Features()))
+    begin_drawing!(window)
+    @test done_drawing!(window)
+    close(window)
+
+    # The structures of single features that a version took in are not taken.
+    @test_throws "VkPhysicalDeviceVulkan13Features" headless(;
+        device_features = @vkstruct(VkPhysicalDeviceDynamicRenderingFeatures()))
+    @test_throws "VkPhysicalDeviceVulkan12Features" headless(;
+        device_features = @vkstruct(VkPhysicalDeviceScalarBlockLayoutFeatures(scalarBlockLayout = true)))
+
+    @test_throws ArgumentError headless(; device_features = (
+        @vkstruct(VkPhysicalDeviceVulkan12Features()), @vkstruct(VkPhysicalDeviceVulkan12Features())))
+    @test_throws ArgumentError headless(; device_features = @vkstruct(VkPhysicalDeviceFeatures2()))
+    @test_throws ArgumentError headless(; device_features = 1)
+
+    @test_throws ArgumentError headless(; configure_device = _ -> (; layers = String[]))
+    @test_throws "extensions that were asked for" headless(; device_extensions = ["VK_KHR_no_such_extension"])
 end
 
 # The two ways of writing a shader: in a file of its own, and in the Julia code.
@@ -367,6 +480,271 @@ struct SceneConstants
     unused::Float32
 end
 
+# A block laid out like the Julia structure it is filled from, which `std430`
+# would not do for these: three numbers each, 24 bytes a corner.
+struct PackedVertex
+    position::NTuple{3,Float32}
+    color::NTuple{3,Float32}
+end
+const PACKED_VERTEX = glsl"""
+    #version 450
+    #extension GL_EXT_buffer_reference : require
+    #extension GL_EXT_scalar_block_layout : require
+
+    struct Vertex { vec3 position; vec3 color; };
+    layout(buffer_reference, scalar) readonly buffer Vertices { Vertex vertex[]; };
+    layout(push_constant) uniform Constants { Vertices vertices; float depth; } constants;
+
+    layout(location = 0) out vec4 out_color;
+
+    void main() {
+        Vertex v = constants.vertices.vertex[gl_VertexIndex];
+        gl_Position = vec4(v.position.xy, constants.depth, 1.0);
+        out_color = vec4(v.color, 1.0);
+    }
+    """vert
+
+@testset "what every window has" begin
+    window = headless(size = (20, 10))
+    @test sizeof(PackedVertex) == 24
+    corners = GPUBuffer(window, [PackedVertex((x, y, 0), (0, 1, 0)) for (x, y) in ((-1, -1), (3, -1), (-1, 3))])
+    pipeline = GPUPipeline(window, PACKED_VERTEX, SCENE_FRAGMENT)
+    begin_drawing!(window)
+    commands = begin_commands!(window)
+    begin_pass!(commands)
+    draw_pipeline!(commands.command_buffer, pipeline, SceneConstants(corners.address, 0.5, 0); vertices = 3)
+    end_pass!(commands)
+    submit_commands!(commands)
+    @test all(==(RGBA{N0f8}(0, 1, 0, 1)), screenshot(window))
+    @test isempty(OpenWindows._baseline_missing(window.physical_device))
+    close(window)
+end
+
+# The whole window, with no buffer: the corners come from their numbers, and
+# texture coordinates run from (0, 0) at the top-left to (1, 1).
+const PICTURE_VERTEX = glsl"""
+    #version 450
+    layout(location = 0) out vec2 out_uv;
+
+    void main() {
+        out_uv = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+        gl_Position = vec4(out_uv * 2.0 - 1.0, 0.5, 1.0);
+    }
+    """vert
+const PICTURE_FRAGMENT = glsl"""
+    #version 450
+    #extension GL_EXT_nonuniform_qualifier : require
+    layout(set = 0, binding = 0) uniform sampler2D textures[];
+    layout(push_constant) uniform Constants { uint picture; float level; float scale; } constants;
+    layout(location = 0) in vec2 in_uv;
+    layout(location = 0) out vec4 out_color;
+
+    void main() {
+        out_color = textureLod(textures[constants.picture], in_uv * constants.scale, constants.level);
+    }
+    """frag
+struct PictureConstants
+    picture::UInt32
+    level::Float32
+    scale::Float32
+end
+
+@testset "textures" begin
+    window = headless(size = (20, 10))
+    pipeline = GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; depth = false)
+    function shot(texture; level = 0, scale = 1)
+        begin_drawing!(window)
+        commands = begin_commands!(window)
+        begin_pass!(commands)
+        draw_pipeline!(commands.command_buffer, pipeline, PictureConstants(texture.index, level, scale); vertices = 3)
+        submit_commands!(commands)
+        return screenshot(window)
+    end
+    red, green, blue, white = RGBA{N0f8}(1, 0, 0, 1), RGBA{N0f8}(0, 1, 0, 1), RGBA{N0f8}(0, 0, 1, 1), RGBA{N0f8}(1, 1, 1, 1)
+    quarters = [red green; blue white]
+    quartered(image, a, b, c, d) = all(==(a), image[1:5, 1:10]) && all(==(b), image[1:5, 11:20]) &&
+                                   all(==(c), image[6:10, 1:10]) && all(==(d), image[6:10, 11:20])
+
+    # A picture as it is: `image[1, 1]` at the top-left.
+    plain = GPUTexture(window, quarters; filter = :nearest, mipmaps = false)
+    @test plain.index == 2 && (plain.width, plain.height) == (2, 2) && isopen(plain)
+    @test plain.handle != C_NULL && plain.view != C_NULL && plain.format == VK_FORMAT_R8G8B8A8_SRGB
+    @test quartered(shot(plain), red, green, blue, white)
+
+    # A second one, of other colors and another kind, next to it.
+    other = GPUTexture(window, RGB{Float32}[0 1; 1 0]; filter = :nearest, repeat = true)
+    @test other.index == 3
+    black = RGBA{N0f8}(0, 0, 0, 1)
+    @test quartered(shot(other), black, white, white, black)
+    @test quartered(shot(plain), red, green, blue, white)
+    # It repeats: twice the coordinates show four of it, so each quarter of
+    # the window holds all of the picture.
+    repeated = shot(other; scale = 2)
+    @test repeated[1, 1] == black && repeated[1, 8] == white && repeated[4, 1] == white && repeated[4, 8] == black
+    @test repeated[1, 11] == black && repeated[1, 18] == white
+    # Without repeating, the edge goes on.
+    @test all(==(white), shot(plain; scale = 2)[6:10, 11:20])
+
+    # The smaller copy that is used where the picture is drawn small is the
+    # mean of its pixels, taken in linear light: half of each channel here.
+    smooth = GPUTexture(window, quarters)
+    @test all(pixel -> close_to(pixel, RGBA(0.735, 0.735, 0.735, 1); tolerance = 3 / 255), shot(smooth; level = 1))
+    @test shot(smooth; level = 0)[1, 1] == red
+
+    # New contents, which the smaller copy follows.
+    @test copyto!(smooth, fill(green, 2, 2)) === smooth
+    @test all(==(green), shot(smooth; level = 1)) && all(==(green), shot(smooth))
+    @test_throws ArgumentError copyto!(smooth, fill(green, 3, 2))
+
+    # Numbers that are not colors reach the shader as they are.
+    data = GPUTexture(window, fill(RGBA{N0f8}(0.5, 0.5, 0.5, 1), 1, 1); srgb = false)
+    @test data.format == VK_FORMAT_R8G8B8A8_UNORM
+    @test all(pixel -> close_to(pixel, RGBA(0.735, 0.735, 0.735, 1); tolerance = 3 / 255), shot(data))
+
+    # A texture made while a frame is being recorded can be drawn in it.
+    begin_drawing!(window)
+    commands = begin_commands!(window)
+    begin_pass!(commands)
+    late = GPUTexture(window, fill(blue, 3, 5))
+    draw_pipeline!(commands.command_buffer, pipeline, PictureConstants(late.index, 0, 1); vertices = 3)
+    submit_commands!(commands)
+    @test all(==(blue), screenshot(window))
+
+    # Closing one frees its index for the next.
+    close(other)
+    close(other)
+    @test !isopen(other)
+    @test_throws ArgumentError copyto!(other, RGB{Float32}[0 1; 1 0])
+    again = GPUTexture(window, fill(red, 4, 4))
+    @test again.index == 3
+    @test all(==(red), shot(again)) && quartered(shot(plain), red, green, blue, white)
+
+    @test_throws ArgumentError GPUTexture(window, quarters; filter = :cubic)
+    @test_throws ArgumentError GPUTexture(window, Matrix{RGBA{N0f8}}(undef, 0, 3))
+    @test window.graphics.texture_capacity >= 16
+
+    # The window destroys what is left.
+    close(window)
+    @test !isopen(plain) && !isopen(smooth) && !isopen(again)
+    @test_throws ArgumentError GPUTexture(window, quarters)
+end
+
+@testset "drawing to a texture" begin
+    window = headless(size = (20, 10))
+    picture = GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; depth = false)
+    red, green, blue, white = RGBA{N0f8}(1, 0, 0, 1), RGBA{N0f8}(0, 1, 0, 1), RGBA{N0f8}(0, 0, 1, 1), RGBA{N0f8}(1, 1, 1, 1)
+    black, nothing_there = RGBA{N0f8}(0, 0, 0, 1), RGBA{N0f8}(0, 0, 0, 0)
+    quarters = GPUTexture(window, [red green; blue white]; filter = :nearest, mipmaps = false)
+    quartered(image, a, b, c, d) = all(==(a), image[1:5, 1:10]) && all(==(b), image[1:5, 11:20]) &&
+                                   all(==(c), image[6:10, 1:10]) && all(==(d), image[6:10, 11:20])
+    show!(commands, texture) = draw_pipeline!(commands.command_buffer, picture,
+                                              PictureConstants(texture.index, 0, 1); vertices = 3)
+    # One frame: `to_texture(commands)` records what comes before the window's
+    # own pass, in which `texture` is then shown over the whole window.
+    function shot(to_texture, texture)
+        begin_drawing!(window)
+        commands = begin_commands!(window)
+        to_texture(commands)
+        begin_pass!(commands)
+        show!(commands, texture)
+        submit_commands!(commands)
+        return screenshot(window)
+    end
+
+    target = GPUTexture(window, 8, 4; filter = :nearest)
+    @test target.index == 3 && (target.width, target.height) == (8, 4) && isopen(target)
+    @test target.format == window.color_format && target.depth_view != C_NULL
+    @test target.depth_format == window.depth_format
+    @test quarters.depth_view == C_NULL
+    @test all(==(nothing_there), shot(Returns(nothing), target))        # transparent until drawn to
+
+    # Drawn to and shown in the same frame.
+    image = shot(target) do commands
+        begin_pass!(commands, target)
+        @test_throws ArgumentError begin_pass!(commands)                # one is in progress
+        show!(commands, quarters)
+        end_pass!(commands)
+    end
+    @test quartered(image, red, green, blue, white)
+    # It keeps what was drawn, in later frames.
+    @test quartered(shot(Returns(nothing), target), red, green, blue, white)
+
+    # A pass starts from the background, the window's or one of its own, or
+    # from what was there.
+    window.background = RGBA(0, 0, 1, 1)
+    just_cleared(; kwargs...) = shot(target) do commands
+        begin_pass!(commands, target; kwargs...)
+        end_pass!(commands)
+    end
+    @test all(==(blue), just_cleared())
+    @test all(==(green), just_cleared(; background = RGB(0, 1, 0)))
+    @test all(==(green), just_cleared(; background = nothing))
+    window.background = RGBA(0, 0, 0, 1)
+
+    # The pass that is left open at the end of a frame is ended with it, and
+    # the texture is then one to look colors up in.
+    begin_drawing!(window)
+    commands = begin_commands!(window)
+    begin_pass!(commands, target; background = RGB(1, 0, 0))
+    submit_commands!(commands)
+    @test all(==(red), shot(Returns(nothing), target))
+
+    # In the interface: stretched over a rectangle, in the order of the calls,
+    # clipped, and with an opacity.
+    begin_drawing!(window)
+    draw_image!(window, quarters, Rect(0, 0, 10, 10))
+    push_clip!(window, Rect(10, 0, 5, 10))
+    draw_image!(window, target, Rect(10, 0, 10, 10))
+    pop_clip!(window)
+    draw_image!(window, target, Rect(0, 0, 0, 5))                        # nothing to it
+    @test done_drawing!(window)
+    image = screenshot(window)
+    @test all(==(red), image[1:5, 1:5]) && all(==(green), image[1:5, 6:10])
+    @test all(==(blue), image[6:10, 1:5]) && all(==(white), image[6:10, 6:10])
+    @test all(==(red), image[:, 11:15]) && all(==(black), image[:, 16:20])
+    begin_drawing!(window)
+    draw_image!(window, target, Rect(0, 0, 20, 10); opacity = 0.5)
+    done_drawing!(window)
+    @test all(pixel -> close_to(pixel, RGBA(0.735, 0, 0, 1); tolerance = 3 / 255), screenshot(window))
+
+    # Drawn to, and shown in the interface, in one frame.
+    begin_drawing!(window)
+    draw_image!(window, target, Rect(0, 0, 20, 10))
+    commands = begin_commands!(window)
+    begin_pass!(commands, target)
+    show!(commands, quarters)
+    end_pass!(commands)
+    begin_pass!(commands)
+    draw_gui!(commands)
+    submit_commands!(commands)
+    @test quartered(screenshot(window), red, green, blue, white)
+
+    # Without a depth image, and of another format: the pipelines say so.
+    bright = GPUTexture(window, 4, 4; filter = :nearest, format = VK_FORMAT_R16G16B16A16_SFLOAT, depth = false)
+    @test bright.depth_view == C_NULL && bright.depth_format == VK_FORMAT_UNDEFINED
+    to_bright = GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; depth = false,
+                            color_format = bright.format, depth_format = VK_FORMAT_UNDEFINED)
+    image = shot(bright) do commands
+        begin_pass!(commands, bright)
+        draw_pipeline!(commands.command_buffer, to_bright, PictureConstants(quarters.index, 0, 1); vertices = 3)
+        end_pass!(commands)
+    end
+    @test quartered(image, red, green, blue, white)
+
+    # What cannot be done.
+    begin_drawing!(window)
+    @test_throws ArgumentError draw_image!(window, GPUTexture(headless(size = (4, 4)), 2, 2), Rect(0, 0, 1, 1))
+    commands = begin_commands!(window)
+    @test_throws ArgumentError begin_pass!(commands, quarters)          # made from an image
+    close(bright)
+    @test_throws ArgumentError begin_pass!(commands, bright)
+    submit_commands!(commands)
+    @test_throws ArgumentError GPUTexture(window, 0, 4)
+    @test_throws ArgumentError GPUTexture(window, 4, 4; filter = :cubic)
+    close(window)
+    @test !isopen(target)
+end
+
 @testset "scene helpers" begin
     # One triangle that covers the whole window, in one color.
     covering(color) = [SceneVertex((x, y, 0, 1), color) for (x, y) in ((-1, -1), (3, -1), (-1, 3))]
@@ -379,7 +757,11 @@ end
     @test isopen(buffer) && isopen(pipeline)
     function frame(draws)
         begin_drawing!(window)
-        @test done_drawing!(draws, window)
+        recording = begin_commands!(window)
+        begin_pass!(recording)
+        draws(recording.command_buffer)
+        draw_gui!(recording)
+        submit_commands!(recording)             # ends the pass
         return screenshot(window)
     end
     draw(command_buffer, pipeline, buffer, depth) =
@@ -412,15 +794,18 @@ end
     # The 2D drawing still goes on top.
     begin_drawing!(window)
     rect!(window, 0, 0, 10, 10, WHITE)
-    done_drawing!(c -> draw(c, pipeline, buffer, 0.5), window)
+    recording = begin_commands!(window)
+    begin_pass!(recording)
+    draw(recording.command_buffer, pipeline, buffer, 0.5)
+    draw_gui!(recording)
+    end_pass!(recording)
+    submit_commands!(recording)
     image = screenshot(window)
     @test all(==(RGBA{N0f8}(1, 1, 1, 1)), image[:, 1:10]) && all(==(RGBA{N0f8}(1, 0, 0, 1)), image[:, 11:20])
 
     # Push constants have to be plain data of a size Vulkan takes.
-    begin_drawing!(window)
-    @test_throws ArgumentError done_drawing!(c -> draw_pipeline!(c, pipeline, (0x01, 0x02); vertices = 3), window)
-    begin_drawing!(window)
-    @test_throws ArgumentError done_drawing!(c -> draw_pipeline!(c, pipeline, ntuple(_ -> 0.0, 17); vertices = 3), window)
+    @test_throws ArgumentError frame(c -> draw_pipeline!(c, pipeline, (0x01, 0x02); vertices = 3))
+    @test_throws ArgumentError frame(c -> draw_pipeline!(c, pipeline, ntuple(_ -> 0.0, 17); vertices = 3))
 
     # Closing one, and using it afterwards.
     close(farther)
@@ -428,8 +813,7 @@ end
     @test !isopen(farther)
     @test_throws ArgumentError copyto!(farther, covering(red))
     close(flat)
-    begin_drawing!(window)
-    @test_throws ArgumentError done_drawing!(c -> draw(c, flat, buffer, 0.5), window)
+    @test_throws ArgumentError frame(c -> draw(c, flat, buffer, 0.5))
     @test_throws ArgumentError GPUBuffer(window, 0)
     @test_throws ArgumentError GPUPipeline(window, UInt8[1, 2, 3], collect(reinterpret(UInt8, SCENE_FRAGMENT)))
 

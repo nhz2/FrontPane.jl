@@ -37,9 +37,12 @@ void main() {
 }
 ```
 
-The elements of `data` must be laid out as the shader expects them; with
+The elements of `data` must be laid out as the shader expects them. With
 `std430` that is the case for `Float32`, `Int32`, `UInt32` and for structures
 of them whose size is a multiple of 16 bytes, such as two `NTuple{4,Float32}`.
+With `scalar` in its place, and `#extension GL_EXT_scalar_block_layout : require`,
+a block is laid out as Julia lays out a structure of numbers and tuples of
+numbers, so a `vec3` is an `NTuple{3,Float32}` and nothing has to be padded.
 
 # Fields
 - `address::UInt64`: where shaders see the memory.
@@ -47,16 +50,12 @@ of them whose size is a multiple of 16 bytes, such as two `NTuple{4,Float32}`.
 - `handle::VkBuffer`: for use with Vulkan's C API. The buffer can also be used
   as a vertex, index, uniform or storage buffer.
 
-The buffer is destroyed by `close(buffer)`, or with its window. It needs a
-graphics device that offers Vulkan 1.2's buffer addresses, which is every
-current one; an error is thrown otherwise.
+The buffer is destroyed by `close(buffer)`, or with its window.
 """
 function GPUBuffer(window::Window, bytes::Integer)
     window.open || throw(ArgumentError("the window is closed"))
     bytes > 0 || throw(ArgumentError("a buffer needs a size of at least one byte"))
     g = window.graphics
-    g.buffer_addresses ||
-        error("this graphics device cannot give shaders the address of a buffer (Vulkan 1.2 `bufferDeviceAddress`)")
     device = g.device
     usage = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
             VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
@@ -98,7 +97,7 @@ end
     copyto!(buffer::GPUBuffer, data::Array) -> buffer
 
 Copy `data` to the start of the buffer. It can be called every frame, between
-frames: when [`done_drawing!`](@ref) returns, the GPU has finished with what
+frames: when [`submit_commands!`](@ref) returns, the GPU has finished with what
 was there.
 """
 function Base.copyto!(buffer::GPUBuffer, data::DenseArray{T}) where {T}
@@ -110,12 +109,178 @@ function Base.copyto!(buffer::GPUBuffer, data::DenseArray{T}) where {T}
     return buffer
 end
 
+"""
+    GPUTexture(window, image::AbstractMatrix{<:Colorant}; filter = :linear, repeat = false,
+               mipmaps = true, srgb = true) -> GPUTexture
+    GPUTexture(window, width, height; filter = :linear, repeat = false,
+               format = window.color_format, depth = true) -> GPUTexture
+
+A picture on the GPU that shaders can look colors up in. The first form makes
+a copy of `image`, `image[1, 1]` being its top-left pixel; replace the picture
+with `copyto!(texture, image)`. The second makes a picture of a size, in
+pixels, that is drawn to: see below.
+
+A shader gets at the texture through its number, `texture.index`, which is
+passed along with a draw call ([`draw_pipeline!`](@ref)) as the address of a
+[`GPUBuffer`](@ref) is. Every texture of the window is an element of one
+array, which a [`GPUPipeline`](@ref)'s shaders declare, in GLSL:
+
+```glsl
+#extension GL_EXT_nonuniform_qualifier : require
+layout(set = 0, binding = 0) uniform sampler2D textures[];
+layout(push_constant) uniform Constants { mat4 transform; uint picture; } constants;
+
+void main() {
+    out_color = texture(textures[constants.picture], in_uv);
+}
+```
+
+There is nothing to bind. Texture coordinates run from `(0, 0)` at the
+top-left corner of the picture to `(1, 1)` at the bottom-right. An index that
+differs from one pixel or one vertex to the next, rather than from one draw to
+the next, is written `textures[nonuniformEXT(index)]`.
+
+- `filter = :linear`: between pixels of the picture, colors are mixed.
+  `:nearest` takes the nearest one, for pictures whose pixels should show.
+- `repeat = false`: outside the picture, the color of its edge goes on. With
+  `true` the picture repeats.
+- `mipmaps = true`: smaller copies of the picture are made and used where it
+  is drawn small, which keeps it from flickering there.
+- `srgb = true`: the picture holds colors, and a shader gets them in linear
+  light, with alpha as it is in `image`, not multiplied in. With `false` the
+  numbers reach the shader as they are, each channel from 0 to 1, for pictures
+  that hold something else, such as directions.
+
+# A texture that is drawn to
+A texture made with a size starts out transparent, and gets its picture from
+a render pass: [`begin_pass!(commands, texture)`](@ref begin_pass!) begins one
+that draws to it instead of to the window. After the pass it is a texture like
+any other, for the passes that follow, in the same frame and in later ones:
+the view of a second camera, a scene to work over with another shader, or a
+3D view to show in a panel of the interface with [`draw_image!`](@ref).
+
+- `format = window.color_format`: what a pixel holds. The default is what the
+  window's own render pass draws to, so one [`GPUPipeline`](@ref) draws in
+  both. Another format, such as `VK_FORMAT_R16G16B16A16_SFLOAT` for colors
+  brighter than white, needs pipelines made for it.
+- `depth = true`: the pass that draws to the texture has a depth image, as the
+  window's own has, of the format `window.depth_format`. Without one, the
+  pipelines that draw to it are made with `depth_format = VK_FORMAT_UNDEFINED`.
+
+Its colors have their alpha multiplied in, as everything that is drawn has.
+A pass must not look up colors in the texture it draws to.
+
+# Fields
+- `index::UInt32`: the texture's place in the array.
+- `width::Int`, `height::Int`: in pixels.
+- `handle::VkImage`, `view::VkImageView`, `format::VkFormat`: for use with
+  Vulkan's C API. The image is in the layout
+  `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`, except during a pass that draws
+  to it.
+- `depth_handle::VkImage`, `depth_view::VkImageView`, `depth_format::VkFormat`:
+  the depth image of a texture that is drawn to; null without one.
+
+The texture is destroyed by `close(texture)`, or with its window; its index is
+then given to a texture that is made later. A window takes a few thousand
+textures at a time, fewer on some graphics devices.
+"""
+function GPUTexture(window::Window, image::AbstractMatrix{<:Colorant}; filter::Symbol = :linear,
+                    repeat::Bool = false, mipmaps::Bool = true, srgb::Bool = true)
+    window.open || throw(ArgumentError("the window is closed"))
+    filter in (:linear, :nearest) ||
+        throw(ArgumentError("`filter` is `:linear` or `:nearest`, not `$(repr(filter))`"))
+    height, width = size(image)
+    (width > 0 && height > 0) || throw(ArgumentError("a texture needs at least one pixel"))
+    limit = window.max_texture_size
+    max(width, height) <= limit || throw(ArgumentError(
+        "the image is $(width)×$(height) but the graphics device supports at most $limit pixels per side"))
+    g = window.graphics
+    _check_texture_room(g)
+    levels = mipmaps ? ndigits(max(width, height); base = 2) : 1
+    format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM
+    handle, memory, view = _create_image(g, format, width, height,
+        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+        VK_IMAGE_ASPECT_COLOR_BIT; levels)
+    try
+        _fill_texture!(g, handle, width, height, levels, image)
+        return _register_texture!(g, handle, memory, view, width, height, levels, format, false,
+            VkImage(C_NULL), VkDeviceMemory(C_NULL), VkImageView(C_NULL), VK_FORMAT_UNDEFINED,
+            filter === :linear, repeat)
+    catch
+        vkDestroyImageView(g.device, view, C_NULL)
+        vkDestroyImage(g.device, handle, C_NULL)
+        vkFreeMemory(g.device, memory, C_NULL)
+        rethrow()
+    end
+end
+
+function GPUTexture(window::Window, width::Integer, height::Integer; filter::Symbol = :linear,
+                    repeat::Bool = false, format::VkFormat = window.color_format, depth::Bool = true)
+    window.open || throw(ArgumentError("the window is closed"))
+    filter in (:linear, :nearest) ||
+        throw(ArgumentError("`filter` is `:linear` or `:nearest`, not `$(repr(filter))`"))
+    (width > 0 && height > 0) || throw(ArgumentError("a texture needs at least one pixel"))
+    limit = window.max_texture_size
+    max(width, height) <= limit || throw(ArgumentError(
+        "the texture is to be $(width)×$(height) but the graphics device supports at most $limit pixels per side"))
+    g = window.graphics
+    _check_texture_room(g)
+    device = g.device
+    handle, memory, view = _create_image(g, format, width, height,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT)
+    depth_handle, depth_memory, depth_view = VkImage(C_NULL), VkDeviceMemory(C_NULL), VkImageView(C_NULL)
+    try
+        if depth
+            depth_handle, depth_memory, depth_view = _create_image(g, window.depth_format, width, height,
+                VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT)
+        end
+        _clear_texture!(g, handle)
+        return _register_texture!(g, handle, memory, view, Int(width), Int(height), 1, format, true,
+            depth_handle, depth_memory, depth_view, depth ? window.depth_format : VK_FORMAT_UNDEFINED,
+            filter === :linear, repeat)
+    catch
+        vkDestroyImageView(device, depth_view, C_NULL)
+        vkDestroyImage(device, depth_handle, C_NULL)
+        vkFreeMemory(device, depth_memory, C_NULL)
+        vkDestroyImageView(device, view, C_NULL)
+        vkDestroyImage(device, handle, C_NULL)
+        vkFreeMemory(device, memory, C_NULL)
+        rethrow()
+    end
+end
+
+"""
+    copyto!(texture::GPUTexture, image::AbstractMatrix{<:Colorant}) -> texture
+
+Replace the picture with `image`, which must have its size. Like making a
+texture, this waits for the GPU, so it is for a picture that changes now and
+then; one that changes every frame is costly this way.
+"""
+function Base.copyto!(texture::GPUTexture, image::AbstractMatrix{<:Colorant})
+    texture.open || throw(ArgumentError("the texture is closed"))
+    size(image) == (texture.height, texture.width) || throw(ArgumentError(
+        "the image is $(size(image, 2))×$(size(image, 1)) but the texture is $(texture.width)×$(texture.height)"))
+    _fill_texture!(texture.graphics::Graphics, texture.handle, texture.width, texture.height,
+                   texture.levels, image)
+    return texture
+end
+
 Base.isopen(buffer::GPUBuffer) = buffer.open
 Base.isopen(pipeline::GPUPipeline) = pipeline.open
+Base.isopen(texture::GPUTexture) = texture.open
+
+function Base.close(texture::GPUTexture)
+    texture.open || return nothing
+    g = texture.graphics::Graphics
+    filter!(other -> other !== texture, g.textures)
+    return _destroy(texture)
+end
 
 """
     close(buffer::GPUBuffer)
     close(pipeline::GPUPipeline)
+    close(texture::GPUTexture)
 
 Destroy it. Closing the window does this for whatever is left, so it is only
 needed for what an application replaces while it runs.
@@ -133,7 +298,8 @@ function Base.close(pipeline::GPUPipeline)
 end
 
 """
-    GPUPipeline(window, vertex_shader, fragment_shader; depth = true, blend = false) -> GPUPipeline
+    GPUPipeline(window, vertex_shader, fragment_shader; depth = true, blend = false,
+                color_format, depth_format, samples) -> GPUPipeline
 
 What draws triangles: a vertex shader, which places the corners, and a
 fragment shader, which colors the pixels. Both are given compiled, as SPIR-V
@@ -150,6 +316,12 @@ it was given; see [`GPUBuffer`](@ref). Three vertices in a row make a triangle.
   drawn in. Depth runs from 0 (near) to 1 (far).
 - `blend = false`: colors replace what was drawn before. With `true`, they are
   laid over it by their alpha, which must already be multiplied into the color.
+- `color_format = window.color_format`, `depth_format = window.depth_format`,
+  `samples = VK_SAMPLE_COUNT_1_BIT`: the render pass the pipeline draws in.
+  The defaults are the window's own, the one [`begin_pass!`](@ref) begins
+  without further arguments. For a render pass of your own, give the formats
+  of its color and depth attachments (`VK_FORMAT_UNDEFINED` for no depth) and
+  its samples per pixel.
 
 Colors that a fragment shader writes are linear light. Both sides of a
 triangle are drawn.
@@ -157,26 +329,33 @@ triangle are drawn.
 # Fields
 - `handle::VkPipeline` and `layout::VkPipelineLayout`, for use with Vulkan's C
   API. The layout has $PUSH_CONSTANT_BYTES bytes of push constants, for both shaders,
-  and nothing else.
+  and one descriptor set, set 0, with the window's textures at binding 0;
+  see [`GPUTexture`](@ref).
 
 The pipeline is destroyed by `close(pipeline)`, or with its window.
 """
 function GPUPipeline(window::Window, vertex_shader::Vector{UInt32}, fragment_shader::Vector{UInt32};
-                     depth::Bool = true, blend::Bool = false)
+                     depth::Bool = true, blend::Bool = false,
+                     color_format::VkFormat = window.color_format,
+                     depth_format::VkFormat = window.depth_format,
+                     samples::VkSampleCountFlagBits = VK_SAMPLE_COUNT_1_BIT)
     window.open || throw(ArgumentError("the window is closed"))
     g = window.graphics
     device = g.device
     constants = Ref(VkPushConstantRange(PUSH_CONSTANT_STAGES, 0, PUSH_CONSTANT_BYTES))
-    layout = GC.@preserve constants begin
-        info = @vkstruct VkPipelineLayoutCreateInfo(pushConstantRangeCount = 1, pPushConstantRanges = constants)
+    textures = Ref(g.texture_layout)
+    layout = GC.@preserve constants textures begin
+        info = @vkstruct VkPipelineLayoutCreateInfo(setLayoutCount = 1, pSetLayouts = textures,
+            pushConstantRangeCount = 1, pPushConstantRanges = constants)
         @vkout VkPipelineLayout vkCreatePipelineLayout(device, Ref(info), C_NULL)
     end
     vertex = fragment = VkShaderModule(C_NULL)
     try
         vertex = _load_shader(device, vertex_shader)
         fragment = _load_shader(device, fragment_shader)
-        handle = _create_scene_pipeline(device, window.render_pass, layout, vertex, fragment, depth, blend)
-        pipeline = GPUPipeline(handle, layout, device, g.pipelines, true)
+        handle = _create_scene_pipeline(device, layout, vertex, fragment, depth, blend,
+                                        color_format, depth_format, samples)
+        pipeline = GPUPipeline(handle, layout, g.texture_set, device, g.pipelines, true)
         push!(g.pipelines, pipeline)
         return pipeline
     catch
@@ -189,9 +368,8 @@ function GPUPipeline(window::Window, vertex_shader::Vector{UInt32}, fragment_sha
     end
 end
 
-function GPUPipeline(window::Window, vertex_shader::Vector{UInt8}, fragment_shader::Vector{UInt8};
-                     depth::Bool = true, blend::Bool = false)
-    return GPUPipeline(window, _spirv_words(vertex_shader), _spirv_words(fragment_shader); depth, blend)
+function GPUPipeline(window::Window, vertex_shader::Vector{UInt8}, fragment_shader::Vector{UInt8}; kwargs...)
+    return GPUPipeline(window, _spirv_words(vertex_shader), _spirv_words(fragment_shader); kwargs...)
 end
 
 function _spirv_words(bytes::Vector{UInt8})
@@ -202,9 +380,10 @@ function _spirv_words(bytes::Vector{UInt8})
     return words
 end
 
-function _create_scene_pipeline(device::VkDevice, render_pass::VkRenderPass, layout::VkPipelineLayout,
+function _create_scene_pipeline(device::VkDevice, layout::VkPipelineLayout,
                                 vertex::VkShaderModule, fragment::VkShaderModule,
-                                depth::Bool, blend::Bool)
+                                depth::Bool, blend::Bool, color_format::VkFormat,
+                                depth_format::VkFormat, samples::VkSampleCountFlagBits)
     entry = "main"
     stages = [
         @vkstruct(VkPipelineShaderStageCreateInfo(stage = VK_SHADER_STAGE_VERTEX_BIT,
@@ -223,7 +402,9 @@ function _create_scene_pipeline(device::VkDevice, render_pass::VkRenderPass, lay
     # The viewport and scissor are set for every frame, so that a window of
     # another size needs no new pipeline.
     dynamic_states = [VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR]
-    GC.@preserve entry stages blend_attachment dynamic_states begin
+    color = Ref(color_format)
+    GC.@preserve entry stages blend_attachment dynamic_states color begin
+        rendering = Ref(_pipeline_rendering(color, depth_format, VK_FORMAT_UNDEFINED))
         vertex_input = Ref(@vkstruct VkPipelineVertexInputStateCreateInfo())    # shaders fetch their own
         input_assembly = Ref(@vkstruct VkPipelineInputAssemblyStateCreateInfo(
             topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST))
@@ -232,21 +413,21 @@ function _create_scene_pipeline(device::VkDevice, render_pass::VkRenderPass, lay
             polygonMode = VK_POLYGON_MODE_FILL, cullMode = VK_CULL_MODE_NONE,
             frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE, lineWidth = 1))
         multisample = Ref(@vkstruct VkPipelineMultisampleStateCreateInfo(
-            rasterizationSamples = VK_SAMPLE_COUNT_1_BIT, minSampleShading = 1))
+            rasterizationSamples = samples, minSampleShading = 1))
         depth_stencil = Ref(@vkstruct VkPipelineDepthStencilStateCreateInfo(depthTestEnable = depth,
             depthWriteEnable = depth, depthCompareOp = VK_COMPARE_OP_LESS, maxDepthBounds = 1))
         color_blend = Ref(@vkstruct VkPipelineColorBlendStateCreateInfo(attachmentCount = 1,
                                                                         pAttachments = blend_attachment))
         dynamic = Ref(@vkstruct VkPipelineDynamicStateCreateInfo(
             dynamicStateCount = length(dynamic_states), pDynamicStates = dynamic_states))
-        GC.@preserve vertex_input input_assembly viewport rasterization multisample depth_stencil color_blend dynamic begin
-            info = @vkstruct VkGraphicsPipelineCreateInfo(
+        GC.@preserve rendering vertex_input input_assembly viewport rasterization multisample depth_stencil color_blend dynamic begin
+            info = @vkstruct VkGraphicsPipelineCreateInfo(pNext = rendering,
                 stageCount = length(stages), pStages = stages,
                 pVertexInputState = vertex_input, pInputAssemblyState = input_assembly,
                 pViewportState = viewport, pRasterizationState = rasterization,
                 pMultisampleState = multisample, pDepthStencilState = depth_stencil,
                 pColorBlendState = color_blend, pDynamicState = dynamic,
-                layout = layout, renderPass = render_pass, subpass = 0, basePipelineIndex = -1)
+                layout = layout, basePipelineIndex = -1)
             return @vkout VkPipeline vkCreateGraphicsPipelines(device, C_NULL, 1, Ref(info), C_NULL)
         end
     end
@@ -257,12 +438,13 @@ end
 
 Draw with a [`GPUPipeline`](@ref): run its vertex shader `vertices` times,
 `instances` times over, and fill the triangles that come out. For use in the
-function given to [`done_drawing!`](@ref), which supplies the `command_buffer`.
+window's render pass, after [`begin_pass!`](@ref),
+on the `command_buffer` of the [`Commands`](@ref).
 
 `constants` is what the shaders are told for this draw, as their push
 constants: a plain value of at most $PUSH_CONSTANT_BYTES bytes, laid out as the shaders
-declare it. Typically it holds a transform and the addresses of the buffers to
-read from:
+declare it. Typically it holds a transform, the addresses of the buffers to
+read from, and the indices of the textures to use:
 
 ```julia
 struct Constants
@@ -270,8 +452,12 @@ struct Constants
     vertices::UInt64                 # a GPUBuffer's address
 end
 
-done_drawing!(window) do command_buffer
-    draw_pipeline!(command_buffer, pipeline, Constants(transform, buffer.address); vertices = 36)
+commands = begin_commands!(window)
+if commands !== nothing
+    begin_pass!(commands)
+    draw_pipeline!(commands.command_buffer, pipeline, Constants(transform, buffer.address); vertices = 36)
+    draw_gui!(commands)
+    submit_commands!(commands)
 end
 ```
 
@@ -286,6 +472,8 @@ function draw_pipeline!(command_buffer::VkCommandBuffer, pipeline::GPUPipeline, 
         "push constants must be a multiple of 4 bytes and at most $PUSH_CONSTANT_BYTES; these are $bytes"))
     pipeline.open || throw(ArgumentError("the pipeline is closed"))
     vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.handle)
+    vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout, 0, 1,
+                            Ref(pipeline.textures), 0, C_NULL)
     vkCmdPushConstants(command_buffer, pipeline.layout, PUSH_CONSTANT_STAGES, 0, bytes, Ref(constants))
     vkCmdDraw(command_buffer, vertices, instances, 0, 0)
     return nothing

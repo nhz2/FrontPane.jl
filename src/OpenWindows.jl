@@ -8,8 +8,11 @@ custom Vulkan 3D scene with a 2D user interface drawn on top of it.
   software-rendered one for tests. `close(window)` releases it.
 - [`begin_drawing!`](@ref), [`append_texture!`](@ref), [`push_clip!`](@ref),
   [`draw_tri!`](@ref), [`pop_clip!`](@ref) and [`done_drawing!`](@ref) draw
-  textured, colored triangles; `done_drawing!` can also record a 3D scene
-  underneath them.
+  textured, colored triangles.
+- [`begin_commands!`](@ref), [`begin_pass!`](@ref), [`draw_gui!`](@ref),
+  [`end_pass!`](@ref) and [`submit_commands!`](@ref) take the place of
+  `done_drawing!` in an application that records Vulkan commands of its own:
+  a 3D scene under the interface, or any render passes it likes.
 - [`draw_text!`](@ref) and [`measure_text`](@ref) draw text with a
   [`Font`](@ref); each window has a default one.
 - [`poll_events!`](@ref) and [`wait_events!`](@ref) fill `window.events` with
@@ -39,7 +42,8 @@ using VulkanCore.LibVulkan
 
 const FT = FreeType
 
-export open_window, begin_drawing!, done_drawing!, append_texture!, draw_image!, push_clip!,
+export open_window, begin_drawing!, done_drawing!, Commands, begin_commands!, begin_pass!, draw_gui!,
+       end_pass!, submit_commands!, append_texture!, draw_image!, push_clip!,
        pop_clip!,
        draw_tri!, poll_events!, wait_events!, should_close, should_close!, feed_button!,
        feed_text!, feed_motion!, feed_scroll!, feed_close!, feed_visible!, feed_time!, sleep_until,
@@ -48,14 +52,15 @@ export open_window, begin_drawing!, done_drawing!, append_texture!, draw_image!,
        set_cursor!, start_text_input!, stop_text_input!, get_clipboard, set_clipboard!,
        Cursor, Cursors, Gui,
        Window, Event, EventTag, EventTags, Button, Buttons, ButtonSet, Vertex, Rect,
-       GPUBuffer, GPUPipeline, draw_pipeline!, @glsl_str, @glsl_file,
+       GPUBuffer, GPUPipeline, GPUTexture, draw_pipeline!, @glsl_str, @glsl_file,
        Font, default_font, font_metrics, draw_text!, measure_text, draw_rect!,
        ID, Style, label!, button!, checkbox!, slider!, choice!, text_field!, scroll!,
        background!, block_mouse!, over_gui, wants_mouse, wants_keyboard, pressed, scrolled, dragged,
        pixel_rect, relative_rect, fit_text,
        inset, cut_top, cut_bottom, cut_left, cut_right, split_columns, split_rows
 
-public @vkcheck, @vkout, @vklist, @vkstruct, vulkan_result_name, PlatformError, HEADLESS, SOFTWARE, FRAME_LIMIT
+public @vkcheck, @vkout, @vklist, @vkstruct, vulkan_result_name, RenderingAttachment, clear_value,
+       device_extension_names, PlatformError, HEADLESS, SOFTWARE, FRAME_LIMIT
 
 include("namespaced_enum.jl")
 include("vulkan.jl")

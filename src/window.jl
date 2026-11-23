@@ -70,11 +70,10 @@ They are valid until the window is closed.
 - `instance::VkInstance`, `physical_device::VkPhysicalDevice`, `device::VkDevice`
 - `queue::VkQueue`, `queue_family_index`: the graphics queue OpenWindows itself
   submits to. Use it only from the task that owns the window.
-- `render_pass::VkRenderPass`: the render pass every frame is drawn in: one
-  subpass with a color attachment (`color_format`, an sRGB format, so shaders
-  write linear light) and a depth attachment (`depth_format`, cleared to 1.0),
-  one sample per pixel.
-- `color_format::VkFormat`, `depth_format::VkFormat`
+- `color_format::VkFormat`: the format of the image a frame is drawn to and
+  the display shows. It is an sRGB format, so shaders write linear light.
+- `depth_format::VkFormat`: the format of the depth image of the window's own
+  render pass, the one [`begin_pass!`](@ref) begins.
 """
 mutable struct Window
     # Public.
@@ -96,7 +95,6 @@ mutable struct Window
     const device::VkDevice
     const queue::VkQueue
     const queue_family_index::Int
-    const render_pass::VkRenderPass
     const color_format::VkFormat
     const depth_format::VkFormat
 
@@ -138,6 +136,12 @@ mutable struct Window
     frame_start_mouse::Tuple{Float32,Float32}
     focused::Bool
     mouse_locked::Bool
+
+    # Frames; see `begin_commands!`.
+    pending::Int        # the `serial` of the frame that was begun and not ended; 0: none
+    frame_serial::Int   # of the last frame that was begun
+    in_pass::Bool       # a render pass that `begin_pass!` began is in progress
+    pass_target::Union{Nothing,GPUTexture}      # the texture it draws to, if it does
 end
 
 # Windows stay reachable until they are closed, so an on-screen window never
@@ -223,9 +227,61 @@ closes it for you.
 - `validation = false`: enable the Vulkan validation layers, if installed,
   and log their messages.
 - `device_extensions = String[]`: extra Vulkan device extensions to enable.
-- `device_features`: the Vulkan device features to enable, a
-  `VkPhysicalDeviceFeatures`. None by default. To ask for some, write
-  `OpenWindows.@vkstruct VkPhysicalDeviceFeatures(samplerAnisotropy = true)`.
+  Only a graphics device that has them all is used.
+- `device_features = ()`: the Vulkan device features to enable: a feature
+  structure, or a tuple of them. A `VkPhysicalDeviceFeatures` holds the
+  features of Vulkan 1.0; the others are the structures that go in the `pNext`
+  chain of `VkDeviceCreateInfo`, which is built from them here.
+
+  ```julia
+  using OpenWindows: @vkstruct
+  open_window(; device_features = (
+      @vkstruct(VkPhysicalDeviceFeatures(samplerAnisotropy = true)),
+      @vkstruct(VkPhysicalDeviceVulkan12Features(descriptorIndexing = true)),
+      @vkstruct(VkPhysicalDeviceVulkan13Features(synchronization2 = true))))
+  ```
+
+  The baseline (see below) is turned on in the structures given, or added to
+  them. Asking for a feature the device does not have is an error. Features
+  that Vulkan 1.2 and 1.3 made part of the core are given in
+  `VkPhysicalDeviceVulkan12Features` and `VkPhysicalDeviceVulkan13Features`,
+  not in the structure of the single feature.
+- `configure_device = nothing`: a function that is called with the
+  `VkPhysicalDevice` that was chosen, before the device is made, and says what
+  else to enable on it. It returns `nothing`, or a named tuple with
+  `extensions`, `features`, or both, which are added to the two keywords
+  above. This is the way to use something only where it exists:
+
+  ```julia
+  open_window(; configure_device = physical_device -> begin
+      names = OpenWindows.device_extension_names(physical_device)
+      "VK_EXT_mesh_shader" in names || return nothing
+      (extensions = ["VK_EXT_mesh_shader"],
+       features = @vkstruct(VkPhysicalDeviceMeshShaderFeaturesEXT(meshShader = true)))
+  end)
+  ```
+- `instance_extensions = String[]`: extra Vulkan instance extensions to enable.
+- `vulkan_version = v"1.3"`: the version of Vulkan to ask for, if it is newer
+  than 1.3. An older loader or device gives the version it has.
+
+# What every window has
+Only a graphics device with Vulkan 1.3 and the following features is used,
+and they are always on, so an application can count on them:
+- dynamic rendering (`dynamicRendering`), which [`begin_pass!`](@ref) is, and
+  `synchronization2`;
+- the addresses of buffers (`bufferDeviceAddress`), which [`GPUBuffer`](@ref)
+  is built on;
+- `scalarBlockLayout`, with which a block in a shader can be laid out like
+  the Julia structure it is filled from;
+- `timelineSemaphore` and `samplerAnisotropy`;
+- arrays of textures of any length that a shader indexes with any number:
+  `descriptorIndexing`, `runtimeDescriptorArray`,
+  `shaderSampledImageArrayDynamicIndexing`,
+  `shaderSampledImageArrayNonUniformIndexing`,
+  `descriptorBindingSampledImageUpdateAfterBind`,
+  `descriptorBindingUpdateUnusedWhilePending`,
+  `descriptorBindingPartiallyBound` and
+  `descriptorBindingVariableDescriptorCount`.
 
 The defaults of `headless`, `software` and `frame_limit` can be changed for a
 scope, with [`OpenWindows.HEADLESS`](@ref), [`OpenWindows.SOFTWARE`](@ref) and
@@ -240,7 +296,10 @@ function open_window(; title::AbstractString = "OpenWindows",
                      font::Font = default_font(),
                      validation::Bool = false,
                      device_extensions::AbstractVector{<:AbstractString} = String[],
-                     device_features::VkPhysicalDeviceFeatures = _vk_zero(VkPhysicalDeviceFeatures))
+                     device_features = (),
+                     configure_device::F = nothing,
+                     instance_extensions::AbstractVector{<:AbstractString} = String[],
+                     vulkan_version::VersionNumber = v"1.3") where {F}
     width, height = Int(size[1]), Int(size[2])
     (width > 0 && height > 0) || throw(ArgumentError("the window size must be positive, got $size"))
     (software && !headless) && throw(ArgumentError(
@@ -251,10 +310,36 @@ function open_window(; title::AbstractString = "OpenWindows",
     frames_left = frame_limit === nothing ? typemax(Int) : Int(frame_limit)
     # Everything is brought to one set of types here, so that the work below
     # is compiled once, whatever kinds of strings and colors a caller passes.
+    basic = Ref(_vk_zero(VkPhysicalDeviceFeatures))
+    chain = Vector{UInt8}[]
+    _add_features!(basic, chain, device_features)
+    version = max(_vk_version(1, 3), _vk_version(vulkan_version.major, vulkan_version.minor))
     return _open_window(String(title), width, height, headless, software, frames_left,
                         convert(RGBA{Float32}, background), font, validation,
                         String[String(extension) for extension in device_extensions],
-                        device_features)
+                        basic, chain, configure_device,
+                        String[String(extension) for extension in instance_extensions], version)
+end
+
+# Sort the feature structures an application gives: the one of Vulkan 1.0
+# goes to `basic`, the others are copied to `chain`.
+_add_features!(basic, chain, features::Tuple) = foreach(feature -> _add_features!(basic, chain, feature), features)
+_add_features!(basic, chain, feature::VkPhysicalDeviceFeatures) = (basic[] = feature; nothing)
+_add_features!(basic, chain, feature) = (push!(chain, _chain_block(feature)); nothing)
+
+# What `configure_device` returned.
+_add_request!(extensions, basic, chain, ::Nothing) = nothing
+function _add_request!(extensions, basic, chain, request::NamedTuple)
+    all(in((:extensions, :features)), keys(request)) || throw(ArgumentError(
+        "`configure_device` returns `nothing` or a named tuple with `extensions` and `features`, " *
+        "not one with $(keys(request))"))
+    if haskey(request, :extensions)
+        for extension in request.extensions
+            String(extension) in extensions || push!(extensions, String(extension))
+        end
+    end
+    haskey(request, :features) && _add_features!(basic, chain, request.features)
+    return nothing
 end
 
 """
@@ -283,7 +368,9 @@ end
 
 function _open_window(title::String, width::Int, height::Int, headless::Bool, software::Bool, frames_left::Int,
                       background::RGBA{Float32}, font::Font, validation::Bool,
-                      device_extensions::Vector{String}, device_features::VkPhysicalDeviceFeatures)
+                      device_extensions::Vector{String}, basic::Base.RefValue{VkPhysicalDeviceFeatures},
+                      chain::Vector{Vector{UInt8}}, configure_device::F,
+                      instance_extensions::Vector{String}, version::UInt32) where {F}
     _prepare_environment()
     platform = headless ? nothing : _platform()
     inbox = Inbox(width, height, headless)
@@ -295,43 +382,44 @@ function _open_window(title::String, width::Int, height::Int, headless::Bool, so
             handle = _request(platform, :create; title, width, height, inbox).handle
         end
         _create_instance!(graphics, title,
-            platform === nothing ? String[] : platform.vulkan_extensions, validation, software)
+            union(platform === nothing ? String[] : platform.vulkan_extensions, instance_extensions),
+            validation, software, version)
         if platform !== nothing
             graphics.surface = VkSurfaceKHR(
                 _request(platform, :surface; handle, instance = graphics.instance).surface)
             pushfirst!(device_extensions, "VK_KHR_swapchain")
         end
         offscreen = graphics.surface == C_NULL
-        physical_device, family = _pick_device(graphics.instance, graphics.surface, software,
-                                               device_extensions)
+        physical_device, family = _pick_device(graphics, software, device_extensions)
         graphics.physical_device = physical_device
+        configure_device === nothing ||
+            _add_request!(device_extensions, basic, chain, configure_device(physical_device))
         # Drivers that implement Vulkan on top of another API (MoltenVK on
         # macOS) require this extension to be enabled when they offer it.
-        if "VK_KHR_portability_subset" in _device_extension_names(physical_device)
+        if "VK_KHR_portability_subset" in device_extension_names(physical_device) &&
+           !("VK_KHR_portability_subset" in device_extensions)
             push!(device_extensions, "VK_KHR_portability_subset")
         end
-        graphics.buffer_addresses = _supports_buffer_addresses(physical_device)
         device = graphics.device = _create_device(physical_device, family, device_extensions,
-                                                  device_features, graphics.buffer_addresses)
+                                                  basic[], chain)
         queue = graphics.queue = @vkout VkQueue vkGetDeviceQueue(device, family, 0)
         color_format = offscreen ? VK_FORMAT_R8G8B8A8_SRGB :
                        _pick_surface_format(physical_device, graphics.surface)
         depth_format = _pick_depth_format(physical_device)
-        graphics.render_pass = _create_render_pass(device, color_format, depth_format, offscreen)
-        _create_gui_objects!(graphics, family)
+        _create_gui_objects!(graphics, family, color_format, depth_format)
         properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(physical_device)
 
         window = Window(Event[], Event[], ButtonSet(), (NaN32, NaN32), true,
             _unpack_size(@atomic inbox.framebuffer), (@atomic inbox.scale), Int64(0), Int64(0),
             background, Cursors.arrow, nothing, Gui(font),
-            graphics.instance, physical_device, device, queue, family, graphics.render_pass,
+            graphics.instance, physical_device, device, queue, family,
             color_format, depth_format,
             inbox, handle, true,
             graphics, graphics.frames, 1, Int(properties.limits.maxImageDimension2D),
             nothing, nothing, nothing,
             UInt8[0xff], (1, 1), true, 0,
             false, Vertex[], Batch[], FrameImage[], UInt8[], Tuple{Int,Int}[], (0, 0),
-            NTuple{4,Int32}[], frames_left, (NaN32, NaN32), headless, false)
+            NTuple{4,Int32}[], frames_left, (NaN32, NaN32), headless, false, 0, 0, false, nothing)
     finally
         if window === nothing
             # Opening failed part-way: undo what was done.
@@ -927,7 +1015,7 @@ end
     begin_drawing!(window) -> window
 
 Start a new frame. Any frame that was started and not finished with
-[`done_drawing!`](@ref) is discarded.
+[`done_drawing!`](@ref) or [`submit_commands!`](@ref) is discarded.
 
 It polls, and moves everything in `window.events` to `window.frame_events`,
 which then holds this frame's events and nothing else, leaving `window.events`
@@ -942,6 +1030,7 @@ earlier frames.
 """
 function begin_drawing!(window::Window)
     _check_open(window)
+    window.pending == 0 || _abandon_frame!(window)
     window.handle == C_NULL || _pump_inline()
     _take_events!(window)
     frame = window.frame_events
@@ -1070,15 +1159,16 @@ end
 # Extend the last batch or start a new one for `count` vertices about to be
 # appended. Returns false if the current clip is empty and nothing should be
 # drawn.
-function _reserve_batch!(window::Window, count::Int; image::Bool = false)
+function _reserve_batch!(window::Window, count::Int; texture::Int32 = ATLAS_TEXTURE,
+                         mode::Int32 = COVERAGE_MODE)
     scissor = _current_clip(window)
     (scissor[3] > 0 && scissor[4] > 0) || return false
     batches = window.batches
-    if !isempty(batches) && last(batches).scissor == scissor && last(batches).image == image
-        batch = last(batches)
-        batches[end] = Batch(scissor, batch.first, batch.count + count, image)
+    batch = isempty(batches) ? nothing : last(batches)
+    if batch !== nothing && (batch.scissor, batch.texture, batch.mode) == (scissor, texture, mode)
+        batches[end] = Batch(scissor, batch.first, batch.count + count, texture, mode)
     else
-        push!(batches, Batch(scissor, length(window.vertices), count, image))
+        push!(batches, Batch(scissor, length(window.vertices), count, texture, mode))
     end
     return true
 end
@@ -1149,6 +1239,7 @@ end
 
 """
     draw_image!(window, image::AbstractMatrix{<:Colorant}, x, y; opacity = 1)
+    draw_image!(window, texture::GPUTexture, rect::Rect; opacity = 1)
 
 Draw a color image with its top-left corner at `(x, y)`, in pixels. One
 element of `image` becomes exactly one pixel: `image[row, column]` lands at
@@ -1169,6 +1260,12 @@ upload per frame; if it has one channel, [`append_texture!`](@ref) avoids that.
 
 Like triangles and text, images are drawn in the order of the calls, are
 clipped by [`push_clip!`](@ref), and appear on top of the 3D scene.
+
+The second form draws a [`GPUTexture`](@ref), stretched over `rect`, which is
+in pixels. Nothing is copied: the texture is looked up when the frame is
+drawn, with what it holds then. A texture that was drawn to earlier in the
+same frame shows that, which puts a 3D view in a panel of the interface. The
+texture must stay open until the frame has been handed over.
 """
 function draw_image!(window::Window, image::AbstractMatrix{<:Colorant}, x::Real, y::Real;
                      opacity::Real = 1)
@@ -1178,7 +1275,7 @@ function draw_image!(window::Window, image::AbstractMatrix{<:Colorant}, x::Real,
     limit = window.max_texture_size
     max(width, height) <= limit || throw(ArgumentError(
         "the image is $(width)×$(height) but the graphics device supports at most $limit pixels per side"))
-    _reserve_batch!(window, 6; image = true) || return window     # clipped away entirely
+    _reserve_batch!(window, 6; texture = IMAGES_TEXTURE, mode = STRAIGHT_MODE) || return window     # clipped away entirely
     push!(window.frame_images, FrameImage(length(window.image_bytes), width, height,
                                           length(window.vertices)))
     _append_rgba!(window.image_bytes, image)
@@ -1189,6 +1286,22 @@ function draw_image!(window::Window, image::AbstractMatrix{<:Colorant}, x::Real,
     color = RGBA{Float32}(1, 1, 1, clamp(Float32(opacity), 0, 1))
     a, b = Vertex(left, top, 0, 0, color), Vertex(right, top, width, 0, color)
     c, d = Vertex(right, bottom, width, height, color), Vertex(left, bottom, 0, height, color)
+    push!(window.vertices, a, b, c, a, c, d)
+    return window
+end
+
+function draw_image!(window::Window, texture::GPUTexture, rect::Rect; opacity::Real = 1)
+    _check_drawing(window)
+    texture.open || throw(ArgumentError("the texture is closed"))
+    texture.graphics === window.graphics || throw(ArgumentError("the texture belongs to another window"))
+    (rect.width > 0 && rect.height > 0) || return window
+    # What was drawn to a texture has its alpha multiplied into its colors.
+    mode = texture.target ? PREMULTIPLIED_MODE : STRAIGHT_MODE
+    _reserve_batch!(window, 6; texture = Int32(texture.index), mode) || return window   # clipped away entirely
+    left, top, right, bottom = rect.x, rect.y, rect.x + rect.width, rect.y + rect.height
+    color = RGBA{Float32}(1, 1, 1, clamp(Float32(opacity), 0, 1))
+    a, b = Vertex(left, top, 0, 0, color), Vertex(right, top, 1, 0, color)
+    c, d = Vertex(right, bottom, 1, 1, color), Vertex(left, bottom, 0, 1, color)
     push!(window.vertices, a, b, c, a, c, d)
     return window
 end
@@ -1224,11 +1337,65 @@ function _pack_images!(window::Window)
 end
 
 """
+    Commands
+
+One frame being recorded, from [`begin_commands!`](@ref) to [`submit_commands!`](@ref).
+
+# Fields
+- `window::Window`
+- `command_buffer::VkCommandBuffer`: what the frame's commands are recorded
+  into. It is recording, and no render pass has begun.
+- `image::VkImage`, `view::VkImageView`: what the frame is drawn to and the
+  display shows, of the format `window.color_format`. During the frame it is
+  in the layout `VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL`, which is where
+  `submit_commands!` expects to find it. Its contents are undefined at the start.
+- `width::Int`, `height::Int`: the size of `image`, which is `window.size`.
+- `depth_image::VkImage`, `depth_view::VkImageView`: the depth image of the
+  window's own render pass, of the format `window.depth_format` and the size
+  of `image`, in the layout `VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL`.
+  Its contents are undefined at the start too.
+
+The images are replaced when the window is resized, so what is made from them
+or for their size is good for one frame, or until `width` and `height` change.
+"""
+struct Commands
+    window::Window
+    command_buffer::VkCommandBuffer
+    image::VkImage
+    view::VkImageView
+    width::Int
+    height::Int
+    depth_image::VkImage
+    depth_view::VkImageView
+    image_index::Int    # in the swapchain; not public
+    serial::Int         # matches `window.pending` while the frame is being recorded; not public
+end
+
+Base.show(io::IO, commands::Commands) = print(io, "Commands(", commands.width, "×", commands.height, ")")
+
+_check_frame(commands::Commands) = commands.window.pending == commands.serial || throw(ArgumentError(
+    "this frame is over: it was ended, or another was started with `begin_drawing!`"))
+
+# What every frame ends with, drawn or dropped.
+function _frame_over!(window::Window)
+    window.handle == C_NULL || _frame_done()
+    window.frames_left -= 1
+    window.frames_left == 0 && should_close!(window, true)       # the frame limit is reached
+    # Let other tasks run once per frame. Julia services timers and I/O for
+    # every thread from its first thread, so an application loop running there
+    # without ever yielding would stall the rest of the program.
+    yield()
+    return
+end
+
+"""
     done_drawing!(window) -> Bool
-    done_drawing!(scene, window) -> Bool
 
 Finish the frame started by [`begin_drawing!`](@ref) and hand it over to be
-drawn and shown.
+drawn and shown: the interface, over `window.background`. This is all an
+application needs that draws with widgets, text and triangles only. One that
+also draws with Vulkan itself uses [`begin_commands!`](@ref) instead, and what is
+said here about waiting holds for its [`submit_commands!`](@ref).
 
 Frames that have been handed over wait in a queue for the display, which takes
 one each time it refreshes, once the GPU has finished drawing it.
@@ -1262,43 +1429,57 @@ because the window cannot be seen (`window.visible` is `false`), or was resized 
 `begin_drawing!`; in the last case a `EventTags.resize` event is on its way and the
 application should simply draw again.
 
-# Drawing a 3D scene
-With the second form, `scene(command_buffer)` is called once with the frame's
-`VkCommandBuffer`, to draw what goes *underneath* the triangles from
-[`draw_tri!`](@ref). See [`GPUBuffer`](@ref), [`GPUPipeline`](@ref) and
-[`draw_pipeline!`](@ref):
-
-```julia
-done_drawing!(window) do command_buffer
-    draw_pipeline!(command_buffer, pipeline, constants; vertices = 36)
-end
-```
-
-Vulkan commands can be recorded there directly as well. Inside `scene`, the
-render pass `window.render_pass` has begun with its color attachment cleared
-to `window.background` and its depth attachment cleared to 1.0, and the
-viewport and scissor are set to the whole window. Pipelines of your own must
-be created for `window.render_pass`, subpass 0. Do not end the render pass.
-`scene` is not called if the frame is dropped.
-
-Anything the recorded commands refer to (buffers, images, pipelines) must stay
-alive and unchanged until `done_drawing!` returns. By then the GPU has
-finished the frame, so the same buffer can be filled again for the next one
-and nothing has to be kept per pending frame.
-
 `done_drawing!` yields to other tasks once before it returns, so a loop that
 draws every frame does not have to yield itself to keep timers, I/O and other
 tasks going.
-
-Work that cannot happen inside a render pass, such as uploading data or
-rendering shadow maps, can be submitted to `window.queue` at any time from the
-task that owns the window.
 """
-done_drawing!(window::Window) = done_drawing!(nothing, window)
+function done_drawing!(window::Window)
+    commands = begin_commands!(window)
+    commands === nothing && return false
+    begin_pass!(commands)
+    draw_gui!(commands)
+    submit_commands!(commands)
+    return true
+end
 
-# `F` makes this compile for each kind of `scene`. An argument that is only
-# passed on is otherwise not specialized, and the call below becomes dynamic.
-function done_drawing!(scene::F, window::Window) where {F}
+"""
+    begin_commands!(window) -> Union{Commands,Nothing}
+
+Finish what [`begin_drawing!`](@ref) started, as [`done_drawing!`](@ref) does,
+but instead of drawing the frame, return it for the application to record:
+its render passes, with whatever they draw, and the interface in one of them.
+[`submit_commands!`](@ref) then hands it over.
+
+```julia
+begin_drawing!(window)
+# ... widgets, draw_text!, draw_tri! ...
+commands = begin_commands!(window)
+if commands !== nothing
+    begin_pass!(commands)                  # the window's own render pass
+    draw_pipeline!(commands.command_buffer, pipeline, constants; vertices = 36)
+    draw_gui!(commands)                    # the interface, over what was drawn
+    submit_commands!(commands)             # ends the pass, too
+end
+```
+
+`commands.command_buffer` is recording and no render pass has begun, so anything
+can be recorded: copies, compute, and render passes of your own, to images of
+your own or to `commands.view`, before, after or instead of the window's own
+pass. See [`Commands`](@ref) for what a frame offers, [`begin_pass!`](@ref) for
+beginning a render pass of your own, and [`draw_gui!`](@ref) for drawing the
+interface in it.
+
+Returns `nothing` if the frame is dropped, for the reasons `done_drawing!`
+returns `false`. There is then nothing to end.
+
+After this, nothing more can be added to the interface until the next
+`begin_drawing!`. A frame that is not ended, because of an error for one, is
+discarded by the next `begin_drawing!`.
+
+Anything the recorded commands refer to (buffers, images, pipelines) must stay
+alive and unchanged until `submit_commands!` returns.
+"""
+function begin_commands!(window::Window)
     _check_open(window)
     _check_drawing(window)
     window.drawing = false
@@ -1309,15 +1490,233 @@ function done_drawing!(scene::F, window::Window) where {F}
     _pack_images!(window)
     width, height = window.size
     # A frame nobody can see is not drawn; the GPU has better things to do.
-    shown = window.visible && width > 0 && height > 0 && _render_frame!(scene, window)
-    window.handle == C_NULL || _frame_done()
-    window.frames_left -= 1
-    window.frames_left == 0 && should_close!(window, true)       # the frame limit is reached
-    # Let other tasks run once per frame. Julia services timers and I/O for
-    # every thread from its first thread, so an application loop running there
-    # without ever yielding would stall the rest of the program.
-    yield()
-    return shown
+    index = window.visible && width > 0 && height > 0 ? _begin_frame!(window) : nothing
+    if index === nothing
+        _frame_over!(window)
+        return nothing
+    end
+    target = window.target::Target
+    window.in_pass = false
+    window.pass_target = nothing
+    window.pending = window.frame_serial += 1
+    return Commands(window, window.frames[window.frame_index].command_buffer,
+                 target.color_images[index + 1], target.color_views[index + 1],
+                 target.width, target.height, target.depth_image, target.depth_view,
+                 index, window.pending)
+end
+
+"""
+    begin_pass!(commands)
+    begin_pass!(commands, texture::GPUTexture; background = window.background)
+    begin_pass!(commands, info::VkRenderingInfo)
+
+Begin a render pass on the frame's command buffer. [`end_pass!`](@ref) ends
+it, and so does [`submit_commands!`](@ref) if it is still in progress then.
+
+The first form begins the window's own: it draws to the frame's image, with
+the frame's depth image, and starts with the color cleared to
+`window.background` and the depth to 1.0. The viewport and the scissor are set
+to the whole window. A [`GPUPipeline`](@ref) draws in this pass unless it was
+made for other formats.
+
+The second form begins a render pass that draws to a texture instead, one
+that was made with a size (see [`GPUTexture`](@ref)): with the texture's depth
+image if it has one, and the viewport and the scissor set to the whole
+texture. It starts with the color cleared to `background`, or with what was
+drawn to the texture before if that is `nothing`. When the pass ends, shaders
+can look up what was drawn, and [`draw_image!`](@ref) can show it in the
+interface:
+
+```julia
+view = GPUTexture(window, 512, 512)                 # once
+
+begin_drawing!(window)
+draw_image!(window, view, Rect(20, 20, 512, 512))   # where it goes in the interface
+commands = begin_commands!(window)
+if commands !== nothing
+    begin_pass!(commands, view)                     # the scene, to the texture
+    draw_pipeline!(commands.command_buffer, pipeline, constants; vertices = 36)
+    end_pass!(commands)
+    begin_pass!(commands)                           # the window, with the interface
+    draw_gui!(commands)
+    submit_commands!(commands)
+end
+```
+
+The third form begins a render pass of your own, which `info` describes: the
+images it draws to, how they start, and how they end. This is Vulkan's
+`vkCmdBeginRendering`; there are no render pass or framebuffer objects.
+The attachments are [`OpenWindows.RenderingAttachment`](@ref)s:
+
+```julia
+using OpenWindows: @vkstruct, RenderingAttachment, clear_value
+color = Ref(RenderingAttachment(imageView = commands.view,
+    imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, clearValue = clear_value(0, 0, 0)))
+GC.@preserve color begin_pass!(commands, @vkstruct VkRenderingInfo(
+    renderArea = VkRect2D(VkOffset2D(0, 0), VkExtent2D(commands.width, commands.height)),
+    layerCount = 1, colorAttachmentCount = 1, pColorAttachments = color))
+```
+
+The viewport and the scissor are not set for you in the third form. Pipelines that
+draw in the pass must have been made for the formats of its attachments and
+their samples per pixel; see the keywords of [`GPUPipeline`](@ref) and
+[`draw_gui!`](@ref).
+"""
+function begin_pass!(commands::Commands)
+    _check_no_pass(commands)
+    _begin_pass!(commands.window, commands.command_buffer, commands.image_index)
+    commands.window.in_pass = true
+    return nothing
+end
+
+function begin_pass!(commands::Commands, info::VkRenderingInfo)
+    _check_no_pass(commands)
+    vkCmdBeginRendering(commands.command_buffer, Ref(info))
+    commands.window.in_pass = true
+    return nothing
+end
+
+function begin_pass!(commands::Commands, texture::GPUTexture;
+                     background::Union{Nothing,Colorant} = commands.window.background)
+    _check_no_pass(commands)
+    window = commands.window
+    texture.open || throw(ArgumentError("the texture is closed"))
+    texture.graphics === window.graphics || throw(ArgumentError("the texture belongs to another window"))
+    texture.target || throw(ArgumentError(
+        "this texture was made from an image; one that is drawn to is made with a size, `GPUTexture(window, width, height)`"))
+    cmd = commands.command_buffer
+    keep = background === nothing
+    color_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+    _transition!(cmd, texture.handle, VK_ACCESS_SHADER_READ_BIT,
+        VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        keep ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, color_stage)
+    has_depth = texture.depth_view != C_NULL
+    if has_depth
+        depth_stages = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
+        _transition!(cmd, texture.depth_handle, 0,
+            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            depth_stages, depth_stages; aspect = VK_IMAGE_ASPECT_DEPTH_BIT)
+    end
+    clear = keep ? (0.0f0, 0.0f0, 0.0f0, 0.0f0) : _linear_premultiplied(convert(RGBA{Float32}, background))
+    color = Ref(RenderingAttachment(imageView = texture.view,
+        imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        loadOp = keep ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR,
+        clearValue = _vk_clear_color(clear)))
+    depth = Ref(RenderingAttachment(imageView = texture.depth_view,
+        imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+        storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE, clearValue = _vk_clear_depth(1.0f0)))
+    area = VkRect2D(VkOffset2D(0, 0), VkExtent2D(texture.width, texture.height))
+    GC.@preserve color depth begin
+        info = has_depth ?
+            @vkstruct(VkRenderingInfo(renderArea = area, layerCount = 1, colorAttachmentCount = 1,
+                                      pColorAttachments = color, pDepthAttachment = depth)) :
+            @vkstruct(VkRenderingInfo(renderArea = area, layerCount = 1, colorAttachmentCount = 1,
+                                      pColorAttachments = color))
+        vkCmdBeginRendering(cmd, Ref(info))
+    end
+    vkCmdSetViewport(cmd, 0, 1, Ref(VkViewport(0, 0, texture.width, texture.height, 0, 1)))
+    vkCmdSetScissor(cmd, 0, 1, Ref(area))
+    window.pass_target = texture
+    window.in_pass = true
+    return nothing
+end
+
+# End the render pass in progress. A texture that it drew to is a texture for
+# shaders again.
+function _end_pass!(window::Window, cmd::VkCommandBuffer)
+    vkCmdEndRendering(cmd)
+    target = window.pass_target
+    if target !== nothing
+        _transition!(cmd, target.handle, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT)
+        window.pass_target = nothing
+    end
+    window.in_pass = false
+    return
+end
+
+function _check_no_pass(commands::Commands)
+    _check_frame(commands)
+    commands.window.in_pass && throw(ArgumentError(
+        "a render pass is in progress; end it with `end_pass!` before beginning another"))
+    return
+end
+
+"""
+    end_pass!(commands)
+
+End the render pass that [`begin_pass!`](@ref) began, in either form. This is
+needed before another pass, or before commands that cannot be in one, such as
+copies and compute. The last pass of a frame can be left to
+[`submit_commands!`](@ref).
+"""
+function end_pass!(commands::Commands)
+    _check_frame(commands)
+    commands.window.in_pass || throw(ArgumentError("no render pass that `begin_pass!` began is in progress"))
+    _end_pass!(commands.window, commands.command_buffer)
+    return nothing
+end
+
+"""
+    draw_gui!(commands; color_format = window.color_format, depth_format = window.depth_format,
+              stencil_format = VK_FORMAT_UNDEFINED, samples = VK_SAMPLE_COUNT_1_BIT)
+
+Record the interface (everything drawn since [`begin_drawing!`](@ref) with
+widgets, text, images and triangles) into the render pass that is in progress
+on the frame's command buffer. It goes over what the pass has drawn so far,
+and under what it draws afterwards.
+
+The keywords describe the render pass, and their defaults are the window's
+own. In a render pass of your own, give the formats of its color attachment
+and of its depth and stencil attachments, `VK_FORMAT_UNDEFINED` for one it
+does not have, and the samples per pixel. The pass must have one color
+attachment. The interface neither reads nor writes depth. It writes colors in
+linear light, with alpha multiplied in, so the color attachment should have
+an sRGB format, like `window.color_format`, or a floating-point one that a
+later pass encodes.
+
+A pipeline is made the first time each combination is used and kept until the
+window closes.
+
+The pipeline, the viewport, the scissor and the push constants of the command
+buffer are not what they were afterwards. Drawing the interface more than
+once in a frame is fine.
+"""
+function draw_gui!(commands::Commands; color_format::VkFormat = commands.window.color_format,
+                   depth_format::VkFormat = commands.window.depth_format,
+                   stencil_format::VkFormat = VK_FORMAT_UNDEFINED,
+                   samples::VkSampleCountFlagBits = VK_SAMPLE_COUNT_1_BIT)
+    _check_frame(commands)
+    window = commands.window
+    pipeline = _gui_pipeline!(window.graphics, color_format, depth_format, stencil_format, samples)
+    _record_gui!(window, window.frames[window.frame_index], pipeline)
+    return nothing
+end
+
+"""
+    submit_commands!(commands)
+
+Hand the frame over to be drawn and shown, and wait for that as
+[`done_drawing!`](@ref) describes. A render pass that [`begin_pass!`](@ref)
+began and that is still in progress is ended first. `commands.image` must be
+in the layout it had when the frame began.
+
+When this returns the GPU has finished the frame, so the buffers it read can
+be filled again for the next one and nothing has to be kept per pending frame.
+Like `done_drawing!`, it yields to other tasks once.
+"""
+function submit_commands!(commands::Commands)
+    _check_frame(commands)
+    window = commands.window
+    window.in_pass && _end_pass!(window, commands.command_buffer)
+    window.pending = 0
+    _end_frame!(window, commands.image_index)
+    _frame_over!(window)
+    return nothing
 end
 
 """

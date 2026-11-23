@@ -24,7 +24,8 @@ function _layout(place::F, atlas::GlyphAtlas, font::Font, text::AbstractString,
             # Rasterizing a glyph may have changed the size FreeType is set to.
             _set_size!(font, size_key)
             FT.FT_Get_Kerning(font.face, previous, index, FT.FT_KERNING_UNFITTED, kerning)
-            pen += Float32(kerning[].x / 64)
+            # Rounded up like the advances, to keep the pen on whole pixels.
+            pen += Float32(_whole_pixels(kerning[].x, 64))
         end
         glyph = _glyph(atlas, font, size_key, index)
         place(glyph, pen, line)
@@ -62,7 +63,8 @@ size it took up, the same as [`measure_text`](@ref).
 
 A newline starts a new line. The baseline of the first line is
 `font_metrics(font, size).ascent` below `y`. Glyphs are placed on whole
-pixels, and a string is the same pixels wherever it is drawn. Characters the
+pixels and each takes up a whole number of them, mostly rounded up, so that the same
+letters are evenly spaced and a string is the same pixels wherever it is drawn. Characters the
 font does not have are drawn as its "missing glyph" box.
 
 Layout is simple: characters go left to right using the font's advances and
@@ -78,7 +80,7 @@ function draw_text!(window::Window, text::AbstractString, x::Real, y::Real; size
     key = _size_key(size)
     metrics = font_metrics(font, size)
     rgba = convert(RGBA{Float32}, color)
-    # Snap the origin first, then each glyph relative to it, so that a string
+    # Snap the origin; the pen moves by whole pixels from there, so a string
     # is the same pixels wherever it is drawn.
     origin_x = round(Float32(x))
     baseline = round(Float32(y) + metrics.ascent)
@@ -86,7 +88,7 @@ function draw_text!(window::Window, text::AbstractString, x::Real, y::Real; size
     vertices = empty!(atlas.vertices)
     width, lines = _layout(atlas, font, text, key) do glyph, pen, line
         glyph.width == 0 && return
-        left = origin_x + round(pen) + glyph.left
+        left = origin_x + pen + glyph.left
         top = baseline + line * line_height - glyph.top
         right, bottom = left + glyph.width, top + glyph.height
         u0, v0 = glyph.u, glyph.v

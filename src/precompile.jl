@@ -41,7 +41,14 @@ function _precompile_workload()
             draw_tri!(window, collect(triangle))
             pop_clip!(window)
             done_drawing!(window)
-            done_drawing!(Returns(nothing), begin_drawing!(window))
+            commands = begin_commands!(begin_drawing!(window))
+            if commands !== nothing
+                begin_pass!(commands)
+                draw_gui!(commands)
+                end_pass!(commands)
+                begin_pass!(commands)
+                submit_commands!(commands)
+            end
             begin_drawing!(window)
             measure_text(window, "Hello"; size = 14)
             draw_text!(window, "Hello", 2, 2; size = 14)
@@ -79,6 +86,21 @@ function _precompile_workload()
         done_drawing!(window)
         lock_mouse!(window, false)
         screenshot(window)
+        texture = GPUTexture(window, picture)
+        copyto!(texture, picture)
+        target = GPUTexture(window, 8, 8)
+        begin_drawing!(window)
+        draw_image!(window, texture, Rect(0, 0, 8, 8))
+        commands = begin_commands!(window)
+        if commands !== nothing
+            begin_pass!(commands, target)
+            end_pass!(commands)
+            begin_pass!(commands)
+            draw_gui!(commands)
+            submit_commands!(commands)
+        end
+        close(texture)
+        close(target)
     finally
         close(window)
     end
@@ -87,7 +109,7 @@ end
 
 # The workload opens a headless window, and yet it covers what an on-screen
 # window needs: the code is type-stable, so compiling `open_window` and
-# `done_drawing!` also compiles the branches a headless window does not take
+# `submit_commands!` also compiles the branches a headless window does not take
 # (the platform thread, the window system backend, the swapchain). Check with
 #     julia --trace-compile=stderr -e "using OpenWindows; ...open a window..."
 # What that still showed is listed here.

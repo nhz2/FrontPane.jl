@@ -110,7 +110,7 @@ end
 Scene(window::Window) =
     Scene(GPUPipeline(window, VERTEX_SHADER, FRAGMENT_SHADER), GPUBuffer(window, CORNERS))
 
-# Draw the cube; called from `done_drawing!`, which supplies the command buffer.
+# Draw the cube, in the window's render pass, on the command buffer of the frame.
 function draw_scene(scene::Scene, window::Window, command_buffer, angle, distance,
                     yaw = 0.0, pitch = 0.0)
     constants = Constants(cube_transform(window.size..., angle, distance, yaw, pitch),
