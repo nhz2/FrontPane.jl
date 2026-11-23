@@ -1,3 +1,6 @@
+# Tests for the gallery, run without a display: feed input as a user would
+# make it, step, and look at the state or at `screenshot(window)`.
+
 using Gallery
 using Gallery: App, State, step!, layout
 using OpenWindows
@@ -5,25 +8,11 @@ using Colors
 using Test
 using Base.ScopedValues: @with
 
-# The middle of a widget's rectangle, which is in fractions of the window, in pixels.
-function middle(window, rect)
-    pixels = pixel_rect(window, rect)
-    return pixels.x + pixels.width / 2, pixels.y + pixels.height / 2
-end
-
-function click!(app, x, y)
-    feed_motion!(app.window, x, y)
-    step!(app)
-    feed_button!(app.window, Buttons.mouse_left, true)
-    step!(app)
-    feed_button!(app.window, Buttons.mouse_left, false)
-    step!(app)
-end
-
 # Every window the gallery opens, the second one too, is headless.
 @with OpenWindows.HEADLESS => true @testset "Gallery" begin
-    app = App()
-    window, state = app.window, app.state
+    window = open_window(; size = (1000, 700))
+    app = App(window)
+    state = app.state
     @test step!(app)
 
     @testset "every page draws" begin
@@ -36,30 +25,40 @@ end
         end
     end
 
+    @testset "time moves only when fed" begin
+        time, angle = state.time, state.angle
+        step!(app)
+        @test (state.time, state.angle) == (time, angle)
+        feed_time!(window, 500_000_000)                 # half a second passes
+        step!(app)
+        @test state.time ≈ time + 0.5 && state.angle ≈ angle + 0.3
+    end
+
     @testset "the tabs change the page" begin
+        # The tabs are one widget, so the click goes where a tab is drawn.
         state.page = :widgets
         step!(app)
-        tabs = split_columns(layout(window).tabs, length(Gallery.PAGES))
-        click!(app, middle(window, tabs[3])...)
-        @test state.page === :input
-        click!(app, middle(window, tabs[1])...)
-        @test state.page === :widgets
+        tabs = split_columns(pixel_rect(window, layout(window).tabs), length(Gallery.PAGES))
+        for (index, page) in ((3, :input), (1, :widgets))
+            feed_motion!(window, tabs[index].x + tabs[index].width / 2, tabs[index].y + tabs[index].height / 2)
+            feed_button!(window, Buttons.mouse_left, true)
+            feed_button!(window, Buttons.mouse_left, false)
+            step!(app)
+            @test state.page === page
+        end
     end
 
     @testset "widgets" begin
         state.page = :widgets
         step!(app)
-        # The button is on the second row of the left column.
-        at = layout(window)
-        row = Gallery.row_height(window)
-        button_x = pixel_rect(window, at.left).x + 20
-        button_y = pixel_rect(window, Rect(0, at.left.y + row + 0.012 + row / 2, 0, 0)).y
         clicks = state.clicks
-        click!(app, button_x, button_y)
+        feed_click!(window, ID(1, 1)); step!(app)       # "Click me"
         @test state.clicks == clicks + 1
+        feed_click!(window, ID(1, 2)); step!(app)       # the checkbox
+        @test !state.checked
+        feed_click!(window, ID(1, 100, 2)); step!(app)  # a row of the list
+        @test state.row_clicked == 2
         # The list scrolls with the wheel while the mouse is over it.
-        feed_motion!(window, middle(window, at.right)...)
-        step!(app)
         feed_scroll!(window, 0, -3)
         step!(app)
         @test window.gui.scrolls[ID(1, 100)] > 0
@@ -68,10 +67,12 @@ end
         step!(app)
         @test window.gui.style.font_size == 18
         state.font_size = 14
+        step!(app)
     end
 
     @testset "input is reported" begin
         state.page = :input
+        step!(app)
         empty!(state.log)
         scrolled = state.scrolled[2]
         feed_text!(window, "ok")
@@ -83,6 +84,12 @@ end
         @test Buttons.key_f1 in window.buttons
         feed_button!(window, Buttons.key_f1, false)
         step!(app)
+        # Copy and Paste go through the clipboard.
+        state.clipboard = "from the gallery"
+        feed_click!(window, ID(3, 3)); step!(app)
+        state.clipboard = ""
+        feed_click!(window, ID(3, 4)); step!(app)
+        @test state.clipboard == "from the gallery"
     end
 
     @testset "the window" begin
@@ -99,21 +106,32 @@ end
         @test step!(app) === false && state.dropped == dropped + 1
         feed_visible!(window, true)
         @test step!(app)
-        # A second window opens, draws alongside and closes.
-        app.other = open_window(; size = (360, 200))
-        @test step!(app) && isopen(app.other)
-        feed_close!(app.other)
+        # A second window opens with a button, draws alongside, and closes.
+        feed_click!(window, ID(4, 5)); step!(app)
+        other = app.other
+        @test other isa Window && isopen(other)
+        @test step!(app)
+        feed_close!(other)
         step!(app)
-        @test app.other === nothing
-        # Escape quits when no text field is taking keys.
-        feed_button!(window, Buttons.key_escape, true)
+        @test app.other === nothing && !isopen(other)
+    end
+
+    @testset "Escape" begin
+        # Leaves a text field first, and quits after.
+        state.page = :widgets
         step!(app)
+        feed_click!(window, ID(1, 6)); step!(app)
+        @test wants_keyboard(window)
+        feed_key!(window, Buttons.key_escape); step!(app)
+        @test !wants_keyboard(window) && !should_close(window)
+        feed_key!(window, Buttons.key_escape); step!(app)
         @test should_close(window)
     end
-    close(app)
-    @test !isopen(window)
+
+    close(window)
 
     @testset "the program" begin
-        @test (@with OpenWindows.FRAME_LIMIT => 5 Gallery.main(String[])) == 0
+        # The whole thing, as `main` runs it, for a few frames.
+        @test (@with OpenWindows.FRAME_LIMIT => 5 Gallery.main()) == 0
     end
 end

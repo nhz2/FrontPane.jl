@@ -7,6 +7,7 @@ belongs in OpenWindows. Today CubeDemo and Gallery both write their own
 `step!`/`main` loop, a `try`/`catch` around `App`, a `handle_events!` that ends
 in `empty!(window.events)`, row layout helpers (Gallery's `Rows`, `row!`,
 `named`), and a `click!` helper in their tests and precompile workloads.
+Both now use the helpers below (items 1 to 4); Gallery's `Rows` remains.
 
 In rough order of value:
 
@@ -26,12 +27,13 @@ In rough order of value:
 3. **No `run!`.** Decided against it: the loop is short and reads better
    written out. Done instead: `open_window(body; kwargs...)` closes the window
    when `body` returns or throws, and CubeDemo's `App(window)` takes the window
-   rather than opening one.
+   rather than opening one. Gallery's `App(window)` does too.
 
 4. **Feeding input by widget `ID`.** Done: `feed_click!(window, id)` clicks
    the middle of where the widget could be seen in the last frame, and
    `feed_key!(window, key; holding)` presses and releases a key. CubeDemo's
-   tests use them; Gallery's do not yet. CubeDemo and Gallery no longer have
+   and Gallery's tests use them; Gallery's tab test still clicks a pixel,
+   since `choice!` is one widget. CubeDemo and Gallery no longer have
    workloads: `precompile(main, (Vector{String},))` compiles as much, since the
    code is type-stable, without running anything.
 

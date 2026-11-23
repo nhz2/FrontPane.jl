@@ -5,8 +5,8 @@ One window that shows everything OpenWindows does, a page at a time: every
 widget, the drawing functions, what the window reports about input, and the
 window itself. A cube drawn with Vulkan turns behind it all.
 
-Run it with `julia --project=examples/Gallery -m Gallery`. The pages are
-picked at the top; Escape or closing the window quits.
+Run it with `Gallery.main()`, or `julia --project=examples/Gallery -m Gallery`.
+The pages are picked at the top; Escape or closing the window quits.
 
 It is a package for the same reasons as [`CubeDemo`](../CubeDemo): it
 precompiles, and it has tests, which drive a headless window.
@@ -64,10 +64,12 @@ Base.@kwdef mutable struct State
 end
 
 """
-    App()
+    App(window)
 
-The running gallery: its window, the scene behind it and its [`State`](@ref).
-Close it with `close(app)`.
+The gallery running in `window`: the window, the scene behind it and the
+[`State`](@ref). The scene and the checkerboard belong to the window and are
+freed with it; the second window, while it is open, is closed with
+[`close_other!`](@ref).
 """
 mutable struct App
     const window::Window
@@ -79,28 +81,40 @@ mutable struct App
     other::Union{Nothing,Window}            # the second window, while it is open
 end
 
-function App()
-    window = open_window(; title = "OpenWindows gallery", size = (1000, 700), background = RGB(0.02, 0.02, 0.04))
-    try
-        # An image for the atlas: added once, drawn as often as wanted.
-        checker = [(isodd(row ÷ 8 + column ÷ 8) ? 0xff : 0x50) for row in 0:63, column in 0:63]
-        texture = append_texture!(window, checker)
-        # Vulkan's C API, with the handles the window exposes.
-        properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(window.physical_device)
-        name = String(UInt8[c % UInt8 for c in properties.deviceName if c != 0])
-        return App(window, CubeDemo.Scene(window), State(), texture,
-                   fill(RGBA{N0f8}(0, 0, 0, 1), 96, 96), name, nothing)
-    catch
-        close(window)
-        rethrow()
-    end
+function App(window::Window)
+    # An image for the atlas: added once, drawn as often as wanted.
+    checker = [(isodd(row ÷ 8 + column ÷ 8) ? 0xff : 0x50) for row in 0:63, column in 0:63]
+    texture = append_texture!(window, checker)
+    # Vulkan's C API, with the handles the window exposes.
+    properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(window.physical_device)
+    name = String(UInt8[c % UInt8 for c in properties.deviceName if c != 0])
+    return App(window, CubeDemo.Scene(window), State(), texture,
+               fill(RGBA{N0f8}(0, 0, 0, 1), 96, 96), name, nothing)
 end
 
-function Base.close(app::App)
-    other = app.other
-    other === nothing || close(other)
-    app.other = nothing
-    close(app.window)
+"""
+    main() -> 0
+
+Run the gallery until its window is closed. `@main` makes this the entry point
+of `julia -m Gallery`, which passes the command-line arguments and takes the
+result as the exit code.
+"""
+function (@main)(arguments = String[])
+    open_window(; title = "OpenWindows gallery", size = (1000, 700),
+                background = RGB(0.02, 0.02, 0.04)) do window          # closed when this ends
+        app = App(window)
+        try
+            while !should_close(window)
+                step!(app)
+                # A hidden window draws nothing, so nothing paces the loop: rest
+                # until something happens, or 50 ms at most.
+                window.visible || wait_events!(window, window.time + 50_000_000)
+            end
+        finally
+            close_other!(app)
+        end
+    end
+    return 0
 end
 
 # --- Layout. Widgets are placed in fractions of the window's width and height.
@@ -327,6 +341,7 @@ function window_page!(app::App, at)
     return
 end
 
+"Close the second window, if it is open."
 function close_other!(app::App)
     other = app.other
     other === nothing || close(other)
@@ -355,7 +370,9 @@ end
 
 # --- The application.
 
-# Go through the frame's events, which `begin_drawing!` took in.
+# Go through the frame's events, which `begin_drawing!` took in, for the input
+# page. An application that only wants the input the interface leaves calls
+# `pressed`, `scrolled` and `dragged` instead, as `step!` does for Escape.
 function handle_events!(app::App)
     window, state = app.window, app.state
     for event in window.frame_events
@@ -370,8 +387,6 @@ function handle_events!(app::App)
         elseif event.tag === EventTags.text
             # Text that no text field is taking.
             wants_keyboard(window) || (state.typed = last(state.typed * event.text, 24))
-        elseif event.tag === EventTags.button && event.pressed && !event.repeat
-            event.button === Buttons.key_escape && !wants_keyboard(window) && should_close!(window, true)
         end
     end
     return
@@ -385,9 +400,11 @@ draw. Returns what `done_drawing!` did: `false` if the frame was dropped.
 """
 function step!(app::App)
     window, state = app.window, app.state
-    begin_drawing!(window)
+    begin_drawing!(window)              # takes in the input, and sets `window.dt`, in nanoseconds
     handle_events!(app)
-    elapsed = window.dt / 1e9                           # `window.dt` is in nanoseconds
+    # Escape quits, unless it is for the interface: leaving a text field.
+    pressed(window, Buttons.key_escape) && should_close!(window, true)
+    elapsed = window.dt / 1e9
     state.time += elapsed
     state.angle += 0.6 * elapsed
     state.frame_time = 0.9 * state.frame_time + 0.1 * elapsed
@@ -412,30 +429,6 @@ function step!(app::App)
     shown || (state.dropped += 1)
     step_other!(app)
     return shown
-end
-
-"""
-    main()
-
-Run the gallery until its window is closed.
-"""
-function main()
-    app = App()
-    try
-        while !should_close(app.window)
-            step!(app)
-            # Nothing is drawn while the window cannot be seen: rest until something happens.
-            app.window.visible || wait_events!(app.window, app.window.time + 50_000_000)
-        end
-    finally
-        close(app)
-    end
-    return
-end
-
-function (@main)(arguments)
-    main()
-    return 0
 end
 
 # Compile `main` while the package precompiles, so the first frame does not
