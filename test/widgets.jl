@@ -1,0 +1,1206 @@
+# Widgets are driven the way a user would: by mouse and keyboard events,
+# followed by a frame that draws them. The test windows have scale 1.
+
+# Draw one frame with `body`, and return its result.
+function gui_frame(body, window)
+    begin_drawing!(window)
+    result = body()
+    done_drawing!(window)
+    return result
+end
+
+press!(window, x, y) = (feed_motion!(window, x, y); feed_button!(window, Buttons.mouse_left, true))
+release!(window) = feed_button!(window, Buttons.mouse_left, false)
+click!(window, x, y) = (press!(window, x, y); release!(window))
+function key!(window, button; repeat = 0)
+    feed_button!(window, button, true)
+    for _ in 1:repeat
+        feed_button!(window, button, true; repeat = true)
+    end
+    feed_button!(window, button, false)
+end
+
+# Widget rectangles are relative to the window. The tests think in pixels,
+# which is easier to check against where the mouse is put.
+placed(window, x, y, width, height) = relative_rect(window, Rect(x, y, width, height))
+placed(window, x, y, size::Tuple) = placed(window, x, y, size...)
+
+@testset "shapes" begin
+    window = headless(size = (60, 40))
+    begin_drawing!(window)
+    @test draw_rect!(window, Rect(10, 10, 40, 20), colorant"white"; radius = 8) === window
+    draw_rect!(window, Rect(2.4, 2.6, 4, 4), colorant"red")       # no radius, snapped to pixels
+    done_drawing!(window)
+    image = screenshot(window)
+    black, white = RGBA{N0f8}(0, 0, 0, 1), RGBA{N0f8}(1, 1, 1, 1)
+    @test all(==(white), image[19:22, 11:50])                     # full width through the middle
+    @test all(==(white), image[11:30, 19:42])                     # full height between the corners
+    @test image[11, 11] == black && image[30, 50] == black        # the corners are cut off
+    @test image[13, 13] != black && image[13, 13] != white        # ... with a soft edge
+    @test image[11:20, 11:30] == reverse(image[21:30, 11:30]; dims = 1)   # symmetric
+    @test image[11:30, 11:30] == reverse(image[11:30, 31:50]; dims = 2)
+    @test all(==(RGBA{N0f8}(1, 0, 0, 1)), image[4:7, 3:6]) && image[3, 3] == black
+    # A radius larger than fits is limited to a half circle.
+    begin_drawing!(window)
+    draw_rect!(window, Rect(10, 10, 40, 20), colorant"white"; radius = 500)
+    done_drawing!(window)
+    image = screenshot(window)
+    @test image[20, 11] != black && image[11, 11] == black && all(==(white), image[11:30, 21:40])
+    close(window)
+    @test_throws ArgumentError draw_rect!(window, Rect(0, 0, 1, 1), colorant"white")
+end
+
+@testset "rectangles" begin
+    area = Rect(10, 20, 100, 60)
+    @test inset(area, 5) == Rect(15, 25, 90, 50)
+    @test inset(area, 10, 0) == Rect(20, 20, 80, 60)
+    @test inset(area, -5) == Rect(5, 15, 110, 70)
+    @test inset(area, 80) == Rect(90, 100, 0, 0)                  # never negative
+
+    @test cut_top(area, 20) == (Rect(10, 20, 100, 20), Rect(10, 40, 100, 40))
+    @test cut_top(area, 20; gap = 5) == (Rect(10, 20, 100, 20), Rect(10, 45, 100, 35))
+    @test cut_bottom(area, 20; gap = 5) == (Rect(10, 60, 100, 20), Rect(10, 20, 100, 35))
+    @test cut_left(area, 30; gap = 5) == (Rect(10, 20, 30, 60), Rect(45, 20, 65, 60))
+    @test cut_right(area, 30; gap = 5) == (Rect(80, 20, 30, 60), Rect(10, 20, 65, 60))
+    # Taking more than there is gives what there is, and leaves nothing.
+    @test cut_top(area, 500; gap = 5) == (area, Rect(10, 80, 100, 0))
+    @test cut_left(Rect(0, 0, 10, 10), 8; gap = 5) == (Rect(0, 0, 8, 10), Rect(10, 0, 0, 10))
+    # A column of rows is cut from the top again and again.
+    rest = area
+    rows = Rect[]
+    for _ in 1:3
+        row, rest = cut_top(rest, 15; gap = 5)
+        push!(rows, row)
+    end
+    @test [row.y for row in rows] == [20, 40, 60] && rest == Rect(10, 80, 100, 0)
+
+    @test split_columns(area, 2) == [Rect(10, 20, 50, 60), Rect(60, 20, 50, 60)]
+    @test split_columns(area, 3; gap = 5) == [Rect(10, 20, 30, 60), Rect(45, 20, 30, 60), Rect(80, 20, 30, 60)]
+    @test split_rows(area, 2; gap = 10) == [Rect(10, 20, 100, 25), Rect(10, 55, 100, 25)]
+    @test split_rows(area, 1) == [area] && isempty(split_columns(area, 0))
+    @test_throws ArgumentError split_rows(area, -1)
+end
+
+@testset "ID" begin
+    @test ID(1) == ID(1, 0, 0, 0) && ID(1, 2) == ID(1, 2, 0, 0) && ID(1, 2, 3, 4) != ID(1, 2, 3, 5)
+    @test isbitstype(ID) && sizeof(ID) == 32 && fieldtypes(ID) == (Int64, Int64, Int64, Int64)
+    @test sprint(show, ID(7, -2)) == "ID(7, -2, 0, 0)"
+    @test hash(ID(1, 2)) == hash(ID(1, 2)) && length(Set([ID(1), ID(1), ID(2)])) == 2
+
+    window = headless(size = (200, 100))
+    rect = placed(window, 10, 10, 80, 24)
+    begin_drawing!(window)
+    button!(window, ID(1), rect, "a")
+    # Every widget needs an identity of its own within a frame ...
+    @test_throws ArgumentError button!(window, ID(1), rect, "b")
+    @test_throws ArgumentError slider!(window, ID(1), rect, 1, 0:3)
+    @test_throws ArgumentError scroll!(window, ID(1), rect, 5)
+    # ... and one that is not the reserved "no widget".
+    @test_throws ArgumentError button!(window, ID(0), rect, "c")
+    button!(window, ID(1, 1), rect, "d")
+    done_drawing!(window)
+    begin_drawing!(window)                      # the next frame starts afresh
+    button!(window, ID(1), rect, "a")
+    done_drawing!(window)
+    close(window)
+end
+
+@testset "relative placement" begin
+    black, paper = RGBA{N0f8}(0, 0, 0, 1), RGBA{N0f8}(1, 1, 1, 1)
+    # The same rectangle, a fraction of the window, in windows of different sizes.
+    spot = Rect(0.25, 0.5, 0.5, 0.25)
+    for size in ((200, 100), (100, 200), (333, 77))
+        window = headless(; size, background = colorant"white")
+        window.gui.style.radius = 0
+        window.gui.style.widget = RGBA{Float32}(0, 0, 0, 1)
+        draw() = gui_frame(() -> button!(window, ID(1), spot, ""), window)
+        draw()
+        pixels = pixel_rect(window, spot)
+        width, height = size
+        @test pixels == Rect(round(0.25f0 * width), round(0.5f0 * height),
+                             round(0.75f0 * width) - round(0.25f0 * width),
+                             round(0.75f0 * height) - round(0.5f0 * height))
+        image = screenshot(window)
+        columns = Int(pixels.x) + 1:Int(pixels.x + pixels.width)
+        rows = Int(pixels.y) + 1:Int(pixels.y + pixels.height)
+        @test all(==(black), image[rows, columns]) && count(==(black), image) == length(rows) * length(columns)
+        # It reacts where it is drawn.
+        click!(window, 0.5 * width, 0.6 * height)
+        @test draw() === true
+        click!(window, 0.5 * width, 0.4 * height)
+        @test draw() === false
+        # The two conversions undo each other.
+        @test pixel_rect(window, relative_rect(window, Rect(7, 9, 30, 12))) == Rect(7, 9, 30, 12)
+        close(window)
+    end
+
+    # Neighbors share their edge whatever the window size: no gaps, no overlap.
+    window = headless(size = (101, 37), background = colorant"white")
+    left, right = split_columns(Rect(0, 0, 1, 1), 2)
+    @test pixel_rect(window, left).x + pixel_rect(window, left).width == pixel_rect(window, right).x
+    @test pixel_rect(window, right).x + pixel_rect(window, right).width == 101
+    thirds = [pixel_rect(window, row) for row in split_rows(Rect(0, 0, 1, 1), 3)]
+    @test all(thirds[i].y + thirds[i].height == thirds[i + 1].y for i in 1:2) && thirds[3].y + thirds[3].height == 37
+
+    # Text keeps its size; `fit_text` says how much room it needs, in the same
+    # relative units, so a rectangle can be made to fit.
+    width, height = fit_text(window, "Reset view")
+    text_width, _ = measure_text(window, "Reset view"; size = 14)
+    line = font_metrics(window.gui.font, 14).line_height
+    @test width * 101 ≈ ceil(text_width) + 12 && height * 37 ≈ ceil(line) + 12
+    tight = fit_text(window, "Reset view"; padding = 0)
+    @test tight[1] * 101 ≈ ceil(text_width) && tight[2] * 37 ≈ ceil(line)
+    @test fit_text(window, "")[2] == height && fit_text(window, "a\nb")[2] == height
+    black_text() = gui_frame(window) do
+        label!(window, Rect(0.02, 0.02, tight...), "Reset view"; color = colorant"black")
+    end
+    black_text()
+    image = screenshot(window)
+    ink = findall(vec(any(image .!= paper; dims = 1)))
+    @test first(ink) >= 2 && last(ink) <= 2 + ceil(text_width) + 1      # all of it shows
+    bigger = headless(size = (808, 37))
+    @test fit_text(bigger, "Reset view")[1] ≈ width / 8                 # same pixels, smaller fraction
+    close(bigger)
+    close(window)
+end
+
+@testset "label" begin
+    window = headless(size = (120, 40), background = colorant"white")
+    black, paper = colorant"black", RGBA{N0f8}(1, 1, 1, 1)
+    rect = placed(window, 10, 10, 100, 20)
+    columns(align) = (gui_frame(() -> label!(window, rect, "Hi"; color = black, align), window);
+                      findall(vec(any(screenshot(window) .!= paper; dims = 1))))
+    left, center, right = columns(:left), columns(:center), columns(:right)
+    @test 11 <= first(left) <= 13 && last(right) >= 108 && last(right) <= 110
+    @test abs((first(center) + last(center)) / 2 - 60.5) <= 1
+    @test length(left) == length(center) == length(right)
+    @test_throws ArgumentError gui_frame(() -> label!(window, rect, "Hi"; align = :middle), window)
+    # Text is centered vertically, and cut off at the edges of its rectangle.
+    gui_frame(() -> label!(window, rect, "Hg"; color = black), window)
+    rows = findall(vec(any(screenshot(window) .!= paper; dims = 2)))
+    @test abs((first(rows) + last(rows)) / 2 - 20.5) <= 2.5
+    gui_frame(() -> label!(window, placed(window, 10, 10, 30, 8), "A very long label"; color = black), window)
+    image = screenshot(window)
+    @test any(image[11:18, 11:40] .!= paper)
+    @test all(==(paper), image[:, 41:end]) && all(==(paper), image[19:end, :]) && all(==(paper), image[1:10, :])
+    close(window)
+end
+
+@testset "button" begin
+    window = headless(size = (240, 200))
+    rect = placed(window, 20, 20, 100, 30)
+    draw() = gui_frame(() -> button!(window, ID(1), rect, "Go"), window)
+    @test draw() === false
+    x, y = 70, 35
+
+    click!(window, x, y)                       # press and release within one frame
+    @test draw() === true
+    @test draw() === false                     # only in the frame it happens
+
+    press!(window, x, y)
+    @test draw() === false                     # held, not yet clicked
+    @test wants_mouse(window)
+    release!(window)
+    @test draw() === true
+
+    press!(window, x, y)                       # dragged off before letting go: no click
+    draw()
+    feed_motion!(window, x, 180)
+    @test draw() === false && wants_mouse(window)   # still held, although the mouse is elsewhere
+    release!(window)
+    @test draw() === false && !wants_mouse(window)
+
+    press!(window, x, 180)                     # pressed elsewhere and dragged on: no click
+    draw()
+    feed_motion!(window, x, y)
+    release!(window)
+    @test draw() === false
+
+    for (px, py, inside) in ((20, 20, true), (119, 49, true), (19, 35, false), (120, 35, false),
+                             (70, 19, false), (70, 50, false))     # the edges of the rectangle
+        click!(window, px, py)
+        @test draw() === inside
+    end
+
+    feed_motion!(window, x, y)                 # the pointer says it can be clicked
+    draw()
+    @test window.cursor === Cursors.hand && wants_mouse(window)
+    feed_motion!(window, 230, 190)
+    draw()
+    @test window.cursor === Cursors.arrow && !wants_mouse(window)
+
+    # The keyboard: Tab gives it focus, Enter or Space clicks it.
+    key!(window, Buttons.key_tab)
+    @test draw() === false && wants_keyboard(window)
+    key!(window, Buttons.key_enter)
+    @test draw() === true
+    key!(window, Buttons.key_space)
+    @test draw() === true
+    key!(window, Buttons.key_enter; repeat = 3) # holding the key is one click
+    @test draw() === true
+    @test draw() === false
+    click!(window, 230, 190)                   # a click on nothing drops the focus
+    draw()
+    @test !wants_keyboard(window)
+    key!(window, Buttons.key_enter)
+    @test draw() === false
+    # Clicking the button does not leave the keyboard focus on it, so keys the
+    # application uses as shortcuts do not click it again.
+    click!(window, x, y)
+    @test draw() === true && !wants_keyboard(window)
+    key!(window, Buttons.key_space)
+    key!(window, Buttons.key_enter)
+    @test draw() === false
+
+    # A button that is no longer drawn cannot stay pressed or focused.
+    key!(window, Buttons.key_tab)
+    press!(window, x, y)
+    draw()
+    @test wants_mouse(window) && wants_keyboard(window)
+    feed_motion!(window, 230, 190)
+    gui_frame(() -> nothing, window)
+    @test !wants_mouse(window) && !wants_keyboard(window)
+    release!(window)
+
+    # The identity is the ID, not the place: a button that moves while it is
+    # held is still the one being held.
+    moving = Ref(rect)
+    move() = gui_frame(() -> button!(window, ID(1), moving[], "Go"), window)
+    move()
+    press!(window, x, y)
+    move()
+    moving[] = placed(window, 120, 100, 100, 30)
+    feed_motion!(window, 170, 115)
+    move()
+    release!(window)
+    @test move() === true
+    close(window)
+end
+
+@testset "checkbox" begin
+    window = headless(size = (240, 200))
+    rect = placed(window, 20, 20, 150, 26)
+    state = Ref(false)
+    draw() = gui_frame(() -> (state[] = checkbox!(window, ID(1), rect, "Enabled", state[])), window)
+    @test draw() === false
+    click!(window, 150, 33)                    # anywhere in the rectangle
+    @test draw() === true
+    @test draw() === true                      # stays
+    click!(window, 25, 33)                     # on the box itself
+    @test draw() === false
+    key!(window, Buttons.key_tab)
+    draw()
+    key!(window, Buttons.key_space)
+    @test draw() === true
+    # Any size of rectangle is fine, down to nothing.
+    for size in ((7.5, 7.5), (300, 3), (0, 0))
+        @test gui_frame(() -> checkbox!(window, ID(2), placed(window, 20, 60, size...), "x", true), window)
+    end
+    close(window)
+end
+
+@testset "slider" begin
+    window = headless(size = (240, 200))
+    rect = placed(window, 20, 20, 100, 26)
+    value = Ref{Any}(5)
+    range = Ref{Any}(0:10)
+    draw() = gui_frame(() -> (value[] = slider!(window, ID(1), rect, value[], range[])), window)
+    @test draw() === 5
+    y = 33
+    at(fraction) = 20 + fraction * 100
+
+    press!(window, at(0.5), y)
+    @test draw() === 5 && window.cursor === Cursors.resize_horizontal
+    feed_motion!(window, at(0.82), y)          # dragging: the nearest element of the range
+    @test draw() === 8
+    feed_motion!(window, at(3.0), y + 80)      # beyond the end, and off the slider: still held
+    @test draw() === 10
+    feed_motion!(window, at(-1.0), y)
+    @test draw() === 0
+    release!(window)
+    @test draw() === 0
+    feed_motion!(window, at(0.5), y)           # moving without the button does nothing
+    @test draw() === 0
+
+    # Keys step through the range while it has focus, which Tab gives it, and repeat.
+    key!(window, Buttons.key_right)
+    @test draw() === 0 && !wants_keyboard(window)     # dragging did not focus it
+    key!(window, Buttons.key_tab)
+    draw()
+    key!(window, Buttons.key_right)
+    @test draw() === 1
+    key!(window, Buttons.key_right; repeat = 4)
+    @test draw() === 6
+    key!(window, Buttons.key_left; repeat = 1)
+    @test draw() === 4
+    key!(window, Buttons.key_right; repeat = 30)
+    @test draw() === 10
+
+    # A range with a step always gives one of its elements, of its type.
+    range[], value[] = 0:0.25:2, 1.0
+    press!(window, at(0.3), y)
+    @test draw() === 0.5
+    release!(window)
+    draw()
+
+    # An interval gives any number in between, as a floating-point number.
+    range[], value[] = (0, 4), 1
+    @test draw() === 1.0
+    press!(window, at(0.25), y)
+    @test draw() ≈ 1.0 atol = 0.05
+    feed_motion!(window, at(1.0), y)
+    @test draw() === 4.0
+    release!(window)
+    draw()
+    key!(window, Buttons.key_left)
+    @test draw() ≈ 3.96
+
+    # Huge ranges are fine, as are ranges that count down or are of one element.
+    range[], value[] = 0:10_000_000, 0
+    press!(window, at(0.5), y)
+    @test abs(draw() - 5_000_000) < 100_000
+    release!(window)
+    draw()
+    range[], value[] = 10:-1:0, 10
+    press!(window, at(0.99), y)
+    @test draw() === 0
+    release!(window)
+    range[], value[] = 3:3, 3
+    press!(window, at(0.7), y)
+    @test draw() === 3
+    release!(window)
+    draw()
+
+    # The mouse leaving the window in the middle of a drag keeps the value.
+    range[], value[] = 0:10, 2
+    press!(window, at(0.6), y)
+    @test draw() === 6
+    feed_motion!(window, NaN, NaN)
+    @test draw() === 6
+    release!(window)
+    @test draw() === 6
+
+    # A value outside the range is shown at the nearest end and left alone.
+    range[], value[] = 0:10, 99
+    click!(window, 230, 190)
+    @test draw() === 99
+
+    # The value is shown with `format`.
+    text = Ref("")
+    gui_frame(window) do
+        slider!(window, ID(2), rect, 0.5, (0, 1); format = v -> (text[] = "$(round(Int, 100v))%"))
+    end
+    @test text[] == "50%"
+    close(window)
+end
+
+@testset "choice" begin
+    window = headless(size = (240, 200))
+    rect = placed(window, 20, 20, 120, 26)
+    options = (:orbit, :pan, :zoom)
+    value = Ref{Any}(:orbit)
+    draw() = gui_frame(() -> (value[] = choice!(window, ID(1), rect, value[], options)), window)
+    @test draw() === :orbit                    # also with the mouse nowhere
+    y = 33
+    segment(i) = 20 + (i - 0.5) * 40
+    click!(window, segment(3), y)
+    @test draw() === :zoom
+    click!(window, segment(2), y)
+    @test draw() === :pan && window.cursor === Cursors.hand
+    press!(window, segment(1), y)              # pressed on one, released on another: that one
+    @test draw() === :pan
+    feed_motion!(window, segment(3), y)
+    release!(window)
+    @test draw() === :zoom
+    press!(window, segment(1), y)              # released off the control: nothing
+    draw()
+    feed_motion!(window, segment(1), 180)
+    release!(window)
+    @test draw() === :zoom
+    key!(window, Buttons.key_left)              # clicking did not give it the keyboard
+    @test draw() === :zoom
+    key!(window, Buttons.key_tab)
+    draw()
+    key!(window, Buttons.key_left; repeat = 1)
+    @test draw() === :orbit
+    key!(window, Buttons.key_left)              # stops at the ends
+    @test draw() === :orbit
+    key!(window, Buttons.key_right; repeat = 5)
+    @test draw() === :zoom
+
+    # A value that is not one of the options is left alone until the user picks.
+    value[] = :elsewhere
+    click!(window, 230, 190)
+    @test draw() === :elsewhere
+    click!(window, segment(2), y)
+    @test draw() === :pan
+    # Vectors and other element types work, and `format` labels the options.
+    seen = String[]
+    @test gui_frame(window) do
+        choice!(window, ID(2), rect, 2, [1, 2, 4]; format = n -> (push!(seen, "$(n)x"); "$(n)x"))
+    end === 2
+    @test seen == ["1x", "2x", "4x"]
+    @test gui_frame(() -> choice!(window, ID(3), rect, 1, ()), window) === 1
+    close(window)
+end
+
+@testset "text field" begin
+    window = headless(size = (240, 200))
+    window.gui.style.double_click = 0          # no double clicks here
+    rect = placed(window, 20, 20, 110, 26)
+    text = Ref("abc")
+    draw() = gui_frame(() -> (text[] = text_field!(window, ID(1), rect, text[])), window)
+    @test draw() == "abc" && !wants_keyboard(window) && window.text_input === nothing
+    x, y = 120, 33                             # far to the right of the text
+
+    feed_text!(window, "ignored")              # no focus: typing goes nowhere
+    @test draw() == "abc"
+    feed_motion!(window, x, y)
+    draw()
+    @test window.cursor === Cursors.text
+
+    click!(window, x, y)                       # focus, caret after the last character
+    @test draw() == "abc" && wants_keyboard(window)
+    caret = window.text_input
+    @test caret isa Rect && 20 < caret.x < x && 20 <= caret.y < 46
+    feed_text!(window, "d")
+    feed_text!(window, "é日")                   # more than one character, not ASCII
+    @test draw() == "abcdé日"
+    @test window.text_input.x > caret.x        # the caret moved with the text
+
+    key!(window, Buttons.key_backspace)
+    @test draw() == "abcdé"
+    key!(window, Buttons.key_backspace; repeat = 2)
+    @test draw() == "ab"
+    key!(window, Buttons.key_left)
+    feed_text!(window, "X")
+    @test draw() == "aXb"
+    key!(window, Buttons.key_home)
+    feed_text!(window, "<")
+    key!(window, Buttons.key_end)
+    feed_text!(window, ">")
+    @test draw() == "<aXb>"                    # keys and text are applied in the order they came
+    key!(window, Buttons.key_home)
+    key!(window, Buttons.key_delete; repeat = 1)
+    @test draw() == "Xb>"
+    key!(window, Buttons.key_left; repeat = 5)  # the caret stops at the ends
+    key!(window, Buttons.key_backspace)
+    key!(window, Buttons.key_right; repeat = 9)
+    key!(window, Buttons.key_delete)
+    @test draw() == "Xb>"
+
+    # Clicking in the text puts the caret at the nearest character boundary.
+    text[] = "iiiiiiiiii"
+    key!(window, Buttons.key_end)
+    draw()
+    width = measure_text(window, text[]; size = 14)[1]
+    start = window.text_input.x - width       # the caret is at the end
+    click!(window, start + 0.52f0 * width, y)
+    feed_text!(window, "|")
+    @test draw() == "iiiii|iiiii"
+
+    # Enter ends the editing and keeps the text; so does a click elsewhere.
+    key!(window, Buttons.key_enter)
+    @test draw() == "iiiii|iiiii" && !wants_keyboard(window)
+    @test window.text_input === nothing
+    feed_text!(window, "ignored")
+    @test draw() == "iiiii|iiiii"
+    click!(window, x, y)
+    draw()
+    @test wants_keyboard(window)
+    click!(window, 230, 190)
+    feed_text!(window, "typed right after clicking away")
+    @test draw() == "iiiii|iiiii"              # the focus is gone in that same frame
+    @test !wants_keyboard(window) && window.text_input === nothing
+    click!(window, x, y)
+    draw()
+    key!(window, Buttons.key_escape)
+    draw()
+    @test !wants_keyboard(window)
+
+    # Text longer than the field scrolls so that the caret stays inside it.
+    text[] = "a long line of text that does not fit in the field"
+    click!(window, x, y)
+    draw()
+    key!(window, Buttons.key_end)
+    draw()
+    @test 20 < window.text_input.x <= 130
+    key!(window, Buttons.key_home)
+    draw()
+    @test 20 < window.text_input.x < 40
+
+    # Tab moves between fields, each with its own text.
+    other = Ref("")
+    both() = gui_frame(window) do
+        text[] = text_field!(window, ID(1), rect, text[])
+        other[] = text_field!(window, ID(2), placed(window, 20, 60, 110, 26), other[])
+    end
+    text[] = ""
+    click!(window, x, y)
+    both()
+    feed_text!(window, "one")
+    both()
+    key!(window, Buttons.key_tab)
+    both()
+    feed_text!(window, "two")
+    both()
+    @test (text[], other[]) == ("one", "two")
+    feed_button!(window, Buttons.key_left_shift, true)
+    key!(window, Buttons.key_tab)
+    both()
+    feed_button!(window, Buttons.key_left_shift, false)
+    feed_text!(window, "!")
+    both()
+    @test (text[], other[]) == ("!", "two")    # arriving by Tab selects everything
+    close(window)
+end
+
+@testset "selection and clipboard" begin
+    window = headless(size = (240, 200))
+    style = window.gui.style
+    style.double_click = 0
+    rect = placed(window, 20, 20, 200, 26)
+    text = Ref("hello brave world")
+    draw() = gui_frame(() -> (text[] = text_field!(window, ID(1), rect, text[])), window)
+    x, y = 210, 33
+    command = Sys.isapple() ? Buttons.key_left_super : Buttons.key_left_control
+    words = Sys.isapple() ? Buttons.key_left_alt : Buttons.key_left_control
+    # Press `button` while `modifier` is held.
+    function chord!(modifier, button; repeat = 0)
+        feed_button!(window, modifier, true)
+        key!(window, button; repeat)
+        feed_button!(window, modifier, false)
+    end
+    selected() = (gui = window.gui; String(collect(text[])[min(gui.anchor, gui.caret) + 1:max(gui.anchor, gui.caret)]))
+    draw()
+    click!(window, x, y)
+    draw()
+    key!(window, Buttons.key_end)
+    draw()
+    @test selected() == ""
+
+    # Shift with the arrow keys selects; typing replaces the selection.
+    chord!(Buttons.key_left_shift, Buttons.key_left; repeat = 4)
+    draw()
+    @test selected() == "world"
+    feed_text!(window, "new")
+    @test draw() == "hello brave new" && selected() == ""
+    chord!(Buttons.key_left_shift, Buttons.key_home)
+    draw()
+    @test selected() == "hello brave new"
+    key!(window, Buttons.key_right)              # without Shift the selection collapses to that end
+    feed_text!(window, "!")
+    @test draw() == "hello brave new!"
+    chord!(Buttons.key_left_shift, Buttons.key_left; repeat = 3)
+    key!(window, Buttons.key_left)               # ... or to the other end
+    feed_text!(window, "_")
+    @test draw() == "hello brave _new!"
+    chord!(Buttons.key_left_shift, Buttons.key_left; repeat = 1)
+    key!(window, Buttons.key_backspace)          # deleting removes the selection, once
+    @test draw() == "hello bravenew!"
+    chord!(Buttons.key_left_shift, Buttons.key_right; repeat = 2)
+    key!(window, Buttons.key_delete)
+    @test draw() == "hello brave!"
+
+    # Whole words, with the word modifier.
+    text[] = "alpha beta_2  gamma"
+    key!(window, Buttons.key_end)
+    chord!(words, Buttons.key_left)
+    feed_text!(window, "|")
+    @test draw() == "alpha beta_2  |gamma"
+    chord!(words, Buttons.key_left; repeat = 1)  # to the start of "beta_2", then of "alpha"
+    feed_text!(window, "|")
+    @test draw() == "|alpha beta_2  |gamma"
+    chord!(words, Buttons.key_right)
+    chord!(words, Buttons.key_right)
+    feed_text!(window, "|")
+    @test draw() == "|alpha beta_2|  |gamma"
+    chord!(words, Buttons.key_backspace)         # the bar is not part of a word: it and the word go
+    @test draw() == "|alpha   |gamma"
+    key!(window, Buttons.key_home)
+    key!(window, Buttons.key_right)
+    chord!(words, Buttons.key_delete)
+    @test draw() == "|   |gamma"
+
+    # The clipboard. Headless windows share one of their own.
+    set_clipboard!(window, "")
+    @test get_clipboard(window) == ""
+    text[] = "copy this text"
+    chord!(command, Buttons.key_a)
+    draw()
+    @test selected() == "copy this text"
+    chord!(command, Buttons.key_c)
+    @test draw() == "copy this text" && get_clipboard(window) == "copy this text"
+    key!(window, Buttons.key_end)
+    chord!(command, Buttons.key_v)
+    @test draw() == "copy this textcopy this text"
+    chord!(Buttons.key_left_shift, Buttons.key_left; repeat = 3)
+    chord!(command, Buttons.key_x)
+    @test draw() == "copy this textcopy this " && get_clipboard(window) == "text"
+    chord!(command, Buttons.key_a)
+    chord!(command, Buttons.key_v)                # pasting replaces the selection
+    @test draw() == "text"
+    chord!(command, Buttons.key_c)                # nothing selected: the clipboard is left alone
+    draw()
+    @test get_clipboard(window) == "text"
+    set_clipboard!(window, "two\nlines\tand\0more\e")   # a field has one line; control characters go
+    @test get_clipboard(window) == "two\nlines\tandmore\e"
+    chord!(command, Buttons.key_a)
+    chord!(command, Buttons.key_v)
+    @test draw() == "two lines andmore"
+    feed_button!(window, command, true)          # a character reported along with the shortcut is not typed
+    feed_text!(window, "v")
+    feed_button!(window, command, false)
+    @test draw() == "two lines andmore"
+    other = headless(size = (32, 32))
+    @test get_clipboard(other) == "two\nlines\tandmore\e"   # shared between headless windows
+    close(other)
+
+    # The mouse: a drag selects, Shift with a click extends.
+    text[] = "iiiiiiiiii"
+    key!(window, Buttons.key_end)
+    draw()
+    width = measure_text(window, text[]; size = 14)[1]
+    start = window.text_input.x - width
+    at(n) = start + (n + 0.02f0) * width / 10    # just right of the boundary after n characters
+    press!(window, at(2), y)
+    draw()
+    feed_motion!(window, at(6), y)
+    draw()
+    @test (window.gui.anchor, window.gui.caret) == (2, 6)
+    feed_motion!(window, at(1), y + 60)          # the drag goes on outside the field
+    draw()
+    @test (window.gui.anchor, window.gui.caret) == (2, 1)
+    release!(window)
+    draw()
+    feed_motion!(window, at(8), y)               # moving without the button changes nothing
+    draw()
+    @test (window.gui.anchor, window.gui.caret) == (2, 1)
+    feed_button!(window, Buttons.key_left_shift, true)
+    click!(window, at(7), y)
+    feed_button!(window, Buttons.key_left_shift, false)
+    draw()
+    @test (window.gui.anchor, window.gui.caret) == (2, 7)
+    feed_text!(window, "-")
+    @test draw() == "ii-iii"
+
+    # Two clicks in quick succession select a word, three everything.
+    style.double_click = Style().double_click    # the default, 400 ms; the clock stands still
+    text[] = "one two three"
+    width = measure_text(window, text[]; size = 14)[1]
+    key!(window, Buttons.key_end)
+    draw()
+    start = window.text_input.x - width
+    middle = start + measure_text(window, "one tw"; size = 14)[1]
+    click!(window, 230, 190)                     # leave, so that the next click counts as the first
+    draw()
+    click!(window, middle, y)
+    draw()
+    @test selected() == ""
+    click!(window, middle, y)
+    draw()
+    @test selected() == "two"
+    click!(window, middle, y)
+    draw()
+    @test selected() == "one two three"
+    click!(window, middle, y)                    # and on
+    draw()
+    @test selected() == "one two three"
+    feed_time!(window, style.double_click)       # a click this long after the last is a new one
+    click!(window, middle, y)
+    draw()
+    @test selected() == ""
+    feed_time!(window, style.double_click - 1)   # and one just short of that adds to it
+    click!(window, middle, y)
+    draw()
+    @test selected() == "two"
+
+    # Selected text is drawn on a highlight.
+    chord!(command, Buttons.key_a)
+    draw()
+    image = screenshot(window)
+    @test count(pixel -> pixel.b > pixel.r + 0.2 && pixel.b > 0.4, image[26:40, 28:80]) > 200
+    close(window)
+    @test_throws ArgumentError get_clipboard(window)
+    @test_throws ArgumentError set_clipboard!(window, "x")
+end
+
+@testset "what the mouse is over" begin
+    window = headless(size = (300, 240))
+    # Of two overlapping widgets, the one drawn later is on top and gets the click.
+    hits = Symbol[]
+    overlapping() = gui_frame(window) do
+        button!(window, ID(1), placed(window, 20, 20, 100, 40), "Below") && push!(hits, :below)
+        button!(window, ID(2), placed(window, 80, 30, 100, 40), "Above") && push!(hits, :above)
+    end
+    overlapping()
+    click!(window, 100, 40)                             # where they overlap
+    overlapping()
+    @test hits == [:above]
+    click!(window, 40, 25)                              # the part of the lower one that shows
+    overlapping()
+    @test hits == [:above, :below]
+
+    # A rectangle given to `block_mouse!` covers the widgets drawn before it,
+    # and belongs to the interface although nothing in it reacts.
+    empty!(hits)
+    covered() = gui_frame(window) do
+        button!(window, ID(1), placed(window, 20, 20, 100, 40), "Below") && push!(hits, :below)
+        @test block_mouse!(window, placed(window, 80, 10, 150, 100)) === window
+        button!(window, ID(2), placed(window, 160, 30, 60, 30), "On top") && push!(hits, :on_top)
+    end
+    covered()
+    click!(window, 100, 40)                             # on the lower button, under the cover
+    covered()
+    click!(window, 190, 45)                             # a widget drawn after the cover works
+    covered()
+    click!(window, 40, 40)                              # and so does the uncovered part below
+    covered()
+    @test hits == [:on_top, :below]
+
+    # Whether a point is on the interface, for events the application handles itself.
+    @test over_gui(window, (40, 40)) && over_gui(window, (225, 105)) && over_gui(window, (190, 45))
+    @test !over_gui(window, (250, 200)) && !over_gui(window, (10, 10))
+    @test over_gui(window)                              # where the mouse is now
+    feed_motion!(window, 200, 100)                      # on the cover, not on a widget
+    covered()
+    @test wants_mouse(window) && window.cursor === Cursors.arrow
+    feed_motion!(window, NaN, NaN)
+    covered()
+    @test !over_gui(window) && !wants_mouse(window)
+    gui_frame(() -> nothing, window)                    # nothing drawn: nothing is interface
+    @test !over_gui(window, (40, 40))
+
+    # While one widget is held, others do not light up or take the click.
+    pair() = gui_frame(window) do
+        (button!(window, ID(1), placed(window, 20, 20, 100, 30), "First"),
+         button!(window, ID(2), placed(window, 20, 60, 100, 30), "Second"))
+    end
+    pair()
+    press!(window, 70, 35)
+    pair()
+    feed_motion!(window, 70, 75)
+    pair()
+    @test window.cursor === Cursors.arrow                # the second one is not hovered
+    release!(window)
+    @test pair() == (false, false)
+
+    # Widgets are clipped like everything else: the hidden part does not react.
+    clipped() = gui_frame(window) do
+        push_clip!(window, Rect(0, 0, 60, 240))
+        clicked = button!(window, ID(1), placed(window, 20, 20, 100, 30), "Half hidden")
+        pop_clip!(window)
+        clicked
+    end
+    clipped()
+    click!(window, 90, 35)
+    @test clipped() === false && !over_gui(window, (90, 35))
+    click!(window, 40, 35)
+    @test clipped() === true
+    close(window)
+end
+
+@testset "scrolling" begin
+    window = headless(size = (200, 200), background = colorant"white")
+    area = placed(window, 20, 20, 100, 60)
+    # Heights and offsets are fractions of the window's height; the window is
+    # 200 pixels high, and the checks below are in pixels.
+    scrolled(id, where, content) = round(scroll!(window, id, where, content / 200) * 200)
+    height = Ref(300)
+    offset() = gui_frame(() -> scrolled(ID(1), area, height[]), window)
+    @test offset() == 0
+    line = font_metrics(window.gui.font, 14).line_height
+    feed_motion!(window, 60, 50)
+    feed_scroll!(window, 0, -1)                         # one notch down: three lines
+    @test offset() == round(3 * line)
+    feed_scroll!(window, 0, -0.5)                       # a touchpad sends fractions
+    @test round(3 * line) < offset() < round(6 * line)
+    feed_scroll!(window, 0, -1000)                      # it stops at the end of the content
+    @test offset() == 240
+    @test offset() == 240                               # and stays where it was put
+    feed_scroll!(window, 0, 2)
+    @test offset() == 240 - round(6 * line)
+    feed_scroll!(window, 0, 1000)
+    @test offset() == 0
+
+    feed_motion!(window, 160, 150)                      # the wheel elsewhere does nothing here
+    feed_scroll!(window, 0, -5)
+    @test offset() == 0
+    feed_motion!(window, 60, 50)
+    feed_scroll!(window, 0, -1000)
+    offset()
+    height[] = 100                                      # the content got shorter: back within it
+    @test offset() == 40
+    height[] = 30                                       # everything fits: nothing to scroll
+    feed_scroll!(window, 0, -3)
+    @test offset() == 0
+
+    # A thin bar at the right edge shows where the visible part is, when there is more.
+    paper = RGBA{N0f8}(1, 1, 1, 1)
+    @test all(==(paper), screenshot(window))
+    height[] = 300
+    offset()
+    image = screenshot(window)
+    bar = findall(vec(any(image[:, 110:120] .!= paper; dims = 2)))
+    @test first(bar) == 21 && 10 <= length(bar) <= 14 && all(==(paper), image[:, 1:115])
+    feed_scroll!(window, 0, -1000)
+    offset()
+    @test last(findall(vec(any(screenshot(window)[:, 110:120] .!= paper; dims = 2)))) == 80
+
+    # Two areas scroll independently, and one wheel movement goes to one of them.
+    both() = gui_frame(window) do
+        (scrolled(ID(1), area, 300), scrolled(ID(2), placed(window, 20, 100, 100, 60), 300),
+         scrolled(ID(3), placed(window, 0, 0, 200, 200), 1000))        # underneath both
+    end
+    both()
+    feed_motion!(window, 60, 130)
+    feed_scroll!(window, 0, -1)
+    @test both() == (240, round(3 * line), 0)
+    feed_motion!(window, 180, 180)
+    feed_scroll!(window, 0, -1)
+    @test both() == (240, round(3 * line), round(3 * line))
+
+    # The offset is what a caller needs to draw scrolled content: rows that
+    # are clipped away do not react.
+    clicked = Int[]
+    list() = gui_frame(window) do
+        shift = scrolled(ID(1), area, 10 * 30)
+        push_clip!(window, pixel_rect(window, area))
+        for i in 1:10
+            row = placed(window, 20, 20 + 30 * (i - 1) - shift, 94, 26)
+            button!(window, ID(2, i), row, "Item $i") && push!(clicked, i)
+        end
+        pop_clip!(window)
+    end
+    feed_motion!(window, 60, 50)
+    feed_scroll!(window, 0, 1000)
+    list(); list()
+    click!(window, 60, 30)
+    list()
+    click!(window, 60, 150)                             # where item 5 would be, outside the area
+    list()
+    @test clicked == [1]
+    feed_motion!(window, 60, 50)
+    feed_scroll!(window, 0, -1000)
+    list(); list()
+    click!(window, 60, 70)
+    list()
+    @test clicked == [1, 10]
+    close(window)
+end
+
+@testset "style and stale state" begin
+    window = headless(size = (300, 240), background = colorant"white")
+    @test window.gui.style isa Style
+    window.gui.style.widget = RGBA{Float32}(1, 0, 0, 1)
+    window.gui.style.radius = 0
+    gui_frame(() -> button!(window, ID(1), placed(window, 20, 20, 100, 30), ""), window)
+    @test all(==(RGBA{N0f8}(1, 0, 0, 1)), screenshot(window)[21:50, 21:120])
+    window.gui.style = Style(font_size = 20)
+    @test window.gui.style.font_size == 20
+
+    # When widgets stop being drawn, nothing stays pressed, focused or in text input.
+    text = Ref("")
+    field() = gui_frame(() -> (text[] = text_field!(window, ID(1), placed(window, 20, 20, 150, 30), text[])), window)
+    field()
+    click!(window, 100, 35)
+    field()
+    @test wants_keyboard(window) && window.text_input !== nothing
+    gui_frame(() -> nothing, window)
+    @test !wants_keyboard(window) && !wants_mouse(window) && window.text_input === nothing
+
+    # A frame without widgets leaves the cursor and text input alone.
+    set_cursor!(window, Cursors.crosshair)
+    start_text_input!(window, Rect(1, 2, 3, 4))
+    gui_frame(() -> nothing, window)
+    @test window.cursor === Cursors.crosshair && window.text_input == Rect(1, 2, 3, 4)
+
+    # Asked for during a frame, a pointer shape holds wherever no widget has a say.
+    mixed() = gui_frame(window) do
+        set_cursor!(window, Cursors.text)
+        button!(window, ID(1), placed(window, 20, 20, 100, 30), "x")
+    end
+    feed_motion!(window, 200, 200)
+    mixed(); mixed()
+    @test window.cursor === Cursors.text
+    feed_motion!(window, 70, 35)
+    mixed()
+    @test window.cursor === Cursors.hand
+    feed_motion!(window, 200, 200)
+    mixed()
+    @test window.cursor === Cursors.text
+    gui_frame(() -> button!(window, ID(1), placed(window, 20, 20, 100, 30), "x"), window)
+    @test window.cursor === Cursors.arrow                # no longer asked for
+    gui_frame(() -> set_cursor!(window, Cursors.crosshair), window)   # also without widgets
+    @test window.cursor === Cursors.crosshair
+    set_cursor!(window, Cursors.arrow)
+
+    # Widgets need a frame.
+    @test_throws ArgumentError button!(window, ID(1), placed(window, 0, 0, 10, 10), "x")
+    @test_throws ArgumentError label!(window, placed(window, 0, 0, 10, 10), "x")
+    @test_throws ArgumentError block_mouse!(window, placed(window, 0, 0, 10, 10))
+    @test_throws ArgumentError scroll!(window, ID(1), placed(window, 0, 0, 10, 10), 100)
+    close(window)
+end
+
+@testset "input for the application" begin
+    window = headless(size = (200, 100))
+    panel = placed(window, 0, 0, 100, 100)           # the left half is the interface
+    field = placed(window, 10, 10, 80, 20)
+    text = "x"
+    # A frame with the interface, and the application asking after it.
+    function frame(ask)
+        begin_drawing!(window)
+        background!(window, panel)
+        text = text_field!(window, ID(1), field, text)
+        answer = ask()
+        done_drawing!(window)
+        return answer
+    end
+    keys() = (pressed(window, Buttons.key_space), pressed(window, Buttons.key_escape))
+    frame(() -> nothing)
+
+    # A frame takes the queue in: `window.frame_events` holds the frame's
+    # events, and `window.events` is left empty.
+    key!(window, Buttons.key_space)
+    @test frame(keys) == (true, false)
+    @test length(window.frame_events) == 2 && isempty(window.events)
+    @test frame(keys) == (false, false) && isempty(window.frame_events)
+    # What is polled in between frames is the next frame's.
+    feed_button!(window, Buttons.key_escape, true)
+    @test length(poll_events!(window)) == 1
+    @test frame(keys) == (false, true)
+    @test length(window.frame_events) == 1 && isempty(window.events)
+    # The frame's input is `window.frame_events`: what is removed from the
+    # queue before the frame is not in it.
+    key!(window, Buttons.key_space)
+    empty!(poll_events!(window))
+    @test frame(keys) == (false, false) && isempty(window.frame_events)
+    # A key that repeats was pressed once, when it went down.
+    feed_button!(window, Buttons.key_escape, true; repeat = true)
+    feed_button!(window, Buttons.key_escape, false)
+    @test frame(keys) == (false, false)
+
+    # The mouse is the application's where it is not on the interface.
+    click!(window, 150, 50)
+    @test frame(() -> pressed(window, Buttons.mouse_left))
+    feed_scroll!(window, 0, 2)
+    feed_scroll!(window, 1, -0.5)
+    @test frame(() -> scrolled(window)) == (1, 1.5)
+    @test frame(() -> scrolled(window)) == (0, 0)
+    click!(window, 50, 80)
+    feed_scroll!(window, 0, 1)
+    @test frame(() -> (pressed(window, Buttons.mouse_left), scrolled(window))) == (false, (0, 0))
+
+    # Keys are the text field's while it is typed into, starting with the
+    # frame in which it is clicked.
+    click!(window, 50, 20)
+    key!(window, Buttons.key_space)
+    @test frame(keys) == (false, false) && wants_keyboard(window)
+    key!(window, Buttons.key_space)
+    @test frame(keys) == (false, false)
+    # Escape leaves the field: that one is the field's too.
+    key!(window, Buttons.key_escape)
+    @test frame(keys) == (false, false) && !wants_keyboard(window)
+    key!(window, Buttons.key_escape)
+    @test frame(keys) == (false, true)
+
+    # Dragging, from a press that is not on the interface to its release.
+    press!(window, 150, 50)
+    feed_motion!(window, 160, 45)
+    feed_motion!(window, 170, 47)
+    @test frame(() -> dragged(window)) == (20, -3)
+    @test frame(() -> dragged(window)) == (0, 0)             # it did not move
+    feed_motion!(window, 30, 47)                             # over the interface, still the scene's
+    @test frame(() -> dragged(window)) == (-140, 0)
+    release!(window)
+    feed_motion!(window, 150, 50)
+    @test frame(() -> dragged(window)) == (0, 0)
+    # A press on the interface drags nothing.
+    press!(window, 50, 80)
+    feed_motion!(window, 150, 80)
+    @test frame(() -> dragged(window)) == (0, 0)
+    release!(window)
+    # Leaving the window and coming back is not a jump.
+    press!(window, 150, 50)
+    feed_motion!(window, NaN, NaN)
+    feed_motion!(window, 140, 50)
+    @test frame(() -> dragged(window)) == (0, 0)
+    release!(window)
+
+    # The mouse at the start of a frame is where the last frame's events left it.
+    feed_motion!(window, 10, 10)
+    frame(() -> nothing)
+    feed_motion!(window, 20, 30)
+    @test frame(() -> window.frame_start_mouse) == (10, 10)
+    @test frame(() -> window.frame_start_mouse) == (20, 30)       # a frame with no events
+    @test frame(() -> window.frame_start_mouse) == (20, 30)
+
+    # A scroll area is part of the interface.
+    begin_drawing!(window)
+    scroll!(window, ID(2), placed(window, 120, 0, 80, 50), 1.0)
+    done_drawing!(window)
+    @test over_gui(window, (150, 20)) && !over_gui(window, (150, 80))
+
+    # They answer for a frame, so only during one.
+    @test_throws ArgumentError pressed(window, Buttons.key_space)
+    @test_throws ArgumentError scrolled(window)
+    @test_throws ArgumentError dragged(window)
+    close(window)
+end
+
+@testset "feeding input by ID" begin
+    window = headless(size = (200, 100))
+    name = "abc"
+    function frame()
+        begin_drawing!(window)
+        clicked = button!(window, ID(1), placed(window, 10, 10, 80, 20), "Go")
+        name = text_field!(window, ID(2), placed(window, 10, 40, 80, 20), name)
+        # Half of this one is out of the window.
+        corner = button!(window, ID(3), placed(window, 180, 70, 40, 20), "Corner")
+        done_drawing!(window)
+        return clicked, corner
+    end
+    @test_throws "could be seen in the last frame" feed_click!(window, ID(1))   # nothing drawn yet
+    @test frame() == (false, false)
+
+    # A click goes to the middle of where the widget could be seen.
+    feed_click!(window, ID(1))
+    @test frame() == (true, false) && window.mouse == (50, 20)
+    feed_click!(window, ID(3))
+    @test frame() == (false, true) && window.mouse == (190, 80)
+    @test_throws "ID(4, 0, 0, 0)" feed_click!(window, ID(4))
+
+    # Keys, with others held down around them.
+    feed_click!(window, ID(2))
+    frame()
+    feed_key!(window, Buttons.key_a; holding = Buttons.key_left_control)    # select everything
+    feed_text!(window, "xyz")
+    frame()
+    @test name == "xyz"
+    feed_key!(window, Buttons.key_left; holding = (Buttons.key_left_shift, Buttons.key_left_control))
+    feed_key!(window, Buttons.key_backspace)
+    frame()
+    @test name == "" && isempty(window.buttons)
+    feed_key!(window, Buttons.key_escape)
+    frame()
+    @test !wants_keyboard(window)
+    close(window)
+end
+
+@testset "locking the mouse" begin
+    window = headless(size = (200, 100))
+    panel = placed(window, 0, 0, 100, 100)              # the left half is the interface
+    clicked = false
+    function frame(ask = () -> nothing)
+        begin_drawing!(window)
+        background!(window, panel)
+        clicked = button!(window, ID(1), placed(window, 10, 10, 80, 20), "Go")
+        answer = ask()
+        done_drawing!(window)
+        return answer
+    end
+    moved() = frame(() -> mouse_moved(window))
+    motions() = filter(event -> event.tag === EventTags.motion, window.frame_events)
+    feed_motion!(window, 50, 20)                        # over the button
+    frame()
+    @test !window.mouse_locked && window.focused
+    feed_mouse_moved!(window, 5, 5)                     # amounts only come while locked
+    @test moved() == (0, 0) && isempty(motions())
+
+    # Locked in a frame: from the next frame on, motion is amounts, and the
+    # mouse stays where it was.
+    frame(() -> lock_mouse!(window, true))
+    @test window.mouse_locked
+    feed_mouse_moved!(window, 3, -2)
+    feed_motion!(window, 70, 70)                        # positions are not reported
+    feed_mouse_moved!(window, 4, 1)
+    @test moved() == (7, -1) && window.mouse == (50, 20)
+    @test length(motions()) == 2 && all(event -> event.locked, motions())
+    @test sprint(show, motions()[1]) == "Event(motion, moved 3.0, -2.0)"
+    # The mouse buttons and the wheel are the application's, even over the interface.
+    click!(window, 50, 20)
+    @test frame(() -> pressed(window, Buttons.mouse_left)) && !clicked
+    feed_scroll!(window, 0, 1)
+    @test frame(() -> scrolled(window)) == (0, 1)
+    @test frame(() -> dragged(window)) == (0, 0)
+    # Nor do keys go to the interface: Tab does not move into it, so keys stay the application's.
+    feed_key!(window, Buttons.key_tab)
+    @test frame(() -> pressed(window, Buttons.key_tab)) && !wants_keyboard(window)
+    feed_key!(window, Buttons.key_space)
+    @test frame(() -> pressed(window, Buttons.key_space)) && !clicked
+
+    # Let go in a frame: motion is positions again, from where it was locked.
+    frame(() -> lock_mouse!(window, false))
+    @test window.mouse == (50, 20)
+    feed_mouse_moved!(window, 9, 9)
+    feed_motion!(window, 52, 22)
+    @test moved() == (0, 0) && window.mouse == (52, 22)
+    click!(window, 52, 22)
+    frame()
+    @test clicked
+
+    # What was fed before a change took effect is left out: positions from
+    # before the lock, and amounts from before the release.
+    feed_motion!(window, 60, 30)
+    lock_mouse!(window, true)
+    @test moved() == (0, 0) && isempty(motions()) && window.mouse == (52, 22)
+    feed_mouse_moved!(window, 1, 1)
+    lock_mouse!(window, false)
+    @test moved() == (0, 0) && isempty(motions())
+
+    # Another window takes the keyboard: the mouse is let go until it comes
+    # back, and the click that brings it back is not reported.
+    lock_mouse!(window, true)
+    frame()
+    feed_focus!(window, false)
+    @test !frame(() -> window.focused) && window.mouse_locked
+    @test sprint(show, window.frame_events[1]) == "Event(focus, unfocused)"
+    feed_mouse_moved!(window, 9, 9)                     # not locked while away
+    feed_motion!(window, 150, 50)                       # nor is the pointer the application's
+    feed_button!(window, Buttons.mouse_left, true)
+    feed_focus!(window, true)
+    feed_button!(window, Buttons.mouse_left, false)
+    feed_mouse_moved!(window, 2, 0)
+    @test frame(() -> (pressed(window, Buttons.mouse_left), mouse_moved(window))) == (false, (2, 0))
+    @test [event.tag for event in window.frame_events] == [EventTags.focus, EventTags.motion]
+    @test window.focused && isempty(window.buttons)
+    lock_mouse!(window, false)
+    frame()
+
+    # Locked while the mouse is not over the window, it stays in the middle.
+    feed_motion!(window, NaN, NaN)
+    frame()
+    lock_mouse!(window, true)
+    feed_mouse_moved!(window, 1, 0)
+    frame()
+    @test window.mouse == (100, 50)
+    close(window)
+    @test_throws ArgumentError lock_mouse!(window, false)
+end
+
+@testset "Escape leaves a widget reached with Tab" begin
+    window = headless(size = (200, 100))
+    level = 1
+    function frame(ask = () -> nothing)
+        begin_drawing!(window)
+        button!(window, ID(1), placed(window, 10, 10, 80, 20), "Go")
+        level = slider!(window, ID(2), placed(window, 10, 40, 80, 20), level, 0:3)
+        answer = ask()
+        done_drawing!(window)
+        return answer
+    end
+    frame()
+    for tabs in 1:2                     # to the button, then to the slider
+        foreach(_ -> feed_key!(window, Buttons.key_tab), 1:tabs)
+        frame()
+        @test wants_keyboard(window)
+        feed_key!(window, Buttons.key_escape)
+        # The Escape is the widget's, not the application's.
+        @test !frame(() -> pressed(window, Buttons.key_escape)) && !wants_keyboard(window)
+    end
+    # Its keys are the application's again.
+    feed_key!(window, Buttons.key_right)
+    @test frame(() -> pressed(window, Buttons.key_right)) && level == 1
+    close(window)
+end

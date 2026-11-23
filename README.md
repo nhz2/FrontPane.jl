@@ -1,2 +1,597 @@
-# OpenWindows.jl
-A bunch of Julia packages for making desktop GUIs
+# OpenWindows
+
+A small hardware and platform layer for Julia desktop applications that put a
+2D user interface on top of their own Vulkan 3D scene.
+
+It does four things, and tries to do them well:
+
+- **Opens a window with Vulkan ready to use**, or a headless, software-rendered
+  one for tests and precompilation.
+- **Draws textured, colored, clipped triangles** — the primitive an
+  immediate-mode GUI is built from — over whatever the application renders.
+- **Draws text** with any TrueType or OpenType font; a default one is included.
+- **Delivers input events** without the application ever having to care which
+  thread it is on.
+
+Widgets built on these (buttons, sliders, text fields) are part of the
+package, with their state owned by the window.
+
+```julia
+using OpenWindows, Colors
+
+function main()
+    open_window(title = "Hello", size = (800, 600)) do window    # closed when this ends
+        while !should_close(window)               # true once the user closes the window
+            wait_events!(window)                  # sleep until something happens
+            begin_drawing!(window)                # takes in the input, fixes window.size
+            pressed(window, Buttons.key_escape) && should_close!(window, true)
+            width, height = window.size
+            top = Buttons.mouse_left in window.buttons ? colorant"white" : colorant"red"
+            draw_tri!(window,
+                Vertex(width / 2, 0, 0, 0, top),
+                Vertex(width, height, 0, 0, colorant"green"),
+                Vertex(0, height, 0, 0, colorant"blue"))
+            done_drawing!(window)
+        end
+    end
+end
+
+main()
+```
+
+## Drawing
+
+Everything between `begin_drawing!(window)` and `done_drawing!(window)` is one
+frame. Calling `begin_drawing!` again discards an unfinished frame.
+
+| | |
+|---|---|
+| `begin_drawing!(window)` | Start a frame; updates `window.size` (pixels) and `window.scale`, which then stay fixed for the frame. |
+| `append_texture!(window, image)` | Add a grayscale image to the window's texture; returns the `Rect` of texels it occupies. |
+| `draw_image!(window, image, x, y)` | Draw a color image, one element per pixel, at a pixel offset. Copied for this frame only. |
+| `draw_rect!(window, rect, color; radius)` | A filled rectangle with smooth rounded corners. |
+| `push_clip!(window, Rect(x, y, w, h))` / `pop_clip!(window)` | Nested clip rectangles. |
+| `draw_tri!(window, a, b, c)` | A triangle of `Vertex(x, y, u, v, color)`. Also accepts a vector of vertices. |
+| `done_drawing!(window)` | Hand the frame to the GPU, without waiting for it to be drawn or displayed. Returns `false` if it was dropped (minimized, or resized mid-frame). |
+
+Positions are pixels from the top-left corner. Colors are any `Colors.jl` color
+and are blended in linear light. For shapes in a plain color, use texture
+coordinates `(0, 0)`.
+
+A window has one texture: a grayscale atlas that it manages itself, whose value
+scales the opacity of the vertex color. Text is drawn from it, and
+`append_texture!(window, image)` adds an image of your own (icons, a colorbar
+mask, your own glyphs), indexed `image[row, column]`. It returns the rectangle
+of texels the image occupies, which is what you use for texture coordinates.
+Add an image once and keep its rectangle; everything in the atlas can be drawn
+in the same frame.
+
+`draw_image!(window, image, x, y)` is for color pictures: a matrix of any
+`Colors.jl` colors, drawn one element per pixel with its top-left corner at
+`(x, y)`, blended by its alpha channel, in order with everything else. The
+image is copied when the call is made and the copy is kept only for that
+frame, so nothing accumulates: call it in every frame that should show the
+picture. That suits pictures that change, such as a camera image or a plot
+rendered elsewhere.
+
+## Text
+
+```julia
+begin_drawing!(window)
+scale = window.scale
+width, height = draw_text!(window, "Hello, world\nαβγ ∫∂x ≤ ∞", 20scale, 20scale;
+                           size = 18scale, color = colorant"white")
+done_drawing!(window)
+```
+
+| | |
+|---|---|
+| `draw_text!(window, text, x, y; size, color, font)` | Draw text with its top-left corner at `(x, y)`. Returns its `(width, height)`. |
+| `measure_text(window, text; size, font)` | The same `(width, height)` without drawing. |
+| `font_metrics(font, size)` | `ascent`, `descent` and `line_height` in pixels. |
+| `default_font()` | DejaVu Sans, which also covers Greek, Cyrillic and many math symbols. |
+| `Font(path)` | Any TrueType or OpenType file. |
+
+Every window has a default font, `window.gui.font`, chosen with
+`open_window(font = ...)` and assignable afterwards.
+
+Glyphs are rasterized by FreeType as coverage bitmaps at exactly the pixel size
+they are drawn at, the first time they are needed, and kept in the window's
+glyph atlas. Text is therefore sharp at every size. Glyphs sit on whole pixels
+and a string is the same pixels wherever it is drawn. Sizes are in pixels;
+multiply by `window.scale` for text that should look the same size on every
+display.
+
+Layout is deliberately simple: characters go left to right using the font's
+advances and kerning table, and `\n` starts a new line. There is no shaping,
+so ligatures, right-to-left text and scripts that need contextual forms are
+not handled. The default font comes from a package artifact, straight
+from the DejaVu project's release archive. It is read when the package is
+precompiled and stored with the compiled code, so nothing looks for the
+file when a program runs.
+
+## Events
+
+An application that draws frames usually needs none of this section:
+`begin_drawing!` takes in what has arrived, the widgets react to it, and
+`pressed(window, key)`, `scrolled(window)` and `dragged(window)` give the
+application the rest (see "Sharing input with a 3D view" below).
+`begin_drawing!` polls, and moves everything in `window.events` to
+`window.frame_events`, the events of the frame, leaving the queue empty. The
+widgets read `window.frame_events`, so do not empty the queue yourself in an
+application with widgets: go through `window.frame_events` instead.
+
+`poll_events!(window)` appends whatever has arrived to `window.events` and
+returns. `wait_events!(window, deadline)` does the same but first waits, as a
+normal yielding Julia wait, until there is an event or the window's clock (see
+below) reaches `deadline`. `sleep_until(window, deadline)` waits for the clock
+whatever happens, and leaves what arrives for the next poll. Both return at
+once when `should_close(window)` is true. Nothing else touches
+`window.events` but `begin_drawing!`, so it needs no lock: read it and remove
+from it as you like.
+
+Every event is the same concrete `Event` type with a `tag`, an `EventTag`:
+
+- `EventTags.button` — a key or mouse button changed, or a held key repeated
+  (`event.repeat`). `event.button` says which
+  (`Buttons.key_a`, `Buttons.key_left_shift`, `Buttons.mouse_left`, ...; see
+  `instances(Button)`), `event.pressed` says which way, and `event.buttons`
+  is the set of everything held down after the change.
+- `EventTags.text` — the user entered `event.text`, a `String`. This is what a
+  text field should insert: it accounts for the keyboard layout, Shift, dead
+  keys and input methods, which button events cannot.
+- `EventTags.motion` — the mouse moved: to `event.mouse`, or, while it is
+  locked, by `event.motion` (see "Locking the mouse" below).
+- `EventTags.scroll` — the wheel or touchpad scrolled by `event.scroll`, an
+  `(x, y)` amount. One wheel notch is 1.0; touchpads send small fractions.
+  These are amounts, so add them up.
+- `EventTags.resize` — the size or scale changed; draw again. A new window starts with
+  one of these queued, so an event-driven loop draws its first frame at once.
+- `EventTags.close` — the user asked to close the window. `should_close(window)` turns
+  true at the same moment, so most loops can test that and ignore the event.
+- `EventTags.visibility` — the window can no longer be seen at all, typically
+  because it was minimized, or can be seen again; `window.visible` says which.
+  Frames are not drawn while it is `false`: `done_drawing!` returns `false`
+  at once. A loop that animates can wait for events instead of spinning:
+
+  ```julia
+  window.visible || wait_events!(window)
+  ```
+- `EventTags.focus` — the window got the keyboard or lost it; `window.focused`
+  says which.
+
+Every event also carries `event.mouse`, the `(x, y)` of the mouse in pixels
+after that event, so a button press says where it happened. Both are `NaN`
+while the mouse is not over the window, which makes hit tests fail on their
+own.
+
+For code that only needs the current state, `window.buttons` and
+`window.mouse` hold the held buttons and `(x, y)`, and `window.visible`
+whether the window can be seen, as of the newest event that
+has been polled.
+
+`feed_button!(window, Buttons.key_a, true)`, `feed_text!(window, "a")`,
+`feed_motion!(window, x, y)`, `feed_scroll!(window, dx, dy)`,
+`feed_close!(window)`, `feed_visible!(window, false)`, `feed_focus!(window, false)`
+and `feed_mouse_moved!(window, dx, dy)` inject events from any thread, which
+is how tests drive a headless window.
+
+**Locking the mouse.** A first-person camera needs how far the mouse moved,
+not where the pointer is, which stops at the edge of the screen.
+`lock_mouse!(window, true)` hides the pointer and keeps it in place, and from
+the next events taken in, motion events carry an amount, `event.motion`,
+instead of a position. `mouse_moved(window)` adds up a frame's amounts:
+
+```julia
+begin_drawing!(window)
+pressed(window, Buttons.key_e) && lock_mouse!(window, !window.mouse_locked)
+dx, dy = mouse_moved(window)
+yaw += 0.003dx
+```
+
+`lock_mouse!(window, false)` lets go, and the pointer is back where it was
+locked, which is where `window.mouse` says it is. The lock is a setting, not a
+state to look after: when another window takes the keyboard, the mouse is let
+go, and when this one gets it back, it is locked again; the click that brings
+it back is not reported. While locked, the widgets take no input, neither the
+mouse nor the keyboard, so every key and button is the application's.
+Amounts are without the system's acceleration, except on macOS. On Wayland
+this needs a compositor with the pointer-constraints and relative-pointer
+protocols, as the common ones have.
+
+## Time
+
+Every window has a clock: nanoseconds since it was opened, as an `Int64`.
+Every time in OpenWindows is on it, and in nanoseconds:
+
+| | |
+|---|---|
+| `window.time` | The clock when the frame began; set by `begin_drawing!`. |
+| `window.dt` | Since the previous frame began. `window.dt / 1e9` is in seconds. |
+| `event.time` | When the event arrived. |
+| `wait_events!(window, deadline)`, `sleep_until(window, deadline)` | Wait until the clock reaches `deadline`. |
+| `window.gui.style.double_click` | How close two clicks must be to make a double click. |
+
+```julia
+begin_drawing!(window)
+angle += speed * window.dt / 1e9                       # animate in seconds
+...
+sleep_until(window, window.time + 16_666_667)          # at most 60 frames a second
+wait_events!(window, window.time + 1_000_000_000)      # then input, or a second
+```
+
+An on-screen window's clock is real time. A headless window's clock stands
+still until `feed_time!(window, nanoseconds)` moves it, so tests decide
+exactly when everything happens, waits included:
+
+```julia
+waiting = @async wait_events!(window, 1_000_000_000)
+feed_time!(window, 999_999_999)         # still waiting
+feed_time!(window, 1)                   # the deadline: it returns
+```
+
+## Widgets
+
+Widgets are functions that are called every frame. Each is given an identity
+and the rectangle it occupies, draws itself, reacts to the input of that frame,
+and returns what the user did. There is nothing to create or destroy, and the
+values stay in your own variables.
+
+Widget rectangles are **relative to the window**: `x` and `width` are fractions
+of its width, `y` and `height` fractions of its height. An interface laid out
+this way keeps its arrangement when the window is resized.
+
+```julia
+const CONTROLS = 1                           # first number of these widgets' IDs
+
+begin_drawing!(window)
+area = Rect(0.02, 0.02, 0.35, 0.22)          # top-left corner, 35% wide, 22% high
+background!(window, area)                    # a surface for the widgets to sit on
+area = inset(area, 0.01, 0.015)
+
+row, area = cut_top(area, 0.05; gap = 0.012) # take a row off the top
+name, control = cut_left(row, 0.1; gap = 0.01)
+label!(window, name, "Speed")
+speed = slider!(window, ID(CONTROLS, 1), control, speed, 0:0.25:4)
+
+row, area = cut_top(area, 0.05; gap = 0.012)
+paused = checkbox!(window, ID(CONTROLS, 2), row, "Paused", paused)
+
+row, area = cut_top(area, 0.05; gap = 0.012)
+button!(window, ID(CONTROLS, 3), row, "Reset") && reset!(camera)
+done_drawing!(window)
+```
+
+| | |
+|---|---|
+| `label!(window, rect, text; align)` | Text in a rectangle. |
+| `button!(window, id, rect, label)` | `true` in the frame it is clicked. |
+| `checkbox!(window, id, rect, label, checked)` | Returns the new state. |
+| `slider!(window, id, rect, value, range)` | `range` is a range (the result is one of its elements) or `(low, high)`. |
+| `choice!(window, id, rect, value, options)` | One of a few options, all visible. |
+| `text_field!(window, id, rect, text)` | One line of editable text, with selection and the clipboard. |
+| `background!(window, rect)` | A rounded surface behind a group of widgets; the mouse on it belongs to the interface. |
+| `scroll!(window, id, rect, content_height)` | Tracks wheel scrolling over a rectangle; returns the offset to draw content at. |
+
+**Layout is yours.** Nothing is placed automatically; these only compute
+rectangles: `inset(rect, amount)`, `cut_top` / `cut_bottom` / `cut_left` /
+`cut_right(rect, size; gap)`, which return the piece and the rest, and
+`split_columns` / `split_rows(rect, count; gap)`.
+
+**Text keeps its size.** Rectangles follow the window, but text is always
+`style.font_size` (times `window.scale`), so that it stays readable. In a small
+window a rectangle can become too small for its text, which is then cut off.
+`fit_text(window, text)` returns the `(width, height)` a text needs, in the
+same relative units, so that a rectangle can be made to fit:
+
+```julia
+row_height = max(0.05, fit_text(window, "")[2])           # never lower than a line of text
+width, height = fit_text(window, "Reset view")            # a button the size of its label
+```
+
+**Pixels when you want them.** `relative_rect(window, rect)` converts a
+rectangle in pixels to relative coordinates, for a widget with a fixed size,
+and `pixel_rect(window, rect)` goes the other way, for drawing something with
+`draw_rect!`, `draw_text!` or `push_clip!` exactly where a widget is.
+
+**Identity is yours too.** A widget is a function call, so something must say
+that the slider in this frame is the one that was being dragged in the last.
+That is its `ID`: four integers of your choosing, for example a number for the
+group, one for the widget, and two left for loop indices. Two widgets in one
+frame may not share an `ID`.
+
+**Sharing input with a 3D view.** During a frame, these give the application
+the input the interface does not take:
+
+```julia
+begin_drawing!(window)
+pressed(window, Buttons.key_space) && (paused = !paused)   # not while typing into a text field
+_, dy = scrolled(window)                                   # not over the interface
+dx, _ = dragged(window)                                    # from a press that was not on it
+```
+
+The interface is the widgets, backgrounds, scroll areas and rectangles given
+to `block_mouse!`. For going through `window.events` yourself,
+`over_gui(window, event.mouse)` says whether an event landed on it, and
+`wants_mouse(window)` and `wants_keyboard(window)` whether the interface is
+using them as of the last frame. Widgets drawn later are on
+top of earlier ones where they overlap.
+
+**Keyboard.** Tab and Shift+Tab move the focus. Enter or Space clicks a button
+or checkbox, Left and Right change a slider or choice. Clicking with the mouse
+only gives keyboard focus to text fields, so that an application's own
+shortcuts keep working after a button or slider has been used.
+
+**Text fields** support selecting with the mouse or Shift and the arrow keys,
+double and triple clicks, moving and deleting by words, and copy, cut and paste
+(Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+A; Cmd on macOS).
+
+**Looks.** `window.gui.style` has the colors, the font size and the corner
+radius. The pointer changes with what it is over.
+
+Not there yet: drop-down lists, multi-line text and undo.
+
+## Pixels and `window.scale`
+
+The drawing functions (`draw_tri!`, `draw_text!`, `draw_image!`, `draw_rect!`,
+`push_clip!`) and the mouse positions in events are in pixels of the window's
+drawable area. Widgets are the exception, as described above.
+
+`window.scale` is how many pixels the operating system uses for one unit of
+length in its own, display-independent measure: 1 on an ordinary display, 2 on
+a typical high-DPI ("Retina") display, and sometimes a fraction such as 1.5.
+It matters for anything sized in pixels: text that is 14 pixels high is a
+comfortable size at scale 1 and half that size, physically, at scale 2. To make
+something the same physical size on every display, choose its size for scale 1
+and multiply by `window.scale`. Widgets do this themselves for their text,
+corner radius and caret. Both `window.size` and `window.scale` can change
+while the program runs, for instance when the window is moved to another
+display; they are updated by `begin_drawing!`.
+
+The size given to `open_window` is in the operating system's units, so the
+window you get may have more pixels than you asked for: `size = (800, 600)` on
+a display with scale 2 gives a `window.size` of `(1600, 1200)`.
+
+## Clipboard
+
+`get_clipboard(window)` returns the text on the operating system's clipboard
+(`""` if there is none) and `set_clipboard!(window, text)` replaces it. Headless
+windows never touch the real clipboard: they share a private one, so tests can
+copy and paste.
+
+## Cursor and text input
+
+`set_cursor!(window, Cursors.text)` changes the mouse pointer: `Cursors.arrow`,
+`Cursors.text` (the I-beam), `Cursors.hand`, `Cursors.crosshair`,
+`Cursors.resize_horizontal` and `Cursors.resize_vertical`. Calling it every frame
+is fine; nothing happens unless the shape changes.
+
+`start_text_input!(window, Rect(x, y, width, height))` tells the operating
+system that text is being entered and where the caret is, so that an input
+method can put its composition and candidate windows there;
+`stop_text_input!(window)` ends it. On X11 this reaches input methods that can be told where the caret is, and on
+Windows the system's input method; on macOS it does nothing yet. Text events arrive either
+way.
+
+## Your 3D scene
+
+`done_drawing!` takes a function that draws into the frame, underneath the
+interface. Three things are enough for a scene: memory on the GPU, a pipeline
+made from two shaders, and a call that draws with it.
+
+```julia
+struct Corner                        # as `Vertex` in the vertex shader
+    position::NTuple{4,Float32}
+    color::NTuple{4,Float32}
+end
+struct Constants                     # as `Constants` in the vertex shader
+    transform::NTuple{16,Float32}
+    corners::UInt64
+end
+
+const VERTEX_SHADER = glsl"""
+    #version 450
+    #extension GL_EXT_buffer_reference : require
+    struct Vertex { vec4 position; vec4 color; };
+    layout(buffer_reference, std430) readonly buffer Vertices { Vertex vertex[]; };
+    layout(push_constant) uniform Constants { mat4 transform; Vertices vertices; } constants;
+    layout(location = 0) out vec4 out_color;
+
+    void main() {
+        Vertex v = constants.vertices.vertex[gl_VertexIndex];
+        gl_Position = constants.transform * v.position;
+        out_color = v.color;
+    }
+    """vert
+const FRAGMENT_SHADER = @glsl_file "shaders/cube.frag"    # or in a file of its own
+
+corners = GPUBuffer(window, Corner[...])                   # copies the data to the GPU
+pipeline = GPUPipeline(window, VERTEX_SHADER, FRAGMENT_SHADER)
+
+done_drawing!(window) do command_buffer
+    draw_pipeline!(command_buffer, pipeline, Constants(transform, corners.address);
+                   vertices = 36)
+end
+```
+
+There is no vertex layout to describe and nothing to bind. A buffer has an
+address, the address goes to the shaders with the draw call, and the vertex
+shader reads the corner it is working on from it, `gl_VertexIndex` counting
+the corners.
+
+- `glsl"""..."""vert` and `@glsl_file "path.frag"` compile GLSL to SPIR-V
+  when the code that uses them is compiled: while a package precompiles, or
+  when a script is loaded. A mistake in a shader is an error there, with its
+  line. The suffix or the extension says the kind of shader: `vert`, `frag`,
+  `comp`, `geom`, `tesc` or `tese`. `@glsl_file` paths are relative to the file
+  that uses it, and a package is precompiled again when the file changes.
+  Nothing is compiled, or read from a file, when the program runs.
+- `GPUBuffer(window, data)` holds a copy of an array of plain data;
+  `copyto!(buffer, data)` replaces it, which can be done every frame.
+- `GPUPipeline(window, vertex, fragment; depth = true, blend = false)` takes
+  the two shaders as SPIR-V.
+- `draw_pipeline!` passes up to 128 bytes of constants to the shaders and
+  draws `vertices` corners, three to a triangle.
+
+Buffers and pipelines are destroyed with their window, or earlier by `close`.
+When `done_drawing!` returns, the GPU has finished the frame, so a buffer can
+be given new contents right away.
+
+### Going further with Vulkan
+
+Whatever these do not cover is done with Vulkan itself; the objects expose
+their handles (`buffer.handle`, `pipeline.handle`, `pipeline.layout`), and the
+function given to `done_drawing!` can record any command. Vulkan is used
+through its C API, as `VulkanCore.LibVulkan` declares it: the
+`vk...` functions, `Vk...` structures and `VK_...` constants, with the names
+and arguments of the Vulkan specification, so its documentation and any C
+tutorial apply as they are. The window exposes the handles needed to build a
+pipeline: `instance`, `physical_device`, `device`, `queue`,
+`queue_family_index`, `render_pass`, `color_format` and `depth_format`. The
+render pass has an sRGB color attachment and a depth attachment, both cleared
+at the start of each frame.
+
+Vulkan objects that you create yourself from `window.device` are not garbage
+collected. Destroy them before closing the window.
+
+The C API is repetitive, and OpenWindows has four macros for the repetition.
+They are not exported; write `using OpenWindows: @vkcheck, @vkout, @vkstruct`.
+
+```julia
+# A structure from the fields that matter. The rest are zero, `sType` is
+# filled in, and a misspelled field is an error when the code is compiled.
+info = @vkstruct VkBufferCreateInfo(size = 1024, usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
+
+# A function that returns what it makes through its last argument.
+buffer = @vkout VkBuffer vkCreateBuffer(window.device, Ref(info), C_NULL)
+
+# A function that can fail: throws an error naming the function and the code.
+@vkcheck vkDeviceWaitIdle(window.device)
+
+# A function that fills a list.
+devices = OpenWindows.@vklist VkPhysicalDevice vkEnumeratePhysicalDevices(window.instance)
+```
+
+A pointer field of `@vkstruct` also takes a `Vector`, a `Ref` or a `String` to
+point at. The structure only holds the address, so keep those alive with
+`GC.@preserve` until Vulkan has read them.
+[`examples/CubeDemo`](../examples/CubeDemo) is a complete application.
+
+## Testing and precompiling
+
+```julia
+window = open_window(headless = true, size = (200, 100))
+feed_button!(window, Buttons.mouse_left, true)
+...
+image = screenshot(window)      # Matrix{RGBA{N0f8}}
+```
+
+A headless window needs no display and no GPU: it renders with Lavapipe, a
+software driver that comes with OpenWindows. The driver is given to Vulkan for
+that window only; no environment variable is set, and other users of Vulkan
+in the same process do not see it. This needs a Vulkan loader of version
+1.3.234 or newer; with an older one, a software driver installed on the system
+is used if there is one. It is safe to use in `PrecompileTools` workloads.
+Pass `validation = true` to run under the Vulkan validation layers when they
+are installed.
+
+A few defaults of `open_window` can be set without passing a keyword through
+the application, with a scoped value. A keyword wins over a scoped value:
+
+| Keyword | Scoped value | Default |
+|---|---|---|
+| `headless` | `OpenWindows.HEADLESS` | `false` |
+| `software` | `OpenWindows.SOFTWARE` | the same as `headless` |
+| `frame_limit` | `OpenWindows.FRAME_LIMIT` | no limit |
+
+After `frame_limit` frames, `should_close(window)` turns `true`, so the
+application's own loop ends. That way a test can run a whole application:
+
+```julia
+using Base.ScopedValues: @with
+@with OpenWindows.HEADLESS => true OpenWindows.FRAME_LIMIT => 3 begin
+    MyApp.main()                    # calls `open_window()` somewhere inside
+end
+```
+
+The software renderer only draws headless windows, so `software = true` with
+`headless = false` is an error.
+
+## How threads are handled
+
+Wherever the window system allows it, its work is done by the task that draws:
+`poll_events!` and `wait_events!` look at the window system themselves, and
+opening or closing a window happens on the task that asks. Events and frames
+then come in one order, which is what makes resizing smooth. Vulkan has no
+thread affinity, so rendering runs on the calling task too; the calls that
+block on the GPU or the display are marked GC-safe so they do not stall other
+threads.
+
+- On **Linux** (Wayland and X11) any thread may do this, one at a time. Nothing
+  runs on a schedule: a task waiting in `wait_events!` is woken when the
+  connection to the window system has something to read.
+- On **macOS** only the thread the process started on may touch windows. A
+  loop running there does the work itself; from another thread, that thread
+  is asked to. While waiting for events it looks every few milliseconds.
+- On **Windows** a window belongs to the thread that created it, and a Julia
+  task does not stay on one thread, so OpenWindows keeps a native thread of
+  its own that sleeps in the window system and hands events over through a
+  small locked inbox.
+
+The one rule for applications: use a given window from one task at a time.
+
+## Window systems
+
+- **Linux: Wayland**, through the system's libwayland, where the session is a
+  Wayland one and the compositor draws title bars for programs (KDE Plasma
+  does; GNOME does not, and gets the X11 backend below). Keyboard layouts,
+  dead keys and compose sequences are handled with libxkbcommon, held keys
+  repeat at the rate the compositor asks for, touchpads scroll in fractions
+  of a notch, and fractional display scales are drawn at their true
+  resolution. Resizing does not flicker: a window only takes a new size
+  together with a frame drawn for it. Input methods are not supported yet.
+- **Linux: X11**, spoken to directly through Xlib, with no window library in
+  between, where there is no such compositor. Text input goes
+  through the X input method, so keyboard layouts, dead keys and compose
+  sequences work, and an input method that can be told where the caret is gets
+  told by `start_text_input!`. Mouse input comes through the XInput extension,
+  so touchpads and high-resolution wheels scroll in fractions of a notch.
+- **Windows: Win32**, directly through `user32`. Held keys report repeats,
+  touchpads and fine wheels scroll in fractions of a notch, and the input
+  method is told where the caret is. While the user drags the edge of a
+  window, Windows runs a loop of its own; frames keep being drawn and requests
+  keep being served throughout.
+- **macOS: Cocoa**, directly through AppKit and the Objective-C runtime, for
+  macOS 11 and later. Held keys report repeats, trackpads scroll in fractions
+  of a notch, and the input method is given the caret that
+  `start_text_input!` was told. A program started from a terminal gets the
+  usual menu bar, with Quit and Hide.
+
+On Linux, setting `OPENWINDOWS_BACKEND` to `wayland` or `x11` picks the backend
+instead of leaving it to the session.
+
+## macOS
+
+On-screen windows draw through MoltenVK, the Vulkan driver for Apple GPUs. A
+copy comes with OpenWindows, so nothing has to be installed; a MoltenVK that
+the Vulkan SDK from LunarG has registered with the system is offered too.
+
+While the user drags a window edge, macOS keeps the main thread inside its own
+event loop. An application loop running on the main thread pauses for that
+long, so the window is not redrawn until the drag ends. To redraw during the
+drag, run the loop on another thread, for example `fetch(Threads.@spawn main())`.
+
+## Status
+
+Linux is tested with Wayland (KDE Plasma) and with X11, including through
+Xwayland. The Windows backend is
+tested under Wine, not yet on Windows itself. The macOS backend has not been
+run at all: it was written without a Mac, following what GLFW does on macOS
+call by call, and checked only by reading and by the compiler. Expect to find
+mistakes the first time it runs.
+
+To check a machine, run the tests with real windows as well:
+
+```
+OPENWINDOWS_TEST_DISPLAY=true julia --project=OpenWindows -e 'using Pkg; Pkg.test()'
+```

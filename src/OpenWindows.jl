@@ -1,0 +1,86 @@
+"""
+    OpenWindows
+
+A small hardware and platform layer for desktop applications that mix a
+custom Vulkan 3D scene with a 2D user interface drawn on top of it.
+
+- [`open_window`](@ref) opens a window with Vulkan ready to use, or a headless
+  software-rendered one for tests. `close(window)` releases it.
+- [`begin_drawing!`](@ref), [`append_texture!`](@ref), [`push_clip!`](@ref),
+  [`draw_tri!`](@ref), [`pop_clip!`](@ref) and [`done_drawing!`](@ref) draw
+  textured, colored triangles; `done_drawing!` can also record a 3D scene
+  underneath them.
+- [`draw_text!`](@ref) and [`measure_text`](@ref) draw text with a
+  [`Font`](@ref); each window has a default one.
+- [`poll_events!`](@ref) and [`wait_events!`](@ref) fill `window.events` with
+  [`Event`](@ref)s. All of this can be called from any task on any thread;
+  the OS-facing work happens on a thread that OpenWindows manages itself.
+"""
+module OpenWindows
+
+using Artifacts: Artifacts, @artifact_str
+using Base.ScopedValues: ScopedValue
+using Colors: Colors, Colorant, RGBA, Gray, gray, N0f8
+using Colors.FixedPointNumbers: Normed
+using FreeType: FreeType
+# Only the libraries of the window system in use are loaded. Loading a binary
+# package runs its start-up code and that of everything it depends on, which
+# a program should not pay for, or have compiled in, when it never uses it.
+@static if Sys.islinux() || Sys.isbsd()
+    using Xorg_libX11_jll: Xorg_libX11_jll
+    using Xorg_libXcursor_jll: Xorg_libXcursor_jll
+    using Xorg_libXi_jll: Xorg_libXi_jll
+end
+using FileWatching: FileWatching
+using glslang_jll: glslang_jll      # only while compiling code that has shaders in it
+using Libdl: Libdl
+using VulkanCore: VulkanCore
+using VulkanCore.LibVulkan
+
+const FT = FreeType
+
+export open_window, begin_drawing!, done_drawing!, append_texture!, draw_image!, push_clip!,
+       pop_clip!,
+       draw_tri!, poll_events!, wait_events!, should_close, should_close!, feed_button!,
+       feed_text!, feed_motion!, feed_scroll!, feed_close!, feed_visible!, feed_time!, sleep_until,
+       feed_key!, feed_click!, feed_mouse_moved!, feed_focus!, lock_mouse!, mouse_moved,
+       screenshot,
+       set_cursor!, start_text_input!, stop_text_input!, get_clipboard, set_clipboard!,
+       Cursor, Cursors, Gui,
+       Window, Event, EventTag, EventTags, Button, Buttons, ButtonSet, Vertex, Rect,
+       GPUBuffer, GPUPipeline, draw_pipeline!, @glsl_str, @glsl_file,
+       Font, default_font, font_metrics, draw_text!, measure_text, draw_rect!,
+       ID, Style, label!, button!, checkbox!, slider!, choice!, text_field!, scroll!,
+       background!, block_mouse!, over_gui, wants_mouse, wants_keyboard, pressed, scrolled, dragged,
+       pixel_rect, relative_rect, fit_text,
+       inset, cut_top, cut_bottom, cut_left, cut_right, split_columns, split_rows
+
+public @vkcheck, @vkout, @vklist, @vkstruct, vulkan_result_name, PlatformError, HEADLESS, SOFTWARE, FRAME_LIMIT
+
+include("namespaced_enum.jl")
+include("vulkan.jl")
+include("drivers.jl")
+include("events.jl")
+include("platform.jl")
+@static if Sys.islinux() || Sys.isbsd()
+    include("backends/x11.jl")
+    include("backends/wayland.jl")
+elseif Sys.iswindows()
+    include("backends/win32.jl")
+elseif Sys.isapple()
+    include("backends/cocoa.jl")
+end
+include("glsl.jl")
+include("renderer.jl")
+include("gui/font.jl")
+include("gui/atlas.jl")
+include("gui/gui.jl")
+include("window.jl")
+include("scene.jl")
+include("gui/text.jl")
+include("gui/layout.jl")
+include("gui/shapes.jl")
+include("gui/widgets.jl")
+include("precompile.jl")
+
+end # module OpenWindows

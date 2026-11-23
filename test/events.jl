@@ -1,0 +1,289 @@
+@testset "Button and ButtonSet" begin
+    @test Buttons.key_a isa Button && Buttons.none isa Button
+    @test Int(Buttons.none) == 0 && collect(Int.(instances(Button))) == 0:length(instances(Button))-1
+    @test repr(Buttons.key_left_shift) == "Buttons.key_left_shift"
+    @test :mouse_left in propertynames(Buttons)
+    set = ButtonSet()
+    @test isempty(set) && length(set) == 0 && collect(set) == Button[]
+    set = ButtonSet([Buttons.mouse_left, Buttons.key_a, Buttons.key_menu, Buttons.none])
+    @test length(set) == 3
+    @test Buttons.key_a in set && Buttons.mouse_left in set && Buttons.key_menu in set
+    @test !(Buttons.key_b in set) && !(Buttons.none in set)
+    @test collect(set) == [Buttons.key_a, Buttons.key_menu, Buttons.mouse_left]
+    @test eltype(set) === Button
+    @test_throws ArgumentError :key_a in set       # not silently `false`
+    @test_throws ArgumentError 1 in set
+    @test_throws TypeError ButtonSet([:key_a])
+    everything = ButtonSet(instances(Button))
+    @test length(everything) == length(instances(Button)) - 1
+    @test all(button -> button in everything, instances(Button)[2:end])
+    @test isbitstype(Button) && isbitstype(ButtonSet) && sizeof(Button) == 1
+    @test instances(EventTag) === (EventTags.button, EventTags.resize, EventTags.close, EventTags.motion,
+                                   EventTags.scroll, EventTags.text, EventTags.visibility, EventTags.focus)
+    @test sizeof(ButtonSet) == 32                    # a bit for every UInt8 value
+    @test sprint(show, ButtonSet([Buttons.key_a])) == "ButtonSet([Buttons.key_a])"
+    # Every key has a window-system code, and no two share one.
+    @test allunique(last.(OpenWindows._KEY_CODES))
+end
+
+@testset "events" begin
+    window = headless(size = (32, 32))
+    @test isopen(window)
+    @test isempty(window.buttons) && all(isnan, window.mouse)
+    @test isempty(window.events)
+    @test window.visible                            # how every window starts
+    @test poll_events!(window) === window.events
+    # A new window asks to be drawn, and that is all it starts with.
+    @test length(window.events) == 1 && window.events[1].tag === EventTags.resize
+    @test window.events[1].visible
+    @test isempty(window.events[1].buttons)
+    empty!(window.events)
+
+    feed_button!(window, Buttons.key_left_shift, true)
+    feed_button!(window, Buttons.mouse_left, true)
+    feed_button!(window, Buttons.key_left_shift, false)
+    @test isempty(window.events)              # nothing appears until we poll
+    events = poll_events!(window)
+    @test [event.tag for event in events] == [EventTags.button, EventTags.button, EventTags.button]
+    @test [event.button for event in events] == [Buttons.key_left_shift, Buttons.mouse_left, Buttons.key_left_shift]
+    @test [event.pressed for event in events] == [true, true, false]
+    @test collect(events[1].buttons) == [Buttons.key_left_shift]
+    @test collect(events[2].buttons) == [Buttons.key_left_shift, Buttons.mouse_left]
+    @test collect(events[3].buttons) == [Buttons.mouse_left]
+    @test all(event -> event.time == 0, events)    # a headless window's clock stands still
+    @test_throws MethodError feed_button!(window, :key_a, true)
+    @test_throws ArgumentError feed_button!(window, Buttons.none, true)
+
+    # Polling appends, and never removes.
+    @test should_close(window) === false
+    feed_close!(window)
+    @test should_close(window) === true       # at once, before the event is polled
+    poll_events!(window)
+    @test should_close!(window, false) === window   # the application may decline
+    @test should_close(window) === false
+    feed_close!(window)
+    @test should_close(window) && fetch(Threads.@spawn should_close(window))
+    @test poll_events!(window)[end].tag === EventTags.close
+    pop!(window.events)
+    @test length(window.events) == 4
+    @test window.events[4].tag === EventTags.close && window.events[4].button === Buttons.none
+    @test collect(window.events[4].buttons) == [Buttons.mouse_left]
+
+    # The mouse: every event says where it is, and it starts out nowhere.
+    @test all(event -> all(isnan, event.mouse), window.events)
+    empty!(window.events)
+    feed_motion!(window, 12.5, 7)
+    feed_button!(window, Buttons.mouse_right, true)
+    feed_motion!(window, -3, 40)                      # dragged outside the window
+    feed_button!(window, Buttons.mouse_right, false)
+    feed_motion!(window, NaN, NaN)                    # left the window
+    feed_close!(window)
+    events = poll_events!(window)
+    @test [event.tag for event in events] == [EventTags.motion, EventTags.button, EventTags.motion,
+                                              EventTags.button, EventTags.motion, EventTags.close]
+    @test [event.mouse for event in events[1:4]] ==
+          [(12.5f0, 7.0f0), (12.5f0, 7.0f0), (-3.0f0, 40.0f0), (-3.0f0, 40.0f0)]
+    @test Buttons.mouse_right in events[3].buttons && events[3].button === Buttons.none
+    # The window keeps the state as of the newest polled event. The left mouse
+    # button has been held since the start of this test.
+    held(buttons...) = collect(window.buttons) == [buttons...]
+    @test held(Buttons.mouse_left) && all(isnan, window.mouse)
+    feed_motion!(window, 5, 6)
+    feed_button!(window, Buttons.key_w, true)
+    @test held(Buttons.mouse_left) && all(isnan, window.mouse)   # unchanged until polled
+    poll_events!(window)
+    @test held(Buttons.key_w, Buttons.mouse_left) && window.mouse === (5.0f0, 6.0f0)
+    resize!(window.events, 6)                                    # removing events changes nothing
+    poll_events!(window)                                         # ... nor does an empty poll
+    @test held(Buttons.key_w, Buttons.mouse_left) && window.mouse === (5.0f0, 6.0f0)
+    feed_button!(window, Buttons.key_w, false)
+    feed_motion!(window, NaN, NaN)
+    wait_events!(window)
+    @test held(Buttons.mouse_left) && all(isnan, window.mouse)
+    resize!(window.events, 6)
+    @test all(event -> all(isnan, event.mouse), events[5:6])
+    @test !(0 <= events[5].mouse[1] < 32)                    # a hit test fails by itself
+    @test sprint(show, events[1]) == "Event(motion, 12.5, 7.0)"
+    should_close!(window, false)
+
+    # Scrolling is an amount carried by its own event only; the mouse
+    # position and buttons ride along as on any event.
+    empty!(window.events)
+    feed_motion!(window, 9, 8)
+    feed_scroll!(window, 0, 1)
+    feed_scroll!(window, -0.25, 0.5)
+    feed_motion!(window, NaN, NaN)
+    events = poll_events!(window)
+    @test [event.tag for event in events] ==
+          [EventTags.motion, EventTags.scroll, EventTags.scroll, EventTags.motion]
+    @test [event.scroll for event in events] ==
+          [(0.0f0, 0.0f0), (0.0f0, 1.0f0), (-0.25f0, 0.5f0), (0.0f0, 0.0f0)]
+    @test events[2].mouse === (9.0f0, 8.0f0)
+    @test Buttons.mouse_left in events[2].buttons && events[2].button === Buttons.none
+    @test sum(event.scroll[2] for event in events) == 1.5f0
+    @test sprint(show, events[3]) == "Event(scroll, -0.25, 0.5)"
+
+    # A held key repeats: more presses, flagged, with no release in between.
+    empty!(window.events)
+    feed_button!(window, Buttons.key_backspace, true)
+    feed_button!(window, Buttons.key_backspace, true; repeat = true)
+    feed_button!(window, Buttons.key_backspace, true; repeat = true)
+    feed_button!(window, Buttons.key_backspace, false)
+    events = poll_events!(window)
+    @test [event.pressed for event in events] == [true, true, true, false]
+    @test [event.repeat for event in events] == [false, true, true, false]
+    @test all(event -> (Buttons.key_backspace in event.buttons) == event.pressed, events)
+    @test sprint(show, events[2]) == "Event(button, key_backspace repeated)"
+    @test count(event -> event.pressed && !event.repeat, events) == 1   # what a shortcut counts
+    @test_throws ArgumentError feed_button!(window, Buttons.key_a, false; repeat = true)
+
+    # Text arrives as its own events, alongside the button events for the keys.
+    empty!(window.events)
+    feed_button!(window, Buttons.key_a, true)
+    feed_text!(window, "a")
+    feed_button!(window, Buttons.key_a, false)
+    feed_text!(window, "日本語")                       # an input method commits several characters
+    feed_text!(window, "")                            # nothing entered: no event
+    events = poll_events!(window)
+    @test [event.tag for event in events] ==
+          [EventTags.button, EventTags.text, EventTags.button, EventTags.text]
+    @test [event.text for event in events] == ["", "a", "", "日本語"]
+    @test events[2].button === Buttons.none && Buttons.key_a in events[2].buttons
+    @test join(event.text for event in events) == "a日本語"
+    @test sprint(show, events[2]) == "Event(text, \"a\")"
+    @test fieldtype(Event, :text) === String
+
+    # Waiting returns at once when events are queued.
+    @test wait_events!(window) === window.events && !isempty(window.events)
+    empty!(window.events)
+
+    # A headless window's clock stands still until time is fed, and events
+    # carry the time they were fed at.
+    @test OpenWindows._clock(window.inbox) == 0
+    feed_time!(window, 250)
+    feed_button!(window, Buttons.key_q, true)
+    feed_time!(window, 750)
+    feed_button!(window, Buttons.key_q, false)
+    @test [event.time for event in poll_events!(window)] == [250, 1000]
+    empty!(window.events)
+    @test_throws ArgumentError feed_time!(window, -1)
+
+    # Waiting ends exactly when the deadline is reached.
+    deadline = OpenWindows._clock(window.inbox) + 1_000_000_000
+    waiting = @async wait_events!(window, deadline)
+    feed_time!(window, 999_999_999); yield()
+    @test !istaskdone(waiting)
+    feed_time!(window, 1); wait(waiting)
+    @test isempty(window.events)
+    @test wait_events!(window, deadline) === window.events      # a deadline passed does not wait
+
+    # Sleeping is not ended by events, which wait for the next poll.
+    deadline += 500
+    sleeping = @async sleep_until(window, deadline)
+    feed_button!(window, Buttons.key_s, true); yield()
+    @test !istaskdone(sleeping)
+    feed_time!(window, 500); wait(sleeping)
+    @test isempty(window.events) && length(poll_events!(window)) == 1
+    empty!(window.events)
+
+    # Asking the window to close ends waiting and sleeping, and they do not
+    # start while it should close.
+    for wait_for_it in (() -> wait_events!(window), () -> sleep_until(window, typemax(Int64)))
+        waiting = @async wait_for_it()
+        yield()
+        @test !istaskdone(waiting)
+        should_close!(window, true); wait(waiting)
+        wait_for_it()
+        should_close!(window, false)
+    end
+    @test isempty(window.events)
+
+    # Waiting is woken by an event fed from another thread.
+    feeder = Threads.@spawn (sleep(0.05); feed_button!(window, Buttons.key_q, true))
+    start = time_ns()
+    wait_events!(window)
+    @test time_ns() - start < 5_000_000_000
+    @test length(window.events) == 1 && window.events[1].button === Buttons.key_q
+    wait(feeder)
+
+    # Events fed concurrently are all delivered, with a consistent button state.
+    empty!(window.events)
+    @sync for _ in 1:4
+        Threads.@spawn for _ in 1:250
+            feed_button!(window, Buttons.key_x, true)
+            feed_button!(window, Buttons.key_x, false)
+        end
+    end
+    poll_events!(window)
+    @test length(window.events) == 2000
+    @test all(event -> (Buttons.key_x in event.buttons) == event.pressed, window.events)
+
+    close(window)
+    @test !isopen(window)
+    close(window)                              # closing twice is fine
+    feed_close!(window)                        # feeding a closed window is ignored
+    @test isempty(empty!(window.events)) && isempty(poll_events!(window))
+    @test wait_events!(window) === window.events
+    @test_throws ArgumentError begin_drawing!(window)
+    @test sprint(show, window) == "Window(closed)"
+end
+
+@testset "cursor and text input" begin
+    window = headless(size = (32, 32))
+    @test window.cursor === Cursors.arrow && window.text_input === nothing
+    @test instances(Cursor) === (Cursors.arrow, Cursors.text, Cursors.hand, Cursors.crosshair,
+                                 Cursors.resize_horizontal, Cursors.resize_vertical)
+    @test set_cursor!(window, Cursors.text) === window
+    @test window.cursor === Cursors.text && window.inbox.cursor === Cursors.text
+    @test @atomic window.inbox.requests_pending
+    # Setting what is already set asks nothing of the platform.
+    @atomic window.inbox.requests_pending = false
+    set_cursor!(window, Cursors.text)
+    @test !(@atomic window.inbox.requests_pending)
+    for cursor in instances(Cursor)
+        set_cursor!(window, cursor)
+        @test window.cursor === cursor
+    end
+
+    caret = Rect(10, 12, 1, 16)
+    @test start_text_input!(window, caret) === window
+    @test window.text_input === caret
+    @test window.inbox.text_input && window.inbox.text_caret == (10, 12, 1, 16)
+    @atomic window.inbox.requests_pending = false
+    start_text_input!(window, caret)                  # unchanged
+    @test !(@atomic window.inbox.requests_pending)
+    start_text_input!(window, Rect(18, 12, 1, 16))    # the caret moved
+    @test (@atomic window.inbox.requests_pending) && window.inbox.text_caret[1] == 18
+    @test stop_text_input!(window) === window
+    @test window.text_input === nothing && !window.inbox.text_input
+    stop_text_input!(window)                          # stopping twice is fine
+
+    close(window)
+    @test_throws ArgumentError set_cursor!(window, Cursors.hand)
+    @test_throws ArgumentError start_text_input!(window, caret)
+    @test_throws ArgumentError stop_text_input!(window)
+end
+
+@testset "visibility" begin
+    window = headless(size = (32, 32))
+    empty!(poll_events!(window))
+    @test window.visible
+    feed_visible!(window, true)                     # no change: no event
+    @test isempty(poll_events!(window))
+
+    # A window that cannot be seen is not drawn, and is again when it can.
+    begin_drawing!(window); @test done_drawing!(window)
+    feed_visible!(window, false)
+    @test wait_events!(window)[1].tag === EventTags.visibility && !window.visible
+    @test sprint(show, window.events[1]) == "Event(visibility, hidden)"
+    @test !window.events[1].visible
+    empty!(window.events)
+    begin_drawing!(window); @test done_drawing!(window) === false
+    feed_visible!(window, false)
+    @test isempty(poll_events!(window))
+    feed_visible!(window, true)
+    @test only(poll_events!(window)).visible && window.visible
+    @test sprint(show, only(window.events)) == "Event(visibility, visible)"
+    begin_drawing!(window); @test done_drawing!(window)
+    close(window)
+end

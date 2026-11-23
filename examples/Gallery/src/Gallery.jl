@@ -1,0 +1,445 @@
+"""
+    Gallery
+
+One window that shows everything OpenWindows does, a page at a time: every
+widget, the drawing functions, what the window reports about input, and the
+window itself. A cube drawn with Vulkan turns behind it all.
+
+Run it with `julia --project=examples/Gallery -m Gallery`. The pages are
+picked at the top; Escape or closing the window quits.
+
+It is a package for the same reasons as [`CubeDemo`](../CubeDemo): it
+precompiles, and it has tests, which drive a headless window.
+"""
+module Gallery
+
+using Colors
+using Colors: N0f8
+using OpenWindows
+using OpenWindows: @vkout
+using VulkanCore.LibVulkan
+import CubeDemo                 # for its 3D scene
+
+const PAGES = (:widgets, :drawing, :input, :window)
+const FRUITS = (:apple, :pear, :plum)
+
+"""
+    State
+
+Everything that changes while the gallery runs, apart from the windows.
+"""
+Base.@kwdef mutable struct State
+    page::Symbol = :widgets
+    show_scene::Bool = true
+    angle::Float64 = 0.0
+    time::Float64 = 0.0
+    # The widgets page.
+    clicks::Int = 0
+    checked::Bool = true
+    level::Int = 3
+    amount::Float64 = 0.5
+    fruit::Symbol = :apple
+    name::String = "Type here"
+    notes::String = "Tab moves between fields"
+    row_clicked::Int = 0
+    font_size::Int = 14
+    # The drawing page.
+    radius::Float64 = 12.0
+    text_size::Float64 = 28.0
+    opacity::Float64 = 1.0
+    # The input page.
+    log::Vector{String} = String[]
+    moves::Int = 0
+    scrolled::Tuple{Float32,Float32} = (0.0f0, 0.0f0)
+    typed::String = ""
+    cursor::Cursor = Cursors.crosshair
+    clipboard::String = "Copy me"
+    # The window page.
+    red::Float64 = 0.02
+    green::Float64 = 0.02
+    blue::Float64 = 0.04
+    frames::Int = 0
+    dropped::Int = 0
+    frame_time::Float64 = 0.016
+end
+
+"""
+    App()
+
+The running gallery: its window, the scene behind it and its [`State`](@ref).
+Close it with `close(app)`.
+"""
+mutable struct App
+    const window::Window
+    const scene::CubeDemo.Scene
+    const state::State
+    const texture::Rect                     # where the checkerboard is in the window's atlas
+    const plasma::Matrix{RGBA{N0f8}}        # an image that is made anew every frame
+    const device_name::String
+    other::Union{Nothing,Window}            # the second window, while it is open
+end
+
+function App()
+    window = open_window(; title = "OpenWindows gallery", size = (1000, 700), background = RGB(0.02, 0.02, 0.04))
+    try
+        # An image for the atlas: added once, drawn as often as wanted.
+        checker = [(isodd(row ÷ 8 + column ÷ 8) ? 0xff : 0x50) for row in 0:63, column in 0:63]
+        texture = append_texture!(window, checker)
+        # Vulkan's C API, with the handles the window exposes.
+        properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(window.physical_device)
+        name = String(UInt8[c % UInt8 for c in properties.deviceName if c != 0])
+        return App(window, CubeDemo.Scene(window), State(), texture,
+                   fill(RGBA{N0f8}(0, 0, 0, 1), 96, 96), name, nothing)
+    catch
+        close(window)
+        rethrow()
+    end
+end
+
+function Base.close(app::App)
+    other = app.other
+    other === nothing || close(other)
+    app.other = nothing
+    close(app.window)
+end
+
+# --- Layout. Widgets are placed in fractions of the window's width and height.
+
+# Rows are handed out from the top of an area, one after the other.
+mutable struct Rows
+    area::Rect
+    const height::Float32
+    const gap::Float32
+end
+
+function row!(rows::Rows)
+    piece, rows.area = cut_top(rows.area, rows.height; gap = rows.gap)
+    return piece
+end
+
+# Text does not shrink with the window, so a row is at least as high as a line of text.
+row_height(window::Window) = max(0.05f0, Float32(fit_text(window, "")[2]))
+
+# A row split into a name on the left and the place for a control.
+function named(window::Window, rows::Rows, name::String)
+    label, control = cut_left(row!(rows), 0.13; gap = 0.01)
+    label!(window, label, name)
+    return control
+end
+
+"""
+    layout(window) -> (; tabs, panel, left, right)
+
+Where the parts every page shares go. Drawing uses this and so do the tests.
+"""
+function layout(window::Window)
+    height = row_height(window)
+    tabs = Rect(0.03, 0.03, 0.62, height)
+    panel = Rect(0.03, 0.05 + height, 0.94, 0.92 - height)
+    left, right = split_columns(inset(panel, 0.015, 0.02), 2; gap = 0.03)
+    return (; tabs, panel, left, right)
+end
+
+# --- The pages. The first number of a widget's ID is its page.
+
+function widgets_page!(app::App, at)
+    window, state = app.window, app.state
+    rows = Rows(at.left, row_height(window), 0.012)
+    label!(window, row!(rows), "Every kind of widget. Tab and Shift+Tab move between them."; color = window.gui.style.dim_text)
+
+    # A button as wide as its text, sized with `fit_text`, and a label next to it.
+    row = row!(rows)
+    width = fit_text(window, "Click me")[1]
+    button, rest = cut_left(row, width; gap = 0.01)
+    button!(window, ID(1, 1), button, "Click me") && (state.clicks += 1)
+    label!(window, rest, "clicked $(state.clicks) times")
+
+    state.checked = checkbox!(window, ID(1, 2), row!(rows), "A checkbox", state.checked)
+    state.level = slider!(window, ID(1, 3), named(window, rows, "Whole steps"), state.level, 0:10)
+    state.amount = slider!(window, ID(1, 4), named(window, rows, "Any value"), state.amount, (0.0, 1.0);
+                           format = value -> "$(round(Int, 100 * value)) %")
+    state.fruit = choice!(window, ID(1, 5), named(window, rows, "One of"), state.fruit, FRUITS)
+    state.name = text_field!(window, ID(1, 6), named(window, rows, "Text"), state.name)
+    state.notes = text_field!(window, ID(1, 7), named(window, rows, "More text"), state.notes)
+
+    # The style is a property of the window and can be changed at any time.
+    state.font_size = slider!(window, ID(1, 8), named(window, rows, "Font size"), state.font_size, 10:22)
+    window.gui.style.font_size = state.font_size
+
+    row = row!(rows)
+    for (place, align) in zip(split_columns(row, 3; gap = 0.01), (:left, :center, :right))
+        background!(window, place; color = window.gui.style.field)
+        label!(window, place, string(align); align)
+    end
+
+    # A scrolling list. `scroll!` keeps track of the position; drawing what is
+    # in view, clipped to the area, is done here.
+    rows = Rows(at.right, row_height(window), 0.012)
+    label!(window, row!(rows), state.row_clicked == 0 ? "A list that scrolls with the wheel." :
+                                                         "Row $(state.row_clicked) was clicked.")
+    list = rows.area
+    line = rows.height + 0.006f0
+    offset = scroll!(window, ID(1, 100), list, 40 * line)
+    push_clip!(window, pixel_rect(window, list))
+    for index in 1:40
+        place = Rect(list.x, list.y + (index - 1) * line - offset, list.width - 0.012, rows.height)
+        (place.y + place.height < list.y || place.y > list.y + list.height) && continue
+        button!(window, ID(1, 100, index), place, "Row $index") && (state.row_clicked = index)
+    end
+    pop_clip!(window)
+    return
+end
+
+# A number from 0 to 1 as one of the 256 levels of a color channel.
+byte(level::Real) = reinterpret(N0f8, round(UInt8, 255 * clamp(level, 0, 1)))
+
+# The drawing functions work in pixels, with the origin at the top left.
+function drawing_page!(app::App, at)
+    window, state = app.window, app.state
+    rows = Rows(at.left, row_height(window), 0.012)
+    label!(window, row!(rows), "Triangles, rectangles, text and images, placed in pixels."; color = window.gui.style.dim_text)
+    state.radius = slider!(window, ID(2, 1), named(window, rows, "Corners"), state.radius, (0.0, 40.0))
+    state.text_size = slider!(window, ID(2, 2), named(window, rows, "Text size"), state.text_size, (8.0, 72.0))
+    state.opacity = slider!(window, ID(2, 3), named(window, rows, "Opacity"), state.opacity, (0.0, 1.0))
+
+    area = pixel_rect(window, rows.area)
+    x, y, unit = area.x, area.y + 8, min(area.width / 4, area.height / 3)
+    # A triangle with a color at each corner. Texture coordinates (0, 0) mean plain color.
+    draw_tri!(window, Vertex(x, y + unit, 0, 0, colorant"red"),
+              Vertex(x + unit / 2, y, 0, 0, colorant"lime"), Vertex(x + unit, y + unit, 0, 0, colorant"blue"))
+    # Rectangles with rounded corners; colors may be translucent.
+    draw_rect!(window, Rect(x + 1.2unit, y, unit, unit), RGBA(0.9, 0.6, 0.1, 1); radius = state.radius)
+    draw_rect!(window, Rect(x + 1.6unit, y + 0.3unit, unit, unit), RGBA(0.2, 0.6, 0.9, 0.6); radius = state.radius)
+    # The checkerboard from the atlas, tinted: two triangles with texture coordinates.
+    t, tint = app.texture, RGBA(1, 0.8, 0.9, 1)
+    left, top, right, bottom = x + 2.9unit, y, x + 3.9unit, y + unit
+    a, b = Vertex(left, top, t.x, t.y, tint), Vertex(right, top, t.x + t.width, t.y, tint)
+    c, d = Vertex(right, bottom, t.x + t.width, t.y + t.height, tint), Vertex(left, bottom, t.x, t.y + t.height, tint)
+    draw_tri!(window, a, b, c)
+    draw_tri!(window, a, c, d)
+
+    # Text at any size, and its measured size as a box behind it.
+    y += 1.5unit
+    width, height = measure_text(window, "Text AVATAR ∫∂x"; size = state.text_size)
+    draw_rect!(window, Rect(x, y, width, height), RGBA(1, 1, 1, 0.12))
+    draw_text!(window, "Text AVATAR ∫∂x", x, y; size = state.text_size, color = colorant"white")
+
+    # A color image made anew every frame, drawn pixel for pixel.
+    rows = Rows(at.right, row_height(window), 0.012)
+    label!(window, row!(rows), "An image that changes every frame, and clipping.")
+    area = pixel_rect(window, rows.area)
+    plasma, time = app.plasma, state.time
+    for column in axes(plasma, 2), row in axes(plasma, 1)
+        value = sin(row / 9 + time) + sin(column / 7 - 1.3time) + sin((row + column) / 11 + 0.7time)
+        plasma[row, column] = RGBA{N0f8}(byte(0.5 + 0.5sin(value)), byte(0.5 + 0.5sin(value + 2)),
+                                         byte(0.5 + 0.5sin(value + 4)), byte(1))
+    end
+    draw_image!(window, plasma, area.x, area.y + 8; opacity = state.opacity)
+    draw_image!(window, plasma, area.x + 110, area.y + 8; opacity = state.opacity / 2)
+
+    # Clipping: stripes that only show through a rectangle that moves.
+    stripes = Rect(area.x, area.y + 130, min(area.width, 360), 90)
+    hole = Rect(stripes.x + (0.5 + 0.5sin(time)) * (stripes.width - 120), stripes.y + 10, 120, 70)
+    draw_rect!(window, stripes, RGBA(1, 1, 1, 0.08))
+    push_clip!(window, hole)
+    for index in 0:17
+        draw_rect!(window, Rect(stripes.x + 20index, stripes.y, 10, stripes.height), colorant"gold")
+    end
+    pop_clip!(window)
+    return
+end
+
+function input_page!(app::App, at)
+    window, state = app.window, app.state
+    rows = Rows(at.left, row_height(window), 0.012)
+    label!(window, row!(rows), "What the window reports. Type, click and scroll."; color = window.gui.style.dim_text)
+    x, y = window.mouse
+    label!(window, row!(rows), isnan(x) ? "Mouse: not over the window" :
+                                          "Mouse: $(round(Int, x)), $(round(Int, y)) px   ($(state.moves) moves)")
+    held = join((Symbol(button) for button in window.buttons), ", ")
+    label!(window, row!(rows), "Held: " * (isempty(held) ? "nothing" : held))
+    label!(window, row!(rows), "Scrolled: $(round(state.scrolled[1]; digits = 1)), $(round(state.scrolled[2]; digits = 1))")
+    label!(window, row!(rows), "Typed: " * state.typed)
+    label!(window, row!(rows), "Interface wants mouse: $(wants_mouse(window))   keyboard: $(wants_keyboard(window))")
+
+    # The pointer shape, chosen here and shown over the pad below. Widgets pick
+    # their own shape where the mouse is over them.
+    state.cursor = choice!(window, ID(3, 1), row!(rows), state.cursor,
+                           (Cursors.arrow, Cursors.text, Cursors.hand, Cursors.crosshair,
+                            Cursors.resize_horizontal, Cursors.resize_vertical);
+                           format = cursor -> cursor === Cursors.resize_horizontal ? "↔" :
+                                              cursor === Cursors.resize_vertical ? "↕" : string(Symbol(cursor)))
+    pad = row!(rows)
+    background!(window, pad; color = window.gui.style.field)
+    label!(window, pad, "Move the mouse here to see the pointer"; align = :center)
+    place = pixel_rect(window, pad)
+    over_pad = place.x <= x < place.x + place.width && place.y <= y < place.y + place.height
+    set_cursor!(window, over_pad ? state.cursor : Cursors.arrow)
+
+    # The clipboard, shared with every other program.
+    buttons, field = cut_right(row!(rows), 0.16; gap = 0.01)
+    state.clipboard = text_field!(window, ID(3, 2), field, state.clipboard)
+    copy, paste = split_columns(buttons, 2; gap = 0.006)
+    button!(window, ID(3, 3), copy, "Copy") && set_clipboard!(window, state.clipboard)
+    button!(window, ID(3, 4), paste, "Paste") && (state.clipboard = get_clipboard(window))
+
+    # The newest events, newest first.
+    rows = Rows(at.right, row_height(window), 0.0)
+    label!(window, row!(rows), "Events (mouse moves are only counted)")
+    list, line = rows.area, rows.height * 0.8f0
+    offset = scroll!(window, ID(3, 100), list, line * length(state.log))
+    push_clip!(window, pixel_rect(window, list))
+    for (index, text) in enumerate(Iterators.reverse(state.log))
+        top = list.y + (index - 1) * line - offset
+        (top + line < list.y || top > list.y + list.height) && continue
+        label!(window, Rect(list.x, top, list.width - 0.012, line), text)
+    end
+    pop_clip!(window)
+    return
+end
+
+function window_page!(app::App, at)
+    window, state = app.window, app.state
+    rows = Rows(at.left, row_height(window), 0.012)
+    label!(window, row!(rows), "The window itself. Resize it, minimize it."; color = window.gui.style.dim_text)
+    label!(window, row!(rows), "Size: $(window.size[1]) × $(window.size[2]) px   scale: $(window.scale)")
+    label!(window, row!(rows), "Frames: $(state.frames)   dropped: $(state.dropped)   " *
+                               "$(round(Int, 1 / max(state.frame_time, 1e-4))) per second")
+    label!(window, row!(rows), "Graphics device: " * app.device_name)
+    label!(window, row!(rows), "Visible: $(window.visible)")
+
+    # The background color can be assigned at any time.
+    state.red = slider!(window, ID(4, 1), named(window, rows, "Red"), state.red, (0.0, 1.0))
+    state.green = slider!(window, ID(4, 2), named(window, rows, "Green"), state.green, (0.0, 1.0))
+    state.blue = slider!(window, ID(4, 3), named(window, rows, "Blue"), state.blue, (0.0, 1.0))
+    window.background = RGBA{Float32}(state.red, state.green, state.blue, 1)
+    state.show_scene = checkbox!(window, ID(4, 4), row!(rows), "Draw the 3D scene behind", state.show_scene)
+
+    # More than one window can be open; each has its own events and frames.
+    first, second = split_columns(row!(rows), 2; gap = 0.01)
+    if app.other === nothing
+        button!(window, ID(4, 5), first, "Open a second window") &&
+            (app.other = open_window(; title = "A second window", size = (360, 200)))
+    else
+        button!(window, ID(4, 6), first, "Close the second window") && close_other!(app)
+    end
+    button!(window, ID(4, 7), second, "Quit") && should_close!(window, true)
+    return
+end
+
+function close_other!(app::App)
+    other = app.other
+    other === nothing || close(other)
+    app.other = nothing
+    return
+end
+
+# One frame of the second window, which has an interface of its own.
+function step_other!(app::App)
+    other = app.other
+    other === nothing && return
+    poll_events!(other)                     # to see whether it was asked to close
+    if should_close(other)
+        close_other!(app)
+        return
+    end
+    begin_drawing!(other)
+    area = inset(Rect(0, 0, 1, 1), 0.06, 0.1)
+    top, bottom = split_rows(area, 2; gap = 0.1)
+    label!(other, top, "Frame $(app.state.frames) of the main window"; align = :center)
+    closing = button!(other, ID(9, 1), bottom, "Close me")
+    done_drawing!(other)
+    closing && close_other!(app)
+    return
+end
+
+# --- The application.
+
+# Go through the frame's events, which `begin_drawing!` took in.
+function handle_events!(app::App)
+    window, state = app.window, app.state
+    for event in window.frame_events
+        if event.tag === EventTags.motion
+            state.moves += 1
+            continue
+        end
+        push!(state.log, sprint(show, event))
+        length(state.log) > 200 && popfirst!(state.log)
+        if event.tag === EventTags.scroll
+            state.scrolled = state.scrolled .+ event.scroll
+        elseif event.tag === EventTags.text
+            # Text that no text field is taking.
+            wants_keyboard(window) || (state.typed = last(state.typed * event.text, 24))
+        elseif event.tag === EventTags.button && event.pressed && !event.repeat
+            event.button === Buttons.key_escape && !wants_keyboard(window) && should_close!(window, true)
+        end
+    end
+    return
+end
+
+"""
+    step!(app) -> Bool
+
+Do one frame: take in the input, advance by the time since the last frame and
+draw. Returns what `done_drawing!` did: `false` if the frame was dropped.
+"""
+function step!(app::App)
+    window, state = app.window, app.state
+    begin_drawing!(window)
+    handle_events!(app)
+    elapsed = window.dt / 1e9                           # `window.dt` is in nanoseconds
+    state.time += elapsed
+    state.angle += 0.6 * elapsed
+    state.frame_time = 0.9 * state.frame_time + 0.1 * elapsed
+
+    at = layout(window)
+    state.page = choice!(window, ID(0, 1), at.tabs, state.page, PAGES;
+                         format = page -> uppercasefirst(string(page)))
+    background!(window, at.panel)
+    page = state.page
+    page === :widgets ? widgets_page!(app, at) :
+    page === :drawing ? drawing_page!(app, at) :
+    page === :input ? input_page!(app, at) : window_page!(app, at)
+
+    shown = if state.show_scene
+        done_drawing!(window) do command_buffer
+            CubeDemo.draw_scene(app.scene, window, command_buffer, state.angle, 5.0)
+        end
+    else
+        done_drawing!(window)
+    end
+    state.frames += 1
+    shown || (state.dropped += 1)
+    step_other!(app)
+    return shown
+end
+
+"""
+    main()
+
+Run the gallery until its window is closed.
+"""
+function main()
+    app = App()
+    try
+        while !should_close(app.window)
+            step!(app)
+            # Nothing is drawn while the window cannot be seen: rest until something happens.
+            app.window.visible || wait_events!(app.window, app.window.time + 50_000_000)
+        end
+    finally
+        close(app)
+    end
+    return
+end
+
+function (@main)(arguments)
+    main()
+    return 0
+end
+
+# Compile `main` while the package precompiles, so the first frame does not
+# wait for the compiler. Nothing is run.
+precompile(main, (Vector{String},))
+
+end # module Gallery

@@ -1,0 +1,1122 @@
+# The Wayland backend: Linux desktops that run a Wayland compositor.
+#
+# Wayland is a protocol spoken over a socket; libwayland-client is the library
+# that speaks it, and it has to be the one used here, because the graphics
+# driver presents frames through the same connection and needs libwayland's
+# objects to do it. It is the system's copy rather than a bundled one for the
+# same reason: the driver is the system's, and both must be one library.
+# Keyboard layouts are handled with libxkbcommon, likewise the system's copy,
+# which knows where this system keeps its tables for composing characters.
+#
+# libwayland is used at its lowest level, which suits calling from Julia:
+# every request is one call of `wl_proxy_marshal_array_flags` with the number
+# of the request and its arguments, and every event arrives at one function,
+# `_wl_dispatch`, with the number of the event and its arguments.
+#
+# Windows get their title bar and borders from the compositor ("server-side
+# decorations"). A compositor that does not offer that, or that cannot be
+# asked for a pointer shape by name, is left to the X11 backend, which such
+# compositors run for programs like this one.
+#
+# Not here yet: input methods (the text-input protocol), and so `_set_text_input!`
+# does nothing; text is what the keyboard layout and dead keys produce.
+#
+# Locking the mouse needs two protocols that most compositors offer: pointer
+# constraints, to hold the pointer still, and relative pointer, to hear how
+# far the mouse moves while it is held. A compositor without the first never
+# lets the lock take effect; without the second, a locked mouse reports nothing.
+
+const libwayland = "libwayland-client.so.0"
+const libxkbcommon = "libxkbcommon.so.0"
+
+# ---------------------------------------------------------------------------
+# Talking to libwayland.
+
+# An argument of a request or an event: a C union, eight bytes.
+const WlArgument = UInt64
+_wl_uint(value::Integer) = WlArgument(value % UInt32)
+_wl_int(value::Integer) = WlArgument(reinterpret(UInt32, Int32(value)))
+_wl_object(proxy::Ptr{Cvoid}) = WlArgument(UInt(proxy))
+_wl_string(text::String) = WlArgument(UInt(pointer(text)))    # keep `text` alive across the call
+_wl_fixed(value::Real) = _wl_int(round(Int32, clamp(value * 256, -2.0^31, 2.0^31 - 1)))  # 24.8 fixed point
+const WL_NEW = WlArgument(0)                                    # where a request names the object it creates
+
+_wl_version(proxy::Ptr{Cvoid}) = ccall((:wl_proxy_get_version, libwayland), UInt32, (Ptr{Cvoid},), proxy)
+
+# Send request number `opcode` to `proxy`. A request that creates an object
+# names its interface, and the new object is returned.
+function _wl_send(proxy::Ptr{Cvoid}, opcode::Integer, arguments::Vararg{WlArgument,N};
+                  interface::Ptr{Cvoid} = C_NULL, version::Integer = 0, destroy::Bool = false) where {N}
+    list = Ref(arguments)
+    return GC.@preserve list ccall((:wl_proxy_marshal_array_flags, libwayland), Ptr{Cvoid},
+        (Ptr{Cvoid}, UInt32, Ptr{Cvoid}, UInt32, UInt32, Ptr{Cvoid}),
+        proxy, opcode, interface, version == 0 ? _wl_version(proxy) : version, destroy ? 1 : 0,
+        N == 0 ? C_NULL : Base.unsafe_convert(Ptr{Cvoid}, list))
+end
+
+_wl_destroy(proxy::Ptr{Cvoid}, opcode::Integer) =
+    proxy == C_NULL ? C_NULL : _wl_send(proxy, opcode; destroy = true)
+
+# The arguments of an event, by position (from 1) and kind.
+_arg_uint(arguments::Ptr{WlArgument}, i::Int) = unsafe_load(arguments, i) % UInt32
+_arg_int(arguments::Ptr{WlArgument}, i::Int) = reinterpret(Int32, unsafe_load(arguments, i) % UInt32)
+_arg_fixed(arguments::Ptr{WlArgument}, i::Int) = _arg_int(arguments, i) / 256       # 24.8 fixed point
+_arg_object(arguments::Ptr{WlArgument}, i::Int) = Ptr{Cvoid}(UInt(unsafe_load(arguments, i)))
+function _arg_string(arguments::Ptr{WlArgument}, i::Int)
+    text = Ptr{UInt8}(UInt(unsafe_load(arguments, i)))
+    return text == C_NULL ? "" : unsafe_string(text)
+end
+# A `wl_array` of 32-bit numbers: { size in bytes, allocated, data }.
+function _arg_uints(arguments::Ptr{WlArgument}, i::Int)
+    array = Ptr{UInt}(UInt(unsafe_load(arguments, i)))
+    array == C_NULL && return UInt32[]
+    count = Int(unsafe_load(array, 1)) ÷ 4
+    data = Ptr{UInt32}(unsafe_load(array, 3))
+    return UInt32[unsafe_load(data, k) for k in 1:count]
+end
+
+# What libwayland needs to know of an interface: its requests and events, in
+# order, with the kinds of their arguments as a string of letters (u and i for
+# numbers, f fixed point, s a string, o an object, n a new object, a an array,
+# h a file descriptor; ? before one that may be missing).
+struct WlMessage
+    name::Ptr{UInt8}
+    signature::Ptr{UInt8}
+    types::Ptr{Ptr{Cvoid}}
+end
+struct WlInterface
+    name::Ptr{UInt8}
+    version::Cint
+    method_count::Cint
+    methods::Ptr{WlMessage}
+    event_count::Cint
+    events::Ptr{WlMessage}
+end
+
+function _wl_c_string(text::String)
+    memory = Ptr{UInt8}(Libc.malloc(sizeof(text) + 1))
+    GC.@preserve text unsafe_copyto!(memory, pointer(text), sizeof(text))
+    unsafe_store!(memory, 0x00, sizeof(text) + 1)
+    return memory
+end
+
+function _wl_messages(messages::Vector{Pair{String,String}})
+    isempty(messages) && return Ptr{WlMessage}(C_NULL)
+    list = Ptr{WlMessage}(Libc.malloc(sizeof(WlMessage) * length(messages)))
+    for (index, (name, signature)) in enumerate(messages)
+        # One entry per argument, saying which interface an object has. None
+        # of the messages here needs that, so they are all left empty.
+        count = max(1, length(signature))
+        types = Ptr{Ptr{Cvoid}}(Libc.calloc(count, sizeof(Ptr{Cvoid})))
+        unsafe_store!(list, WlMessage(_wl_c_string(name), _wl_c_string(signature), types), index)
+    end
+    return list
+end
+
+# The interfaces of the core protocol are part of libwayland. Those of the
+# protocols on top of it are, in a C program, generated from their XML
+# description and compiled in; here they are built in memory, once, from the
+# same information. The memory is never freed.
+function _wl_interface(name::String, version::Integer, requests::Vector{Pair{String,String}},
+                       events::Vector{Pair{String,String}})
+    interface = Ptr{WlInterface}(Libc.malloc(sizeof(WlInterface)))
+    unsafe_store!(interface, WlInterface(_wl_c_string(name), version, length(requests),
+                                         _wl_messages(requests), length(events), _wl_messages(events)))
+    return Ptr{Cvoid}(interface)
+end
+
+# Requests and events by number, as the protocol descriptions order them.
+const WL_DISPLAY_GET_REGISTRY = 1
+const WL_REGISTRY_BIND = 0
+const WL_COMPOSITOR_CREATE_SURFACE = 0
+const WL_SURFACE_DESTROY, WL_SURFACE_FRAME, WL_SURFACE_COMMIT, WL_SURFACE_SET_BUFFER_SCALE = 0, 3, 6, 8
+const WL_SEAT_GET_POINTER, WL_SEAT_GET_KEYBOARD = 0, 1
+const WL_POINTER_SET_CURSOR, WL_POINTER_RELEASE, WL_KEYBOARD_RELEASE = 0, 1, 0
+const WL_DATA_DEVICE_MANAGER_CREATE_DATA_SOURCE, WL_DATA_DEVICE_MANAGER_GET_DATA_DEVICE = 0, 1
+const WL_DATA_DEVICE_SET_SELECTION = 1
+const WL_DATA_OFFER_RECEIVE, WL_DATA_OFFER_DESTROY = 1, 2
+const WL_DATA_SOURCE_OFFER, WL_DATA_SOURCE_DESTROY = 0, 1
+const XDG_WM_BASE_GET_XDG_SURFACE, XDG_WM_BASE_PONG = 2, 3
+const XDG_SURFACE_DESTROY, XDG_SURFACE_GET_TOPLEVEL, XDG_SURFACE_ACK_CONFIGURE = 0, 1, 4
+const XDG_TOPLEVEL_DESTROY, XDG_TOPLEVEL_SET_TITLE, XDG_TOPLEVEL_SET_APP_ID = 0, 2, 3
+const XDG_DECORATION_MANAGER_GET_TOPLEVEL_DECORATION = 1
+const XDG_TOPLEVEL_DECORATION_DESTROY, XDG_TOPLEVEL_DECORATION_SET_MODE = 0, 1
+const XDG_TOPLEVEL_DECORATION_MODE_SERVER_SIDE = 2
+const WP_VIEWPORTER_GET_VIEWPORT = 1
+const WP_VIEWPORT_DESTROY, WP_VIEWPORT_SET_DESTINATION = 0, 2
+const WP_FRACTIONAL_SCALE_MANAGER_GET_FRACTIONAL_SCALE = 1
+const WP_FRACTIONAL_SCALE_DESTROY = 0
+const WP_CURSOR_SHAPE_MANAGER_GET_POINTER = 1
+const WP_CURSOR_SHAPE_DEVICE_DESTROY, WP_CURSOR_SHAPE_DEVICE_SET_SHAPE = 0, 1
+const ZWP_POINTER_CONSTRAINTS_LOCK_POINTER = 1
+const ZWP_LOCKED_POINTER_DESTROY, ZWP_LOCKED_POINTER_SET_CURSOR_POSITION_HINT = 0, 1
+const ZWP_RELATIVE_POINTER_MANAGER_GET_RELATIVE_POINTER = 1
+const XDG_TOPLEVEL_STATE_SUSPENDED = UInt32(9)
+# A lock that the compositor takes up again by itself each time the pointer
+# comes back to the window, rather than ending it for good the first time.
+const ZWP_LIFETIME_PERSISTENT = UInt32(2)
+
+# The names of the pointer shapes in the cursor-shape protocol.
+const WAYLAND_CURSOR_SHAPES = (
+    UInt32(1),      # arrow: default
+    UInt32(9),      # text
+    UInt32(4),      # hand: pointer
+    UInt32(8),      # crosshair
+    UInt32(26),     # resize_horizontal: ew_resize
+    UInt32(27),     # resize_vertical: ns_resize
+)
+@assert length(WAYLAND_CURSOR_SHAPES) == length(instances(Cursor))
+
+# Which kind of object an event is for; given to libwayland with each object
+# that has events, and handed back by it with every one of them.
+const WL_REGISTRY, WL_WM_BASE, WL_XDG_SURFACE, WL_TOPLEVEL, WL_SURFACE, WL_FRACTIONAL_SCALE = 1, 2, 3, 4, 5, 6
+const WL_SEAT, WL_POINTER, WL_KEYBOARD, WL_DATA_DEVICE, WL_DATA_OFFER, WL_DATA_SOURCE = 7, 8, 9, 10, 11, 12
+const WL_DECORATION, WL_FRAME, WL_LOCKED_POINTER, WL_RELATIVE_POINTER = 13, 14, 15, 16
+
+# ---------------------------------------------------------------------------
+# State.
+
+mutable struct WaylandWindow
+    const surface::Ptr{Cvoid}           # the wl_surface, which is also the handle
+    const xdg_surface::Ptr{Cvoid}
+    const toplevel::Ptr{Cvoid}
+    const decoration::Ptr{Cvoid}
+    const viewport::Ptr{Cvoid}          # null if sizes are in whole multiples
+    const fractional_scale::Ptr{Cvoid}
+    const inbox::Inbox
+    width::Int32                        # in the compositor's units ("logical pixels")
+    height::Int32
+    scale::Int32                        # pixels per unit, times 120
+    next_width::Int32                   # what the compositor has asked for and not yet got
+    next_height::Int32
+    suspended::Bool
+    configured::Bool                    # the compositor has said how it wants the window
+    frame_callback::Ptr{Cvoid}          # answers when the compositor has taken the last frame; null once it has
+    cursor::Cursor
+    # The lock of the mouse, while the application wants it: the
+    # zwp_locked_pointer_v1, and whether the compositor has it in effect.
+    locked_pointer::Ptr{Cvoid}
+    pointer_locked::Bool
+end
+
+mutable struct WaylandBackend <: Backend
+    const display::Ptr{Cvoid}
+    const connection::Cint              # the file descriptor of the connection
+    const wake_read::Cint               # a pipe that `_wake` writes to
+    const wake_write::Cint
+    registry::Ptr{Cvoid}
+    # The compositor's services, as far as it has them.
+    compositor::Ptr{Cvoid}
+    wm_base::Ptr{Cvoid}
+    seat::Ptr{Cvoid}
+    decoration_manager::Ptr{Cvoid}
+    viewporter::Ptr{Cvoid}
+    fractional_scale_manager::Ptr{Cvoid}
+    cursor_shape_manager::Ptr{Cvoid}
+    data_device_manager::Ptr{Cvoid}
+    pointer_constraints::Ptr{Cvoid}
+    relative_pointer_manager::Ptr{Cvoid}
+    compositor_version::UInt32
+    # The interfaces that are not part of libwayland.
+    const interfaces::Dict{String,Ptr{Cvoid}}
+    const windows::Dict{Ptr{Cvoid},WaylandWindow}       # by wl_surface
+    # The mouse.
+    pointer::Ptr{Cvoid}
+    cursor_device::Ptr{Cvoid}
+    pointer_window::Union{Nothing,WaylandWindow}        # the window the mouse is over
+    pointer_serial::UInt32                              # of its arrival there
+    relative_pointer::Ptr{Cvoid}        # reports how far the mouse moves, also while locked
+    lock_taken::Bool                    # some window's lock took effect, not yet reported
+    # The keyboard.
+    keyboard::Ptr{Cvoid}
+    keyboard_window::Union{Nothing,WaylandWindow}       # the window that has the keyboard
+    xkb_context::Ptr{Cvoid}
+    xkb_keymap::Ptr{Cvoid}
+    xkb_state::Ptr{Cvoid}
+    compose_table::Ptr{Cvoid}
+    compose_state::Ptr{Cvoid}
+    repeat_rate::Int32                  # of a held key, per second; 0 for none
+    repeat_delay::Int32                 # before it starts, in milliseconds
+    repeat_key::UInt32                  # the key that is repeating, as an XKB key code; 0 for none
+    repeat_text::String
+    repeat_at::UInt64                   # when it repeats next
+    serial::UInt32                      # of the newest key or button event
+    # The clipboard.
+    data_device::Ptr{Cvoid}
+    const offers::Dict{Ptr{Cvoid},Vector{String}}       # the kinds of data of each offer made to us
+    selection::Ptr{Cvoid}               # the offer that is the clipboard now, or null
+    source::Ptr{Cvoid}                  # what we put on the clipboard, while it is there
+    clipboard::String
+    const text::Vector{UInt8}
+end
+
+# Events arrive with nothing but the object they are for. Platform thread only.
+const WAYLAND = Ref{Union{Nothing,WaylandBackend}}(nothing)
+
+# The description of an interface of the core protocol, which libwayland has.
+_wl_core_interface(name::Symbol) = Libdl.dlsym(Libdl.dlopen(libwayland), name)
+
+# ---------------------------------------------------------------------------
+# Events.
+
+# Called by libwayland for every event of every object of ours, from inside
+# `wl_display_dispatch_pending` on the platform thread.
+function _wl_dispatch(kind::Ptr{Cvoid}, proxy::Ptr{Cvoid}, opcode::UInt32, message::Ptr{Cvoid},
+                      arguments::Ptr{WlArgument})::Cint
+    try
+        backend = WAYLAND[]
+        backend === nothing || _wl_event!(backend, Int(UInt(kind)), proxy, Int(opcode), arguments)
+    catch
+    end
+    return 0
+end
+
+function _wl_listen(proxy::Ptr{Cvoid}, kind::Int)
+    ccall((:wl_proxy_add_dispatcher, libwayland), Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
+          proxy, @cfunction(_wl_dispatch, Cint, (Ptr{Cvoid}, Ptr{Cvoid}, UInt32, Ptr{Cvoid}, Ptr{WlArgument})),
+          Ptr{Cvoid}(UInt(kind)), C_NULL)
+    return proxy
+end
+
+function _wl_event!(backend::WaylandBackend, kind::Int, proxy::Ptr{Cvoid}, opcode::Int,
+                    arguments::Ptr{WlArgument})
+    if kind == WL_REGISTRY
+        opcode == 0 && _wl_global!(backend, _arg_uint(arguments, 1), _arg_string(arguments, 2),
+                                   _arg_uint(arguments, 3))
+    elseif kind == WL_WM_BASE
+        # "Are you still there?"
+        opcode == 0 && _wl_send(proxy, XDG_WM_BASE_PONG, _wl_uint(_arg_uint(arguments, 1)))
+    elseif kind == WL_TOPLEVEL
+        window = _wl_window(backend, WL_TOPLEVEL, proxy)
+        window === nothing && return
+        if opcode == 0          # configure: the size and state the compositor wants
+            width, height = _arg_int(arguments, 1), _arg_int(arguments, 2)
+            # Zero leaves the size to us.
+            width > 0 && height > 0 && ((window.next_width, window.next_height) = (width, height))
+            window.suspended = XDG_TOPLEVEL_STATE_SUSPENDED in _arg_uints(arguments, 3)
+        elseif opcode == 1      # close
+            _post!(window.inbox, EventTags.close)
+        end
+    elseif kind == WL_XDG_SURFACE
+        window = _wl_window(backend, WL_XDG_SURFACE, proxy)
+        if opcode == 0 && window !== nothing
+            # The end of a set of changes. Agree to it; the frame that follows
+            # is drawn at the new size.
+            _wl_send(proxy, XDG_SURFACE_ACK_CONFIGURE, _wl_uint(_arg_uint(arguments, 1)))
+            window.configured = true
+            _wl_apply_size!(window, window.next_width, window.next_height, window.scale)
+            # Suspended: minimized, on another desktop or completely covered.
+            _post!(window.inbox, EventTags.visibility; state = !window.suspended)
+        end
+    elseif kind == WL_FRACTIONAL_SCALE
+        window = _wl_window(backend, WL_FRACTIONAL_SCALE, proxy)
+        opcode == 0 && window !== nothing &&
+            _wl_apply_size!(window, window.width, window.height, Int32(_arg_uint(arguments, 1)))
+    elseif kind == WL_SURFACE
+        # Without the fractional scale protocol, whole multiples are said here.
+        window = get(backend.windows, proxy, nothing)
+        if opcode == 2 && window !== nothing && window.fractional_scale == C_NULL
+            factor = max(_arg_int(arguments, 1), Int32(1))
+            _wl_send(proxy, WL_SURFACE_SET_BUFFER_SCALE, _wl_int(factor))
+            _wl_apply_size!(window, window.width, window.height, 120 * factor)
+        end
+    elseif kind == WL_FRAME
+        # The compositor has taken the frame and is ready for the next one.
+        for window in values(backend.windows)
+            window.frame_callback == proxy && (window.frame_callback = C_NULL)
+        end
+        ccall((:wl_proxy_destroy, libwayland), Cvoid, (Ptr{Cvoid},), proxy)
+    elseif kind == WL_SEAT
+        opcode == 0 && _wl_seat_capabilities!(backend, _arg_uint(arguments, 1))
+    elseif kind == WL_POINTER
+        _wl_pointer_event!(backend, opcode, arguments)
+    elseif kind == WL_KEYBOARD
+        _wl_keyboard_event!(backend, opcode, arguments)
+    elseif kind == WL_RELATIVE_POINTER
+        # relative_motion: time (2), the move (2), and the move before the
+        # system's acceleration, which is what a camera wants.
+        window = backend.pointer_window
+        opcode == 0 && window !== nothing && window.pointer_locked &&
+            _post!(window.inbox, EventTags.motion; x = _wl_pixels(window, _arg_fixed(arguments, 5)),
+                   y = _wl_pixels(window, _arg_fixed(arguments, 6)), relative = true)
+    elseif kind == WL_LOCKED_POINTER
+        window = _wl_window(backend, WL_LOCKED_POINTER, proxy)
+        window === nothing && return
+        if opcode == 0          # locked
+            window.pointer_locked = true
+            backend.pointer_window === window && _wl_show_cursor(backend)
+            _wl_lock_hint!(window)
+            # Reported after everything that arrived with it is handled; see
+            # `_wl_report_locks!`.
+            backend.lock_taken = true
+        elseif opcode == 1      # unlocked: the window lost the pointer or the keyboard
+            window.pointer_locked = false
+            backend.pointer_window === window && _wl_show_cursor(backend)
+            _set_locked!(window.inbox, false)
+        end
+    elseif kind == WL_DATA_DEVICE
+        if opcode == 0          # data_offer: a new offer, whose kinds of data follow
+            offer = _arg_object(arguments, 1)
+            backend.offers[offer] = String[]
+            _wl_listen(offer, WL_DATA_OFFER)
+        elseif opcode == 5      # selection: this offer, or nothing, is the clipboard now
+            offer = _arg_object(arguments, 1)
+            for other in collect(keys(backend.offers))
+                other == offer && continue
+                _wl_destroy(other, WL_DATA_OFFER_DESTROY)
+                delete!(backend.offers, other)
+            end
+            backend.selection = offer
+        end
+    elseif kind == WL_DATA_OFFER
+        kinds = get(backend.offers, proxy, nothing)
+        opcode == 0 && kinds !== nothing && push!(kinds, _arg_string(arguments, 1))
+    elseif kind == WL_DATA_SOURCE
+        if opcode == 1          # send: another program wants what we put on the clipboard
+            descriptor = _arg_int(arguments, 2)
+            text = backend.clipboard
+            written = 0
+            while written < sizeof(text)
+                count = GC.@preserve text ccall(:write, Cssize_t, (Cint, Ptr{UInt8}, Csize_t),
+                                                descriptor, pointer(text) + written, sizeof(text) - written)
+                count <= 0 && break
+                written += count
+            end
+            ccall(:close, Cint, (Cint,), descriptor)
+        elseif opcode == 2      # cancelled: something else is on the clipboard now
+            _wl_destroy(proxy, WL_DATA_SOURCE_DESTROY)
+            proxy == backend.source && ((backend.source, backend.clipboard) = (C_NULL, ""))
+        end
+    end
+    return
+end
+
+# The window an object belongs to.
+function _wl_window(backend::WaylandBackend, kind::Int, proxy::Ptr{Cvoid})
+    for window in values(backend.windows)
+        object = kind == WL_TOPLEVEL ? window.toplevel : kind == WL_XDG_SURFACE ? window.xdg_surface :
+                 kind == WL_LOCKED_POINTER ? window.locked_pointer : window.fractional_scale
+        object == proxy && return window
+    end
+    return nothing
+end
+
+# The compositor announced one of its services.
+function _wl_global!(backend::WaylandBackend, name::UInt32, interface::String, version::UInt32)
+    bind(description::Ptr{Cvoid}, wanted::Integer) = GC.@preserve interface _wl_send(backend.registry,
+        WL_REGISTRY_BIND, _wl_uint(name), _wl_string(interface), _wl_uint(min(version, wanted)), WL_NEW;
+        interface = description, version = min(version, wanted))
+    extension(wanted::Integer) = bind(backend.interfaces[interface], wanted)
+    if interface == "wl_compositor"
+        backend.compositor_version = min(version, UInt32(6))
+        backend.compositor = bind(_wl_core_interface(:wl_compositor_interface), 6)
+    elseif interface == "xdg_wm_base"
+        backend.wm_base = _wl_listen(extension(6), WL_WM_BASE)
+    elseif interface == "wl_seat" && backend.seat == C_NULL
+        # Version 5: the mouse wheel is reported in one way, not in three.
+        backend.seat = _wl_listen(bind(_wl_core_interface(:wl_seat_interface), 5), WL_SEAT)
+    elseif interface == "zxdg_decoration_manager_v1"
+        backend.decoration_manager = extension(1)
+    elseif interface == "wp_viewporter"
+        backend.viewporter = extension(1)
+    elseif interface == "wp_fractional_scale_manager_v1"
+        backend.fractional_scale_manager = extension(1)
+    elseif interface == "wp_cursor_shape_manager_v1"
+        backend.cursor_shape_manager = extension(1)
+    elseif interface == "wl_data_device_manager"
+        backend.data_device_manager = bind(_wl_core_interface(:wl_data_device_manager_interface), 3)
+    elseif interface == "zwp_pointer_constraints_v1"
+        backend.pointer_constraints = extension(1)
+    elseif interface == "zwp_relative_pointer_manager_v1"
+        backend.relative_pointer_manager = extension(1)
+    end
+    return
+end
+
+# Take on a size, in the compositor's units, and a scale; tell the
+# application if the size in pixels or the scale changed.
+function _wl_apply_size!(window::WaylandWindow, width::Int32, height::Int32, scale::Int32)
+    inbox = window.inbox
+    window.width, window.height, window.scale = width, height, scale
+    # Rounded half up, as the protocol asks.
+    pixels(units::Int32) = max(1, (units * scale + 60) ÷ 120)
+    size = _pack_size(pixels(width), pixels(height))
+    inbox.logical_width, inbox.logical_height = width, height
+    changed = size != @atomic inbox.framebuffer
+    changed |= scale / 120.0f0 != @atomic inbox.scale
+    @atomic inbox.framebuffer = size
+    @atomic inbox.scale = scale / 120.0f0
+    # Frames are drawn at the size in pixels, and shown at the size in units.
+    window.viewport == C_NULL ||
+        _wl_send(window.viewport, WP_VIEWPORT_SET_DESTINATION, _wl_int(width), _wl_int(height))
+    # Where the pointer is to be put back is said in units, which may have changed.
+    changed && _wl_lock_hint!(window)
+    changed && _post!(inbox, EventTags.resize)
+    return
+end
+
+# Positions arrive in the compositor's units.
+_wl_pixels(window::WaylandWindow, position::Float64) = Float32(position * window.scale / 120)
+
+function _wl_seat_capabilities!(backend::WaylandBackend, capabilities::UInt32)
+    if capabilities & 1 != 0 && backend.pointer == C_NULL
+        backend.pointer = _wl_listen(_wl_send(backend.seat, WL_SEAT_GET_POINTER, WL_NEW;
+            interface = _wl_core_interface(:wl_pointer_interface)), WL_POINTER)
+        backend.cursor_shape_manager == C_NULL ||
+            (backend.cursor_device = _wl_send(backend.cursor_shape_manager, WP_CURSOR_SHAPE_MANAGER_GET_POINTER,
+                WL_NEW, _wl_object(backend.pointer); interface = backend.interfaces["wp_cursor_shape_device_v1"]))
+        backend.relative_pointer_manager == C_NULL ||
+            (backend.relative_pointer = _wl_listen(_wl_send(backend.relative_pointer_manager,
+                ZWP_RELATIVE_POINTER_MANAGER_GET_RELATIVE_POINTER, WL_NEW, _wl_object(backend.pointer);
+                interface = backend.interfaces["zwp_relative_pointer_v1"]), WL_RELATIVE_POINTER))
+        # A lock asked for while there was no mouse to lock.
+        for window in values(backend.windows)
+            window.inbox.applied_lock && _wl_lock!(backend, window)
+        end
+    end
+    if capabilities & 2 != 0 && backend.keyboard == C_NULL
+        backend.keyboard = _wl_listen(_wl_send(backend.seat, WL_SEAT_GET_KEYBOARD, WL_NEW;
+            interface = _wl_core_interface(:wl_keyboard_interface)), WL_KEYBOARD)
+    end
+    return
+end
+
+# Show the pointer shape the window under the mouse has asked for, or none
+# while its lock is in effect. The cursor-shape protocol has no shape for
+# "none"; setting no image as the pointer does it.
+function _wl_show_cursor(backend::WaylandBackend)
+    window = backend.pointer_window
+    window === nothing && return
+    if window.pointer_locked
+        _wl_send(backend.pointer, WL_POINTER_SET_CURSOR, _wl_uint(backend.pointer_serial),
+                 _wl_object(C_NULL), _wl_int(0), _wl_int(0))
+    elseif backend.cursor_device != C_NULL
+        _wl_send(backend.cursor_device, WP_CURSOR_SHAPE_DEVICE_SET_SHAPE, _wl_uint(backend.pointer_serial),
+                 _wl_uint(WAYLAND_CURSOR_SHAPES[Int(window.cursor) + 1]))
+    end
+    return
+end
+
+# --- Locking the mouse. The lock is asked for once and kept until the
+# application lets go: with a persistent lifetime the compositor ends it when
+# the window loses the pointer or the keyboard and takes it up again when the
+# window has both back, saying so each time with `locked` and `unlocked`.
+
+function _wl_lock!(backend::WaylandBackend, window::WaylandWindow)
+    (window.locked_pointer != C_NULL || backend.pointer_constraints == C_NULL || backend.pointer == C_NULL) &&
+        return
+    # No region: anywhere on the window will do.
+    window.locked_pointer = _wl_listen(_wl_send(backend.pointer_constraints, ZWP_POINTER_CONSTRAINTS_LOCK_POINTER,
+        WL_NEW, _wl_object(window.surface), _wl_object(backend.pointer), _wl_object(C_NULL),
+        _wl_uint(ZWP_LIFETIME_PERSISTENT); interface = backend.interfaces["zwp_locked_pointer_v1"]),
+        WL_LOCKED_POINTER)
+    return
+end
+
+# Tell the compositor where the application takes the pointer to be, so that it
+# puts the pointer there when the lock is let go. Like most of a surface's
+# state this takes effect with the next frame, so it is said each time the
+# lock takes effect rather than when it is let go: letting go destroys the
+# lock at once, with only what the frames since have carried. Each time,
+# because a compositor may forget it when a lock ends (KWin does), and the
+# lock may come back with the pointer somewhere else.
+function _wl_lock_hint!(window::WaylandWindow)
+    window.pointer_locked || return
+    x, y = last(_lock_request(window.inbox))
+    (isfinite(x) && isfinite(y)) || return
+    units(position::Float32, limit::Int32) = clamp(position * 120 / window.scale, 0, limit)
+    _wl_send(window.locked_pointer, ZWP_LOCKED_POINTER_SET_CURSOR_POSITION_HINT,
+             _wl_fixed(units(x, window.width)), _wl_fixed(units(y, window.height)))
+    return
+end
+
+function _wl_unlock!(backend::WaylandBackend, window::WaylandWindow)
+    window.locked_pointer == C_NULL && return
+    _wl_destroy(window.locked_pointer, ZWP_LOCKED_POINTER_DESTROY)
+    window.locked_pointer = C_NULL
+    if window.pointer_locked
+        window.pointer_locked = false
+        backend.pointer_window === window && _wl_show_cursor(backend)
+    end
+    _set_locked!(window.inbox, false)
+    return
+end
+
+# A lock that took effect is reported once all that arrived with it has been
+# handled. When the click that gives a window back the keyboard also brings its
+# lock back, compositors tend to say "locked" before passing on the click, and
+# that click is not to be reported (see `_post!`), which it is only while the
+# lock is not yet in effect.
+function _wl_report_locks!(backend::WaylandBackend)
+    backend.lock_taken || return
+    backend.lock_taken = false
+    for window in values(backend.windows)
+        window.pointer_locked && _set_locked!(window.inbox, true)
+    end
+    return
+end
+
+# The mouse buttons, as Linux numbers them: left, right, middle, side, extra, ...
+const WAYLAND_FIRST_BUTTON = 0x110
+
+function _wl_pointer_event!(backend::WaylandBackend, opcode::Int, arguments::Ptr{WlArgument})
+    if opcode == 0              # enter: serial, surface, x, y
+        window = get(backend.windows, _arg_object(arguments, 2), nothing)
+        backend.pointer_window = window
+        backend.pointer_serial = _arg_uint(arguments, 1)
+        window === nothing && return
+        _wl_show_cursor(backend)
+        _post!(window.inbox, EventTags.motion; x = _wl_pixels(window, _arg_fixed(arguments, 3)),
+               y = _wl_pixels(window, _arg_fixed(arguments, 4)))
+        return
+    end
+    window = backend.pointer_window
+    window === nothing && return
+    inbox = window.inbox
+    if opcode == 1              # leave
+        backend.pointer_window = nothing
+        _post!(inbox, EventTags.motion)             # a move to nowhere
+    elseif opcode == 2          # motion: time, x, y
+        _post!(inbox, EventTags.motion; x = _wl_pixels(window, _arg_fixed(arguments, 2)),
+               y = _wl_pixels(window, _arg_fixed(arguments, 3)))
+    elseif opcode == 3          # button: serial, time, button, state
+        backend.serial = _arg_uint(arguments, 1)
+        number = Int(_arg_uint(arguments, 3)) - WAYLAND_FIRST_BUTTON
+        0 <= number < _MOUSE_BUTTON_COUNT &&
+            _post!(inbox, EventTags.button; button = _FIRST_MOUSE_BUTTON + number,
+                   pressed = _arg_uint(arguments, 4) != 0)
+    elseif opcode == 4          # axis: time, axis, value
+        # Ten units are one notch of a wheel; touchpads send fractions. The
+        # wheel turning away from the user is negative here and positive for us.
+        amount = Float32(_arg_fixed(arguments, 3) / 10)
+        _arg_uint(arguments, 2) == 0 ? _post!(inbox, EventTags.scroll; x = 0.0f0, y = -amount) :
+                                       _post!(inbox, EventTags.scroll; x = amount, y = 0.0f0)
+    end
+    return
+end
+
+# --- The keyboard. The compositor sends the layout and reports keys by
+# position; what a key means, and what text it makes, is worked out here with
+# libxkbcommon.
+
+function _wl_free_keymap!(backend::WaylandBackend)
+    backend.compose_state == C_NULL || ccall((:xkb_compose_state_unref, libxkbcommon), Cvoid, (Ptr{Cvoid},), backend.compose_state)
+    backend.compose_table == C_NULL || ccall((:xkb_compose_table_unref, libxkbcommon), Cvoid, (Ptr{Cvoid},), backend.compose_table)
+    backend.xkb_state == C_NULL || ccall((:xkb_state_unref, libxkbcommon), Cvoid, (Ptr{Cvoid},), backend.xkb_state)
+    backend.xkb_keymap == C_NULL || ccall((:xkb_keymap_unref, libxkbcommon), Cvoid, (Ptr{Cvoid},), backend.xkb_keymap)
+    backend.compose_state = backend.compose_table = backend.xkb_state = backend.xkb_keymap = C_NULL
+    return
+end
+
+# The layout arrives as a file to read: the text of an XKB keymap.
+function _wl_load_keymap!(backend::WaylandBackend, format::UInt32, descriptor::Int32, size::UInt32)
+    try
+        format == 1 || return                   # the only format there is
+        memory = ccall(:mmap, Ptr{Cvoid}, (Ptr{Cvoid}, Csize_t, Cint, Cint, Cint, Int64),
+                       C_NULL, size, 1, 2, descriptor, 0)      # to read, private
+        memory == Ptr{Cvoid}(-1) && return
+        keymap = ccall((:xkb_keymap_new_from_buffer, libxkbcommon), Ptr{Cvoid},
+                       (Ptr{Cvoid}, Ptr{Cvoid}, Csize_t, Cint, Cint),
+                       backend.xkb_context, memory, max(size, 1) - 1, 1, 0)   # without the final NUL
+        ccall(:munmap, Cint, (Ptr{Cvoid}, Csize_t), memory, size)
+        keymap == C_NULL && return
+        _wl_free_keymap!(backend)
+        backend.xkb_keymap = keymap
+        backend.xkb_state = ccall((:xkb_state_new, libxkbcommon), Ptr{Cvoid}, (Ptr{Cvoid},), keymap)
+        # Dead keys and the Compose key, by the rules of the user's language.
+        locale = get(ENV, "LC_ALL", "")
+        isempty(locale) && (locale = get(ENV, "LC_CTYPE", ""))
+        isempty(locale) && (locale = get(ENV, "LANG", ""))
+        isempty(locale) && (locale = "C")
+        backend.compose_table = ccall((:xkb_compose_table_new_from_locale, libxkbcommon), Ptr{Cvoid},
+                                      (Ptr{Cvoid}, Cstring, Cint), backend.xkb_context, locale, 0)
+        backend.compose_table == C_NULL ||
+            (backend.compose_state = ccall((:xkb_compose_state_new, libxkbcommon), Ptr{Cvoid},
+                                           (Ptr{Cvoid}, Cint), backend.compose_table, 0))
+    finally
+        ccall(:close, Cint, (Cint,), descriptor)
+    end
+    return
+end
+
+_xkb_modifier_active(backend::WaylandBackend, name::String) =
+    ccall((:xkb_state_mod_name_is_active, libxkbcommon), Cint, (Ptr{Cvoid}, Cstring, Cint),
+          backend.xkb_state, name, 8) > 0                      # as they take effect
+
+# The text that pressing `code` makes, if any.
+function _wl_key_text!(backend::WaylandBackend, code::UInt32)
+    backend.xkb_state == C_NULL && return ""
+    # Control and Alt with a key are commands, not text.
+    (_xkb_modifier_active(backend, "Control") || _xkb_modifier_active(backend, "Mod1")) && return ""
+    buffer = backend.text
+    count = Cint(0)
+    composing = backend.compose_state
+    if composing != C_NULL
+        symbol = ccall((:xkb_state_key_get_one_sym, libxkbcommon), UInt32, (Ptr{Cvoid}, UInt32),
+                       backend.xkb_state, code)
+        # 0: the key took no part. 1: more keys are needed. 2: done. 3: gave up.
+        accepted = ccall((:xkb_compose_state_feed, libxkbcommon), Cint, (Ptr{Cvoid}, UInt32), composing, symbol)
+        status = ccall((:xkb_compose_state_get_status, libxkbcommon), Cint, (Ptr{Cvoid},), composing)
+        if accepted != 0 && status == 1
+            return ""
+        elseif accepted != 0 && status == 2
+            count = ccall((:xkb_compose_state_get_utf8, libxkbcommon), Cint, (Ptr{Cvoid}, Ptr{UInt8}, Csize_t),
+                          composing, buffer, length(buffer))
+            ccall((:xkb_compose_state_reset, libxkbcommon), Cvoid, (Ptr{Cvoid},), composing)
+            return _wl_printable(buffer, count)
+        elseif accepted != 0 && status == 3
+            ccall((:xkb_compose_state_reset, libxkbcommon), Cvoid, (Ptr{Cvoid},), composing)
+            return ""
+        end
+    end
+    count = ccall((:xkb_state_key_get_utf8, libxkbcommon), Cint, (Ptr{Cvoid}, UInt32, Ptr{UInt8}, Csize_t),
+                  backend.xkb_state, code, buffer, length(buffer))
+    return _wl_printable(buffer, count)
+end
+
+function _wl_printable(buffer::Vector{UInt8}, count::Integer)
+    (0 < count < length(buffer)) || return ""
+    text = String(buffer[1:count])
+    return isvalid(text) ? filter(c -> !(c < ' ' || '\x7f' <= c < '\ua0'), text) : ""
+end
+
+function _wl_keyboard_event!(backend::WaylandBackend, opcode::Int, arguments::Ptr{WlArgument})
+    if opcode == 0              # keymap: format, file descriptor, size
+        _wl_load_keymap!(backend, _arg_uint(arguments, 1), _arg_int(arguments, 2), _arg_uint(arguments, 3))
+    elseif opcode == 1          # enter: serial, surface, keys
+        window = get(backend.windows, _arg_object(arguments, 2), nothing)
+        backend.keyboard_window = window
+        window === nothing || _post!(window.inbox, EventTags.focus; state = true)
+    elseif opcode == 2          # leave
+        window = backend.keyboard_window
+        backend.keyboard_window = nothing
+        backend.repeat_key = 0
+        window === nothing && return
+        _post!(window.inbox, EventTags.focus; state = false)
+        # Releases that happen while another window has the keyboard are never
+        # reported, so count everything as released now.
+        inbox = window.inbox
+        lock(inbox.lock)
+        held = inbox.buttons
+        unlock(inbox.lock)
+        for button in held
+            _post!(inbox, EventTags.button; button = Int(button), pressed = false)
+        end
+    elseif opcode == 3          # key: serial, time, key, state
+        backend.serial = _arg_uint(arguments, 1)
+        window = backend.keyboard_window
+        window === nothing && return
+        code = _arg_uint(arguments, 3) + UInt32(8)      # as XKB and X11 number keys
+        pressed = _arg_uint(arguments, 4) != 0
+        button = code < 256 ? Int(X_KEY_TO_BUTTON[code + 1]) : 0
+        button == 0 || _post!(window.inbox, EventTags.button; button, pressed)
+        if pressed
+            text = _wl_key_text!(backend, code)
+            isempty(text) || _post!(window.inbox, EventTags.text; text)
+            # A held key repeats, which under Wayland is the program's to do.
+            if backend.repeat_rate > 0 && backend.xkb_keymap != C_NULL &&
+               ccall((:xkb_keymap_key_repeats, libxkbcommon), Cint, (Ptr{Cvoid}, UInt32), backend.xkb_keymap, code) != 0
+                backend.repeat_key, backend.repeat_text = code, text
+                backend.repeat_at = time_ns() + UInt64(backend.repeat_delay) * 1_000_000
+            end
+        elseif code == backend.repeat_key
+            backend.repeat_key = 0
+        end
+    elseif opcode == 4          # modifiers: serial, held, latched, locked, layout
+        backend.xkb_state == C_NULL || ccall((:xkb_state_update_mask, libxkbcommon), Cint,
+            (Ptr{Cvoid}, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32), backend.xkb_state,
+            _arg_uint(arguments, 2), _arg_uint(arguments, 3), _arg_uint(arguments, 4), 0, 0, _arg_uint(arguments, 5))
+    elseif opcode == 5          # repeat_info: rate, delay
+        backend.repeat_rate, backend.repeat_delay = _arg_int(arguments, 1), _arg_int(arguments, 2)
+    end
+    return
+end
+
+# Report the held key again for as often as it is due.
+function _wl_repeat_keys!(backend::WaylandBackend)
+    window = backend.keyboard_window
+    (backend.repeat_key == 0 || window === nothing || backend.repeat_rate <= 0) && return
+    code = backend.repeat_key
+    button = code < 256 ? Int(X_KEY_TO_BUTTON[code + 1]) : 0
+    interval = UInt64(1_000_000_000) ÷ UInt64(backend.repeat_rate)
+    now = time_ns()
+    count = 0
+    while backend.repeat_at <= now && count < 8         # after a stall, do not catch up for ever
+        button == 0 || _post!(window.inbox, EventTags.button; button, pressed = true, repeat = true)
+        isempty(backend.repeat_text) || _post!(window.inbox, EventTags.text; text = backend.repeat_text)
+        backend.repeat_at += interval
+        count += 1
+    end
+    backend.repeat_at <= now && (backend.repeat_at = now + interval)
+    return
+end
+
+# ---------------------------------------------------------------------------
+# The backend interface.
+
+function _wayland_interfaces()
+    request(pairs::Pair{String,String}...) = Pair{String,String}[pairs...]
+    none = Pair{String,String}[]
+    return Dict{String,Ptr{Cvoid}}(
+        "xdg_wm_base" => _wl_interface("xdg_wm_base", 6,
+            request("destroy" => "", "create_positioner" => "n", "get_xdg_surface" => "no", "pong" => "u"),
+            request("ping" => "u")),
+        "xdg_surface" => _wl_interface("xdg_surface", 6,
+            request("destroy" => "", "get_toplevel" => "n", "get_popup" => "n?oo",
+                    "set_window_geometry" => "iiii", "ack_configure" => "u"),
+            request("configure" => "u")),
+        "xdg_toplevel" => _wl_interface("xdg_toplevel", 6,
+            request("destroy" => "", "set_parent" => "?o", "set_title" => "s", "set_app_id" => "s",
+                    "show_window_menu" => "ouii", "move" => "ou", "resize" => "ouu",
+                    "set_max_size" => "ii", "set_min_size" => "ii", "set_maximized" => "",
+                    "unset_maximized" => "", "set_fullscreen" => "?o", "unset_fullscreen" => "",
+                    "set_minimized" => ""),
+            request("configure" => "iia", "close" => "", "configure_bounds" => "4ii",
+                    "wm_capabilities" => "5a")),
+        "zxdg_decoration_manager_v1" => _wl_interface("zxdg_decoration_manager_v1", 1,
+            request("destroy" => "", "get_toplevel_decoration" => "no"), none),
+        "zxdg_toplevel_decoration_v1" => _wl_interface("zxdg_toplevel_decoration_v1", 1,
+            request("destroy" => "", "set_mode" => "u", "unset_mode" => ""), request("configure" => "u")),
+        "wp_viewporter" => _wl_interface("wp_viewporter", 1,
+            request("destroy" => "", "get_viewport" => "no"), none),
+        "wp_viewport" => _wl_interface("wp_viewport", 1,
+            request("destroy" => "", "set_source" => "ffff", "set_destination" => "ii"), none),
+        "wp_fractional_scale_manager_v1" => _wl_interface("wp_fractional_scale_manager_v1", 1,
+            request("destroy" => "", "get_fractional_scale" => "no"), none),
+        "wp_fractional_scale_v1" => _wl_interface("wp_fractional_scale_v1", 1,
+            request("destroy" => ""), request("preferred_scale" => "u")),
+        "wp_cursor_shape_manager_v1" => _wl_interface("wp_cursor_shape_manager_v1", 1,
+            request("destroy" => "", "get_pointer" => "no", "get_tablet_tool_v2" => "no"), none),
+        "wp_cursor_shape_device_v1" => _wl_interface("wp_cursor_shape_device_v1", 1,
+            request("destroy" => "", "set_shape" => "uu"), none),
+        "zwp_pointer_constraints_v1" => _wl_interface("zwp_pointer_constraints_v1", 1,
+            request("destroy" => "", "lock_pointer" => "noo?ou", "confine_pointer" => "noo?ou"), none),
+        "zwp_locked_pointer_v1" => _wl_interface("zwp_locked_pointer_v1", 1,
+            request("destroy" => "", "set_cursor_position_hint" => "ff", "set_region" => "?o"),
+            request("locked" => "", "unlocked" => "")),
+        "zwp_relative_pointer_manager_v1" => _wl_interface("zwp_relative_pointer_manager_v1", 1,
+            request("destroy" => "", "get_relative_pointer" => "no"), none),
+        "zwp_relative_pointer_v1" => _wl_interface("zwp_relative_pointer_v1", 1,
+            request("destroy" => ""), request("relative_motion" => "uuffff")),
+    )
+end
+
+# Send what is waiting, take in what has arrived and handle it, more than once
+# where one answer leads to the next question.
+function _wl_roundtrip(backend::WaylandBackend)
+    # This waits for the compositor to answer. Other threads may collect
+    # garbage meanwhile; the events it brings are handled as always.
+    display = backend.display
+    (@ccall gc_safe = true libwayland.wl_display_roundtrip(display::Ptr{Cvoid})::Cint) < 0 &&
+        error("the connection to the Wayland compositor was lost")
+    return
+end
+
+function _start_backend(::Type{WaylandBackend}, platform::Platform)
+    display = ccall((:wl_display_connect, libwayland), Ptr{Cvoid}, (Ptr{Cvoid},), C_NULL)
+    display == C_NULL && error("could not connect to a Wayland compositor" *
+        (haskey(ENV, "WAYLAND_DISPLAY") ? "." : " (WAYLAND_DISPLAY is not set)."))
+    pipe = Ref((Cint(-1), Cint(-1)))
+    # Close-on-exec and non-blocking, on both ends.
+    ccall(:pipe2, Cint, (Ptr{Cvoid}, Cint), pipe, 0o2000000 | 0o4000) == 0 ||
+        error("could not create a pipe")
+    backend = WaylandBackend(display, ccall((:wl_display_get_fd, libwayland), Cint, (Ptr{Cvoid},), display),
+        pipe[][1], pipe[][2], C_NULL, C_NULL, C_NULL, C_NULL, C_NULL, C_NULL, C_NULL, C_NULL, C_NULL,
+        C_NULL, C_NULL, 0, _wayland_interfaces(), Dict{Ptr{Cvoid},WaylandWindow}(),
+        C_NULL, C_NULL, nothing, 0, C_NULL, false,
+        C_NULL, nothing, ccall((:xkb_context_new, libxkbcommon), Ptr{Cvoid}, (Cint,), 0), C_NULL, C_NULL,
+        C_NULL, C_NULL, 0, 0, 0, "", 0, 0,
+        C_NULL, Dict{Ptr{Cvoid},Vector{String}}(), C_NULL, C_NULL, "", zeros(UInt8, 256))
+    WAYLAND[] = backend
+    try
+        backend.registry = _wl_listen(_wl_send(display, WL_DISPLAY_GET_REGISTRY, WL_NEW;
+            interface = _wl_core_interface(:wl_registry_interface)), WL_REGISTRY)
+        _wl_roundtrip(backend)          # the compositor lists its services
+        _wl_roundtrip(backend)          # and they say what they have to say
+        (backend.compositor == C_NULL || backend.wm_base == C_NULL) &&
+            error("the Wayland compositor does not offer ordinary windows (xdg-shell)")
+        backend.decoration_manager == C_NULL &&
+            error("the Wayland compositor does not draw title bars for programs (xdg-decoration)")
+        backend.cursor_shape_manager == C_NULL &&
+            error("the Wayland compositor cannot be asked for a pointer shape (cursor-shape)")
+        if backend.data_device_manager != C_NULL && backend.seat != C_NULL
+            backend.data_device = _wl_listen(_wl_send(backend.data_device_manager,
+                WL_DATA_DEVICE_MANAGER_GET_DATA_DEVICE, WL_NEW, _wl_object(backend.seat);
+                interface = _wl_core_interface(:wl_data_device_interface)), WL_DATA_DEVICE)
+            _wl_roundtrip(backend)
+        end
+    catch
+        _stop!(backend, platform)
+        rethrow()
+    end
+    return backend
+end
+
+_vulkan_extensions(::WaylandBackend) = ["VK_KHR_surface", "VK_KHR_wayland_surface"]
+_event_descriptor(backend::WaylandBackend) = Int(backend.connection)
+# A held key is due to repeat.
+_next_deadline(backend::WaylandBackend) =
+    backend.repeat_key != 0 && backend.keyboard_window !== nothing ? backend.repeat_at : typemax(UInt64)
+
+function _stop!(backend::WaylandBackend, platform::Platform)
+    _wl_free_keymap!(backend)
+    backend.xkb_context == C_NULL ||
+        ccall((:xkb_context_unref, libxkbcommon), Cvoid, (Ptr{Cvoid},), backend.xkb_context)
+    backend.xkb_context = C_NULL
+    ccall((:wl_display_disconnect, libwayland), Cvoid, (Ptr{Cvoid},), backend.display)
+    ccall(:close, Cint, (Cint,), backend.wake_read)
+    ccall(:close, Cint, (Cint,), backend.wake_write)
+    WAYLAND[] === backend && (WAYLAND[] = nothing)
+    return
+end
+
+function _wake(backend::WaylandBackend)
+    byte = Ref{UInt8}(1)
+    ccall(:write, Cssize_t, (Cint, Ptr{UInt8}, Csize_t), backend.wake_write, byte, 1)
+    return
+end
+
+# Sleeps until the compositor has something to say, `_wake` is called, or a
+# held key is due to repeat. The graphics driver reads from the same
+# connection on the task that draws; libwayland is made for that, and nothing
+# either reader takes in is kept from the other.
+function _process_events!(backend::WaylandBackend, platform::Platform; block::Bool)
+    display = backend.display
+    # Announce that this thread is about to read; first handle what is already here.
+    while ccall((:wl_display_prepare_read, libwayland), Cint, (Ptr{Cvoid},), display) != 0
+        ccall((:wl_display_dispatch_pending, libwayland), Cint, (Ptr{Cvoid},), display)
+    end
+    ccall((:wl_display_flush, libwayland), Cint, (Ptr{Cvoid},), display)
+    timeout = Cint(0)
+    if block
+        timeout = Cint(-1)
+        if backend.repeat_key != 0 && backend.keyboard_window !== nothing
+            now = time_ns()
+            timeout = backend.repeat_at <= now ? Cint(0) : Cint(min((backend.repeat_at - now) ÷ 1_000_000 + 1, 1000))
+        end
+    end
+    # struct pollfd { int fd; short events; short revents; }, twice. POLLIN is 1.
+    fds = Ref((backend.connection, Int16(1), Int16(0), backend.wake_read, Int16(1), Int16(0)))
+    @ccall gc_safe = true poll(fds::Ptr{Cvoid}, 2::Culong, timeout::Cint)::Cint
+    if fds[][3] & 1 != 0
+        ccall((:wl_display_read_events, libwayland), Cint, (Ptr{Cvoid},), display)
+    else
+        ccall((:wl_display_cancel_read, libwayland), Cvoid, (Ptr{Cvoid},), display)
+    end
+    buffer = backend.text
+    while ccall(:read, Cssize_t, (Cint, Ptr{UInt8}, Csize_t), backend.wake_read, buffer, length(buffer)) > 0
+    end
+    ccall((:wl_display_dispatch_pending, libwayland), Cint, (Ptr{Cvoid},), display)
+    _wl_report_locks!(backend)
+    _wl_repeat_keys!(backend)
+    ccall((:wl_display_flush, libwayland), Cint, (Ptr{Cvoid},), display)
+    return
+end
+
+function _create_window!(backend::WaylandBackend, platform::Platform, request::Request)
+    interfaces = backend.interfaces
+    surface = _wl_listen(_wl_send(backend.compositor, WL_COMPOSITOR_CREATE_SURFACE, WL_NEW;
+        interface = _wl_core_interface(:wl_surface_interface)), WL_SURFACE)
+    xdg_surface = _wl_listen(_wl_send(backend.wm_base, XDG_WM_BASE_GET_XDG_SURFACE, WL_NEW, _wl_object(surface);
+        interface = interfaces["xdg_surface"]), WL_XDG_SURFACE)
+    toplevel = _wl_listen(_wl_send(xdg_surface, XDG_SURFACE_GET_TOPLEVEL, WL_NEW;
+        interface = interfaces["xdg_toplevel"]), WL_TOPLEVEL)
+    # The title bar and borders are the compositor's to draw.
+    decoration = _wl_listen(_wl_send(backend.decoration_manager, XDG_DECORATION_MANAGER_GET_TOPLEVEL_DECORATION,
+        WL_NEW, _wl_object(toplevel); interface = interfaces["zxdg_toplevel_decoration_v1"]), WL_DECORATION)
+    _wl_send(decoration, XDG_TOPLEVEL_DECORATION_SET_MODE, _wl_uint(XDG_TOPLEVEL_DECORATION_MODE_SERVER_SIDE))
+    # Scales that are not whole numbers need both of these.
+    fractional = backend.fractional_scale_manager != C_NULL && backend.viewporter != C_NULL
+    viewport = !fractional ? C_NULL : _wl_send(backend.viewporter, WP_VIEWPORTER_GET_VIEWPORT, WL_NEW,
+        _wl_object(surface); interface = interfaces["wp_viewport"])
+    fractional_scale = !fractional ? C_NULL : _wl_listen(_wl_send(backend.fractional_scale_manager,
+        WP_FRACTIONAL_SCALE_MANAGER_GET_FRACTIONAL_SCALE, WL_NEW, _wl_object(surface);
+        interface = interfaces["wp_fractional_scale_v1"]), WL_FRACTIONAL_SCALE)
+
+    title, name = request.title, "openwindows"
+    '\0' in title && (title = String(first(split(title, '\0'))))      # a C string ends at a NUL
+    GC.@preserve title name begin
+        _wl_send(toplevel, XDG_TOPLEVEL_SET_TITLE, _wl_string(title))
+        _wl_send(toplevel, XDG_TOPLEVEL_SET_APP_ID, _wl_string(name))
+    end
+    inbox = request.inbox::Inbox
+    window = WaylandWindow(surface, xdg_surface, toplevel, decoration, viewport, fractional_scale, inbox,
+                           request.width, request.height, 120, request.width, request.height,
+                           false, false, C_NULL, Cursors.arrow, C_NULL, false)
+    backend.windows[surface] = window
+    _wl_apply_size!(window, window.width, window.height, window.scale)
+    # A first commit with nothing to show asks the compositor how it wants the
+    # window; its answer is waited for, so that the first frame fits.
+    _wl_send(surface, WL_SURFACE_COMMIT)
+    for _ in 1:10
+        window.configured && break
+        _wl_roundtrip(backend)
+    end
+    request.handle = surface
+    return
+end
+
+function _destroy_window!(backend::WaylandBackend, platform::Platform, handle::Ptr{Cvoid})
+    window = pop!(backend.windows, handle, nothing)
+    window === nothing && return
+    backend.pointer_window === window && (backend.pointer_window = nothing)
+    backend.keyboard_window === window && ((backend.keyboard_window, backend.repeat_key) = (nothing, 0))
+    window.frame_callback == C_NULL ||
+        ccall((:wl_proxy_destroy, libwayland), Cvoid, (Ptr{Cvoid},), window.frame_callback)
+    window.frame_callback = C_NULL
+    _wl_destroy(window.locked_pointer, ZWP_LOCKED_POINTER_DESTROY)
+    window.locked_pointer = C_NULL
+    _wl_destroy(window.fractional_scale, WP_FRACTIONAL_SCALE_DESTROY)
+    _wl_destroy(window.viewport, WP_VIEWPORT_DESTROY)
+    _wl_destroy(window.decoration, XDG_TOPLEVEL_DECORATION_DESTROY)
+    _wl_destroy(window.toplevel, XDG_TOPLEVEL_DESTROY)
+    _wl_destroy(window.xdg_surface, XDG_SURFACE_DESTROY)
+    _wl_destroy(window.surface, WL_SURFACE_DESTROY)
+    ccall((:wl_display_flush, libwayland), Cint, (Ptr{Cvoid},), backend.display)
+    return
+end
+
+# Ask to be told when the compositor has taken the frame that is about to be
+# handed over. The request takes effect with that frame.
+function _frame_begins(backend::WaylandBackend, handle::Ptr{Cvoid})
+    window = get(backend.windows, handle, nothing)
+    # One that was never answered (the window is covered) still stands.
+    (window === nothing || window.frame_callback != C_NULL) && return
+    window.frame_callback = _wl_listen(_wl_send(window.surface, WL_SURFACE_FRAME, WL_NEW;
+        interface = _wl_core_interface(:wl_callback_interface), version = 1), WL_FRAME)
+    return
+end
+
+function _frame_pending(backend::WaylandBackend, handle::Ptr{Cvoid})
+    window = get(backend.windows, handle, nothing)
+    return window !== nothing && window.frame_callback != C_NULL
+end
+
+function _wait_readable(backend::WaylandBackend, milliseconds::Integer)
+    ccall((:wl_display_flush, libwayland), Cint, (Ptr{Cvoid},), backend.display)
+    fds = Ref((backend.connection, Int16(1), Int16(0)))
+    @ccall gc_safe = true poll(fds::Ptr{Cvoid}, 1::Culong, Cint(milliseconds)::Cint)::Cint
+    return
+end
+
+struct VkWaylandSurfaceCreateInfoKHR
+    sType::UInt32
+    pNext::Ptr{Cvoid}
+    flags::UInt32
+    display::Ptr{Cvoid}
+    surface::Ptr{Cvoid}
+end
+
+function _create_surface!(backend::WaylandBackend, request::Request)
+    info = Ref(VkWaylandSurfaceCreateInfoKHR(1000006000, C_NULL, 0, backend.display, request.handle))
+    surface = Ref{UInt64}(0)
+    code = ccall((:vkCreateWaylandSurfaceKHR, libvulkan), Int32,
+                 (Ptr{Cvoid}, Ptr{VkWaylandSurfaceCreateInfoKHR}, Ptr{Cvoid}, Ptr{UInt64}),
+                 request.instance, info, C_NULL, surface)
+    if code == 0
+        request.surface = surface[]
+    else
+        request.error = "could not create a Vulkan surface for the window (VkResult $code)"
+    end
+    return
+end
+
+function _set_cursor!(backend::WaylandBackend, handle::Ptr{Cvoid}, cursor::Cursor)
+    window = get(backend.windows, handle, nothing)
+    window === nothing && return
+    window.cursor = cursor
+    backend.pointer_window === window && _wl_show_cursor(backend)
+    ccall((:wl_display_flush, libwayland), Cint, (Ptr{Cvoid},), backend.display)
+    return
+end
+
+# `at` is not needed here: it is where the lock was asked for, which the
+# compositor is told each time the lock takes effect (see `_wl_lock_hint!`).
+function _set_mouse_lock!(backend::WaylandBackend, handle::Ptr{Cvoid}, inbox::Inbox, locked::Bool,
+                          at::Tuple{Float32,Float32})
+    window = get(backend.windows, handle, nothing)
+    window === nothing && return
+    locked ? _wl_lock!(backend, window) : _wl_unlock!(backend, window)
+    ccall((:wl_display_flush, libwayland), Cint, (Ptr{Cvoid},), backend.display)
+    return
+end
+
+# Input methods are reached through a protocol that is not spoken here yet.
+_set_text_input!(::WaylandBackend, handle::Ptr{Cvoid}, inbox::Inbox, active::Bool,
+                 caret::NTuple{4,Float32}) = nothing
+
+const WAYLAND_TEXT_KINDS = ("text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING")
+
+# The clipboard is handed over through a pipe: the program that owns it writes
+# what it holds into one end, on request.
+function _get_clipboard(backend::WaylandBackend, platform::Platform)
+    backend.source != C_NULL && return backend.clipboard     # it is ours
+    offer = backend.selection
+    kinds = get(backend.offers, offer, nothing)
+    (offer == C_NULL || kinds === nothing) && return ""
+    kind = ""                                               # the first of ours that is on offer
+    for wanted in WAYLAND_TEXT_KINDS
+        isempty(kind) && wanted in kinds && (kind = wanted)
+    end
+    isempty(kind) && return ""
+    pipe = Ref((Cint(-1), Cint(-1)))
+    ccall(:pipe2, Cint, (Ptr{Cvoid}, Cint), pipe, 0o2000000) == 0 || return ""
+    reading, writing = pipe[]
+    GC.@preserve kind _wl_send(offer, WL_DATA_OFFER_RECEIVE, _wl_string(kind), _wl_int(writing))
+    ccall(:close, Cint, (Cint,), writing)
+    ccall((:wl_display_flush, libwayland), Cint, (Ptr{Cvoid},), backend.display)
+    bytes = UInt8[]
+    buffer = zeros(UInt8, 4096)
+    deadline = time_ns() + 1_000_000_000         # a program that does not answer is not waited for
+    while length(bytes) < 64_000_000
+        remaining = (deadline - min(deadline, time_ns())) ÷ 1_000_000
+        fds = Ref((reading, Int16(1), Int16(0)))
+        (@ccall gc_safe = true poll(fds::Ptr{Cvoid}, 1::Culong, Cint(remaining)::Cint)::Cint) > 0 || break
+        count = ccall(:read, Cssize_t, (Cint, Ptr{UInt8}, Csize_t), reading, buffer, length(buffer))
+        count <= 0 && break
+        append!(bytes, view(buffer, 1:count))
+    end
+    ccall(:close, Cint, (Cint,), reading)
+    text = String(bytes)
+    return isvalid(text) ? text : ""
+end
+
+function _set_clipboard!(backend::WaylandBackend, text::String)
+    (backend.data_device_manager == C_NULL || backend.data_device == C_NULL) && return
+    source = _wl_listen(_wl_send(backend.data_device_manager, WL_DATA_DEVICE_MANAGER_CREATE_DATA_SOURCE, WL_NEW;
+        interface = _wl_core_interface(:wl_data_source_interface)), WL_DATA_SOURCE)
+    for kind in WAYLAND_TEXT_KINDS
+        GC.@preserve kind _wl_send(source, WL_DATA_SOURCE_OFFER, _wl_string(kind))
+    end
+    backend.source, backend.clipboard = source, text
+    # The compositor only accepts this from the program the user last typed or clicked in.
+    _wl_send(backend.data_device, WL_DATA_DEVICE_SET_SELECTION, _wl_object(source), _wl_uint(backend.serial))
+    ccall((:wl_display_flush, libwayland), Cint, (Ptr{Cvoid},), backend.display)
+    return
+end
+
+# ---------------------------------------------------------------------------
+# Which backend a Linux desktop gets.
+
+"""
+The backend for Linux, chosen when the first window is opened: Wayland where
+the session is a Wayland one and the compositor draws title bars for programs,
+and X11 otherwise. Setting the environment variable `OPENWINDOWS_BACKEND` to
+`wayland` or `x11` decides it instead.
+"""
+struct LinuxBackend <: Backend end
+
+function _start_backend(::Type{LinuxBackend}, platform::Platform)
+    choice = lowercase(get(ENV, "OPENWINDOWS_BACKEND", ""))
+    choice == "x11" && return _start_backend(X11Backend, platform)
+    choice == "wayland" && return _start_backend(WaylandBackend, platform)
+    choice == "" || error("OPENWINDOWS_BACKEND is \"", choice, "\"; the backends here are \"wayland\" and \"x11\"")
+    if haskey(ENV, "WAYLAND_DISPLAY")
+        try
+            return _start_backend(WaylandBackend, platform)
+        catch
+            # No usable Wayland compositor after all; it will be running X11 programs.
+        end
+    end
+    return _start_backend(X11Backend, platform)
+end

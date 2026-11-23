@@ -1,0 +1,1321 @@
+# The X11 backend: the X Window System, spoken to directly through Xlib.
+#
+# This runs on any X server, and under Wayland through Xwayland.
+#
+# Xlib is a C library built around structures and variadic functions. Events
+# arrive in a 192-byte union, `XEvent`, which is read here by offset; the
+# offsets are those of the 64-bit ABI, on which `long` and pointers are 8
+# bytes. Variadic functions are called with every argument passed as a
+# pointer-sized value, which is how the platforms Julia runs on pass them.
+
+const libX11 = Xorg_libX11_jll.libX11
+const libXcursor = Xorg_libXcursor_jll.libXcursor
+const libXi = Xorg_libXi_jll.libXi
+const libXext = Xorg_libXext_jll.libXext
+
+# A 64-bit value as the Sync extension passes it.
+struct XSyncValue
+    hi::Cint
+    lo::Cuint
+end
+
+@assert Sys.WORD_SIZE == 64 "the X11 backend reads Xlib structures laid out for 64-bit systems"
+
+const XID = Culong
+const XAtom = Culong
+
+# Event types.
+const X_KeyPress, X_KeyRelease = Cint(2), Cint(3)
+const X_ButtonPress, X_ButtonRelease = Cint(4), Cint(5)
+const X_MotionNotify, X_EnterNotify, X_LeaveNotify = Cint(6), Cint(7), Cint(8)
+const X_FocusIn, X_FocusOut = Cint(9), Cint(10)
+const X_Expose = Cint(12)
+const X_VisibilityNotify, X_UnmapNotify, X_MapNotify = Cint(15), Cint(18), Cint(19)
+const X_ConfigureNotify = Cint(22)
+const X_PropertyNotify = Cint(28)
+const X_SelectionClear, X_SelectionRequest, X_SelectionNotify = Cint(29), Cint(30), Cint(31)
+const X_ClientMessage = Cint(33)
+const X_GenericEvent = Cint(35)
+
+# Events of the XInput extension, version 2.
+const XI_DeviceChanged, XI_ButtonPress, XI_ButtonRelease, XI_Motion = Cint(1), Cint(4), Cint(5), Cint(6)
+const XI_RawMotion = Cint(17)
+const XIPointerEmulated = Cint(1 << 16)
+const XIAllMasterDevices = Cint(1)
+
+# Event masks.
+const X_EVENT_MASK = Clong(1 << 0 | 1 << 1 |    # key press, key release
+                           1 << 4 | 1 << 5 |    # enter, leave
+                           1 << 15 |            # exposure
+                           1 << 16 |            # visibility
+                           1 << 17 |            # structure (size, close)
+                           1 << 21 |            # focus change
+                           1 << 22)             # properties (the window manager's state)
+# Mouse buttons and motion, when they are not taken from the XInput extension.
+const X_POINTER_MASK = Clong(1 << 2 | 1 << 3 | 1 << 6)
+const X_BUTTON_MASK = Cuint(1 << 2 | 1 << 3)       # button press, button release
+const X_PropertyChangeMask = Clong(1 << 22)
+
+const X_ControlMask, X_Mod1Mask = Cuint(1 << 2), Cuint(1 << 3)
+
+# Input method styles.
+const XIMPreeditPosition, XIMPreeditNothing = Culong(0x0004), Culong(0x0008)
+const XIMStatusNothing = Culong(0x0400)
+const XBufferOverflow, XLookupChars, XLookupBoth = Cint(-1), Cint(2), Cint(4)
+
+# Linux key codes ("evdev" codes) for the keys OpenWindows knows. X servers on
+# Linux, Xwayland included, number their keys with these plus 8.
+const EVDEV_KEYS = Pair{Int,Button}[
+    PC_SCAN_CODES...,
+    86 => Buttons.key_world_2, 87 => Buttons.key_f11, 88 => Buttons.key_f12,
+    96 => Buttons.key_kp_enter, 97 => Buttons.key_right_control, 98 => Buttons.key_kp_divide,
+    99 => Buttons.key_print_screen, 100 => Buttons.key_right_alt,
+    102 => Buttons.key_home, 103 => Buttons.key_up, 104 => Buttons.key_page_up,
+    105 => Buttons.key_left, 106 => Buttons.key_right, 107 => Buttons.key_end,
+    108 => Buttons.key_down, 109 => Buttons.key_page_down, 110 => Buttons.key_insert,
+    111 => Buttons.key_delete, 117 => Buttons.key_kp_equal, 119 => Buttons.key_pause,
+    125 => Buttons.key_left_super, 126 => Buttons.key_right_super, 127 => Buttons.key_menu,
+    (182 + n => getproperty(Buttons, Symbol(:key_f, 12 + n)) for n in 1:12)...,
+]
+
+# X key code -> Int(button), 0 if unknown.
+const X_KEY_TO_BUTTON = let table = zeros(UInt8, 256)
+    for (code, button) in EVDEV_KEYS
+        table[code + 8 + 1] = Int(button)
+    end
+    table
+end
+
+# An axis of a pointing device that scrolls: a wheel, or two fingers on a
+# touchpad. The XInput extension reports its position as a number that keeps
+# growing or shrinking, of which `increment` is the amount of one wheel notch.
+mutable struct X11Scroller
+    const number::Int           # which of the device's axes
+    const vertical::Bool
+    const increment::Float64
+    last::Float64               # the position last seen; NaN when not known
+end
+
+# What the backend keeps for each window.
+mutable struct X11Window
+    const id::XID
+    const inbox::Inbox
+    input_context::Ptr{Cvoid}           # for text input; C_NULL if there is none
+    positions_preedit::Bool             # the input method can be told where the caret is
+    caret::NTuple{4,Float32}
+    mouse::Tuple{Float32,Float32}       # the position last reported
+    mapped::Bool                        # on a screen, as opposed to minimized or withdrawn
+    obscured::Bool                      # completely covered by other windows
+    hidden::Bool                        # the window manager says it is hidden
+    # Resizing in step with the window manager, see `_x11_acknowledge_frames!`.
+    sync_counter::XID                   # 0 if this is not available
+    sync_value::Int64                   # what to set the counter to; -1 when nothing is asked
+    sync_size::UInt64                   # the size that has to be drawn first; 0 until it is known
+    sync_frame::UInt64                  # the count of frames when one of that size was first seen; 0 before
+    sync_time::UInt64                   # and when that was
+    const key_times::Vector{Culong}     # when each key code last went down, see `_x11_key!`
+    # Locking the mouse, see `_set_mouse_lock!`.
+    focused::Bool                       # the window has the keyboard
+    want_lock::Bool                     # the application wants the mouse locked
+    lock_at::Tuple{Float32,Float32}     # where to put the pointer back, in pixels
+    locked::Bool                        # the pointer is grabbed
+    lock_tried::UInt64                  # when grabbing it was last tried
+end
+
+mutable struct X11Backend <: Backend
+    const display::Ptr{Cvoid}
+    const connection::Cint              # the file descriptor of the connection to the server
+    const wake_read::Cint               # a pipe that `_wake` writes to
+    const wake_write::Cint
+    const root::XID
+    const helper::XID                   # an invisible window that owns the clipboard
+    const scale::Float32
+    const input_method::Ptr{Cvoid}      # C_NULL if there is none
+    const input_style::Culong           # the style its input contexts are made with
+    const font_set::Ptr{Cvoid}          # needed by input contexts that position the preedit
+    const windows::Dict{XID,X11Window}
+    const cursors::Vector{XID}          # by Int(cursor) + 1; 0 until first used
+    const xinput::Cint                  # the XInput extension's number; 0 if it cannot be used
+    scroll_device::Cint                 # the device `scrollers` describes
+    const scrollers::Vector{X11Scroller}
+    const event::Vector{UInt8}          # the event being handled
+    const scratch::Vector{UInt8}        # a second event: one peeked at, or one being sent
+    const text::Vector{UInt8}
+    clipboard::String                   # what we put on the clipboard, while we own it
+    owns_clipboard::Bool
+    blank_cursor::XID                   # an invisible pointer; 0 until first used
+    locked_window::XID                  # the window that has the mouse locked; 0 if none
+    # Atoms.
+    const wm_protocols::XAtom
+    const wm_delete_window::XAtom
+    const net_wm_name::XAtom
+    const net_wm_state::XAtom
+    const net_wm_state_hidden::XAtom
+    const net_wm_sync_request::XAtom
+    const net_wm_sync_request_counter::XAtom
+    const sync::Bool                    # the server has the Sync extension
+    const utf8_string::XAtom
+    const clipboard_atom::XAtom
+    const targets::XAtom
+    const incr::XAtom
+    const transfer::XAtom               # the property clipboard contents arrive in
+end
+
+# ---------------------------------------------------------------------------
+# Small helpers.
+
+_x11_atom(display::Ptr{Cvoid}, name::String) =
+    ccall((:XInternAtom, libX11), XAtom, (Ptr{Cvoid}, Cstring, Cint), display, name, 0)
+
+# Read a field of the event in `buffer`.
+_field(buffer::Vector{UInt8}, ::Type{T}, offset::Int) where {T} =
+    GC.@preserve buffer unsafe_load(Ptr{T}(pointer(buffer) + offset))
+_set_field!(buffer::Vector{UInt8}, offset::Int, value::T) where {T} =
+    GC.@preserve buffer unsafe_store!(Ptr{T}(pointer(buffer) + offset), value)
+
+_handle(id::XID) = Ptr{Cvoid}(UInt(id))
+_window_id(handle::Ptr{Cvoid}) = XID(UInt(handle))
+
+# Xlib's own handler for errors reported by the server ends the process. Most
+# such errors are harmless here (a window that went away while a request for
+# it was on its way), so they are noted and otherwise ignored.
+const X11_LAST_ERROR = Ref{Cint}(0)
+
+function _x11_on_error(display::Ptr{Cvoid}, event::Ptr{Cvoid})::Cint
+    # XErrorEvent: type, display, resourceid, serial, error_code ...
+    X11_LAST_ERROR[] = unsafe_load(Ptr{UInt8}(event + 32))
+    return 0
+end
+
+# ---------------------------------------------------------------------------
+# Starting and stopping.
+
+function _start_backend(::Type{X11Backend}, platform::Platform)
+    # Two threads use the connection: this one, and the one Vulkan presents on.
+    ccall((:XInitThreads, libX11), Cint, ()) == 0 &&
+        error("the X library cannot be used from more than one thread")
+    display = ccall((:XOpenDisplay, libX11), Ptr{Cvoid}, (Ptr{Cvoid},), C_NULL)
+    display == C_NULL && error(
+        "could not connect to an X server" *
+        (haskey(ENV, "DISPLAY") ? " at DISPLAY=$(ENV["DISPLAY"])." :
+         ": the DISPLAY environment variable is not set. Is this a graphical session?"))
+    ccall((:XSetErrorHandler, libX11), Ptr{Cvoid}, (Ptr{Cvoid},),
+          @cfunction(_x11_on_error, Cint, (Ptr{Cvoid}, Ptr{Cvoid})))
+    root = ccall((:XDefaultRootWindow, libX11), XID, (Ptr{Cvoid},), display)
+
+    pipe = zeros(Cint, 2)
+    ccall(:pipe, Cint, (Ptr{Cint},), pipe) == 0 || error("could not create a pipe")
+    for fd in pipe      # non-blocking (O_NONBLOCK), so that neither end can stall
+        flags = ccall(:fcntl, Cint, (Cint, Cint), fd, 3)                    # F_GETFL
+        ccall(:fcntl, Cint, (Cint, Cint, Cint), fd, 4, flags | 0o4000)      # F_SETFL
+    end
+
+    # A held key reports presses only, rather than a release and a press each time.
+    supported = Ref{Cint}(0)
+    ccall((:XkbSetDetectableAutoRepeat, libX11), Cint, (Ptr{Cvoid}, Cint, Ptr{Cint}),
+          display, 1, supported)
+
+    # The scale of the display is the "Xft.dpi" setting, relative to 96.
+    scale = 1.0f0
+    dpi = ccall((:XGetDefault, libX11), Cstring, (Ptr{Cvoid}, Cstring, Cstring), display, "Xft", "dpi")
+    if dpi != C_NULL
+        value = tryparse(Float32, unsafe_string(dpi))
+        value !== nothing && 48 <= value <= 960 && (scale = value / 96)
+    end
+
+    helper = ccall((:XCreateSimpleWindow, libX11), XID,
+                   (Ptr{Cvoid}, XID, Cint, Cint, Cuint, Cuint, Cuint, Culong, Culong),
+                   display, root, -10, -10, 1, 1, 0, 0, 0)
+    ccall((:XSelectInput, libX11), Cint, (Ptr{Cvoid}, XID, Clong), display, helper,
+          X_PropertyChangeMask)
+
+    input_method, input_style, font_set = _x11_open_input_method(display)
+
+    return X11Backend(display, ccall((:XConnectionNumber, libX11), Cint, (Ptr{Cvoid},), display),
+        pipe[1], pipe[2], root, helper, scale, input_method, input_style, font_set,
+        Dict{XID,X11Window}(), zeros(XID, length(instances(Cursor))),
+        _x11_find_xinput(display), -1, X11Scroller[],
+        zeros(UInt8, 192), zeros(UInt8, 192), zeros(UInt8, 256), "", false, XID(0), XID(0),
+        _x11_atom(display, "WM_PROTOCOLS"), _x11_atom(display, "WM_DELETE_WINDOW"),
+        _x11_atom(display, "_NET_WM_NAME"), _x11_atom(display, "_NET_WM_STATE"),
+        _x11_atom(display, "_NET_WM_STATE_HIDDEN"), _x11_atom(display, "_NET_WM_SYNC_REQUEST"),
+        _x11_atom(display, "_NET_WM_SYNC_REQUEST_COUNTER"), _x11_has_sync(display),
+        _x11_atom(display, "UTF8_STRING"),
+        _x11_atom(display, "CLIPBOARD"), _x11_atom(display, "TARGETS"),
+        _x11_atom(display, "INCR"), _x11_atom(display, "OPENWINDOWS_TRANSFER"))
+end
+
+_vulkan_extensions(::X11Backend) = ["VK_KHR_surface", "VK_KHR_xlib_surface"]
+_event_descriptor(backend::X11Backend) = Int(backend.connection)
+
+function _stop!(backend::X11Backend, platform::Platform)
+    backend.input_method == C_NULL ||
+        ccall((:XCloseIM, libX11), Cint, (Ptr{Cvoid},), backend.input_method)
+    ccall((:XDestroyWindow, libX11), Cint, (Ptr{Cvoid}, XID), backend.display, backend.helper)
+    ccall((:XCloseDisplay, libX11), Cint, (Ptr{Cvoid},), backend.display)
+    ccall(:close, Cint, (Cint,), backend.wake_read)
+    ccall(:close, Cint, (Cint,), backend.wake_write)
+    return
+end
+
+# May be called from any thread. A full pipe means a wake is already on its way.
+# Drawing shares the connection to the server with this backend: Vulkan
+# presents frames over it, on the task that draws, and whenever it reads from
+# the connection it takes in everything that has arrived, input included. That
+# input then waits inside Xlib, where the platform thread, asleep until the
+# connection has something to read, does not see it: a key could go unnoticed
+# until something else happened, half a second later in measurements. So the
+# platform thread is woken after every frame to look at what is waiting.
+_after_frame(backend::X11Backend) = _wake(backend)
+
+function _wake(backend::X11Backend)
+    byte = Ref{UInt8}(1)
+    ccall(:write, Cssize_t, (Cint, Ptr{UInt8}, Csize_t), backend.wake_write, byte, 1)
+    return
+end
+
+# ---------------------------------------------------------------------------
+# Text input.
+#
+# Key presses become text through an "input method". The one built into Xlib
+# handles the keyboard layout, dead keys and compose sequences. A separate
+# program, for languages such as Chinese, Japanese and Korean, can take its
+# place; it shows what is being composed in a window of its own, which it puts
+# at the caret if it is of the kind that can be told where the caret is.
+
+function _x11_open_input_method(display::Ptr{Cvoid})
+    # Xlib reads the user's locale to choose the input method. An empty
+    # string means "from the environment"; 0 is LC_CTYPE, which is all we set.
+    locale = ccall(:setlocale, Cstring, (Cint, Cstring), 0, "")
+    if locale == C_NULL || ccall((:XSupportsLocale, libX11), Cint, ()) == 0
+        ccall(:setlocale, Cstring, (Cint, Cstring), 0, "C")
+    end
+    ccall((:XSetLocaleModifiers, libX11), Cstring, (Cstring,), "")
+    method = ccall((:XOpenIM, libX11), Ptr{Cvoid}, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
+                   display, C_NULL, C_NULL, C_NULL)
+    if method == C_NULL
+        # No input method program answered: fall back to the built-in one.
+        ccall((:XSetLocaleModifiers, libX11), Cstring, (Cstring,), "@im=none")
+        method = ccall((:XOpenIM, libX11), Ptr{Cvoid},
+                       (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}), display, C_NULL, C_NULL, C_NULL)
+    end
+    method == C_NULL && return C_NULL, Culong(0), C_NULL
+
+    # Ask which styles it offers. XIMStyles: unsigned short count; XIMStyle *styles.
+    positions = false
+    styles = Ref{Ptr{Cvoid}}(C_NULL)
+    ccall((:XGetIMValues, libX11), Cstring, (Ptr{Cvoid}, Ptr{Cvoid}...),
+          method, pointer("queryInputStyle"), Base.unsafe_convert(Ptr{Cvoid}, styles), C_NULL)
+    if styles[] != C_NULL
+        count = unsafe_load(Ptr{UInt16}(styles[]))
+        list = unsafe_load(Ptr{Ptr{Culong}}(styles[] + 8))
+        for i in 1:count
+            unsafe_load(list, i) == (XIMPreeditPosition | XIMStatusNothing) && (positions = true)
+        end
+        ccall((:XFree, libX11), Cint, (Ptr{Cvoid},), styles[])
+    end
+    font_set = C_NULL
+    if positions
+        # That style insists on being given a font, although nothing is drawn with it.
+        missing_list, missing_count, default = Ref{Ptr{Cvoid}}(C_NULL), Ref{Cint}(0), Ref{Cstring}(C_NULL)
+        font_set = ccall((:XCreateFontSet, libX11), Ptr{Cvoid},
+                         (Ptr{Cvoid}, Cstring, Ptr{Ptr{Cvoid}}, Ptr{Cint}, Ptr{Cstring}),
+                         display, "-*-*-*-R-Normal--14-*-*-*-*-*-*-*,*", missing_list, missing_count, default)
+        missing_list[] == C_NULL ||
+            ccall((:XFreeStringList, libX11), Cvoid, (Ptr{Cvoid},), missing_list[])
+        font_set == C_NULL && (positions = false)
+    end
+    style = (positions ? XIMPreeditPosition : XIMPreeditNothing) | XIMStatusNothing
+    return method, style, font_set
+end
+
+function _x11_create_input_context(backend::X11Backend, id::XID)
+    backend.input_method == C_NULL && return C_NULL, false
+    display = backend.display
+    if backend.input_style & XIMPreeditPosition != 0
+        spot = Ref((Int16(0), Int16(0)))            # XPoint
+        attributes = GC.@preserve spot ccall((:XVaCreateNestedList, libX11), Ptr{Cvoid},
+            (Cint, Ptr{Cvoid}...), 0,
+            pointer("spotLocation"), Base.unsafe_convert(Ptr{Cvoid}, spot),
+            pointer("fontSet"), backend.font_set, C_NULL)
+        context = ccall((:XCreateIC, libX11), Ptr{Cvoid}, (Ptr{Cvoid}, Ptr{Cvoid}...),
+            backend.input_method,
+            pointer("inputStyle"), Ptr{Cvoid}(backend.input_style),
+            pointer("clientWindow"), Ptr{Cvoid}(id), pointer("focusWindow"), Ptr{Cvoid}(id),
+            pointer("preeditAttributes"), attributes, C_NULL)
+        ccall((:XFree, libX11), Cint, (Ptr{Cvoid},), attributes)
+        context == C_NULL || return context, true
+    end
+    # The style every input method has: it shows what is composed where it likes.
+    context = ccall((:XCreateIC, libX11), Ptr{Cvoid}, (Ptr{Cvoid}, Ptr{Cvoid}...),
+        backend.input_method,
+        pointer("inputStyle"), Ptr{Cvoid}(XIMPreeditNothing | XIMStatusNothing),
+        pointer("clientWindow"), Ptr{Cvoid}(id), pointer("focusWindow"), Ptr{Cvoid}(id), C_NULL)
+    return context, false
+end
+
+function _set_text_input!(backend::X11Backend, handle::Ptr{Cvoid}, inbox::Inbox, active::Bool,
+                          caret::NTuple{4,Float32})
+    window = get(backend.windows, _window_id(handle), nothing)
+    window === nothing && return
+    (active && window.positions_preedit && caret != window.caret) || return
+    window.caret = caret
+    # The spot is where the text being composed starts: the caret, on the baseline.
+    clamp16(value) = Int16(clamp(round(value), -32768, 32767))
+    spot = Ref((clamp16(caret[1]), clamp16(caret[2] + caret[4])))
+    attributes = GC.@preserve spot ccall((:XVaCreateNestedList, libX11), Ptr{Cvoid},
+        (Cint, Ptr{Cvoid}...), 0,
+        pointer("spotLocation"), Base.unsafe_convert(Ptr{Cvoid}, spot), C_NULL)
+    ccall((:XSetICValues, libX11), Cstring, (Ptr{Cvoid}, Ptr{Cvoid}...),
+          window.input_context, pointer("preeditAttributes"), attributes, C_NULL)
+    ccall((:XFree, libX11), Cint, (Ptr{Cvoid},), attributes)
+    ccall((:XFlush, libX11), Cint, (Ptr{Cvoid},), backend.display)
+    return
+end
+
+# ---------------------------------------------------------------------------
+# Windows.
+
+function _create_window!(backend::X11Backend, platform::Platform, request::Request)
+    display = backend.display
+    # X measures in pixels; the size asked for is in units of the display scale.
+    width = max(1, round(Int, request.width * backend.scale))
+    height = max(1, round(Int, request.height * backend.scale))
+    id = ccall((:XCreateSimpleWindow, libX11), XID,
+               (Ptr{Cvoid}, XID, Cint, Cint, Cuint, Cuint, Cuint, Culong, Culong),
+               display, backend.root, 0, 0, width, height, 0, 0, 0)
+    id == 0 && error("could not create a window")
+    # No background: the server would paint it before every frame of ours,
+    # which shows as flicker while the window is resized.
+    ccall((:XSetWindowBackgroundPixmap, libX11), Cint, (Ptr{Cvoid}, XID, XID), display, id, 0)
+    if backend.xinput != 0
+        # Buttons and motion from the XInput extension, for every pointer.
+        # XIEventMask: device (1 is "all master devices"), mask length, mask.
+        bits = Ref(UInt8(1 << XI_DeviceChanged | 1 << XI_ButtonPress | 1 << XI_ButtonRelease | 1 << XI_Motion))
+        GC.@preserve bits begin
+            mask = Ref((Cint(1), Cint(1), Base.unsafe_convert(Ptr{UInt8}, bits)))
+            ccall((:XISelectEvents, libXi), Cint, (Ptr{Cvoid}, XID, Ptr{Cvoid}, Cint), display, id, mask, 1)
+        end
+    end
+    ccall((:XSelectInput, libX11), Cint, (Ptr{Cvoid}, XID, Clong), display, id,
+          backend.xinput != 0 ? X_EVENT_MASK : X_EVENT_MASK | X_POINTER_MASK)
+    # Ask to be told when the user closes the window, instead of being cut off.
+    # Also offer to resize in step with the window manager, where that is possible.
+    sync_counter = backend.sync ? ccall((:XSyncCreateCounter, libXext), XID, (Ptr{Cvoid}, XSyncValue),
+                                        display, XSyncValue(0, 0)) : XID(0)
+    protocols = sync_counter != 0 ? [backend.wm_delete_window, backend.net_wm_sync_request] :
+                                    [backend.wm_delete_window]
+    ccall((:XSetWMProtocols, libX11), Cint, (Ptr{Cvoid}, XID, Ptr{XAtom}, Cint),
+          display, id, protocols, length(protocols))
+    if sync_counter != 0
+        # A CARDINAL (atom 6) of 32 bits, which Xlib takes as a C long.
+        counter = Ref(Culong(sync_counter))
+        ccall((:XChangeProperty, libX11), Cint,
+              (Ptr{Cvoid}, XID, XAtom, XAtom, Cint, Cint, Ptr{Culong}, Cint),
+              display, id, backend.net_wm_sync_request_counter, 6, 32, 0, counter, 1)
+    end
+    title = request.title
+    ccall((:XStoreName, libX11), Cint, (Ptr{Cvoid}, XID, Cstring), display, id, title)
+    ccall((:XChangeProperty, libX11), Cint,
+          (Ptr{Cvoid}, XID, XAtom, XAtom, Cint, Cint, Ptr{UInt8}, Cint),
+          display, id, backend.net_wm_name, backend.utf8_string, 8, 0, title, sizeof(title))
+    # WM_CLASS (atom 67, a STRING, atom 31): what desktops group windows by.
+    class = "openwindows\0OpenWindows\0"
+    ccall((:XChangeProperty, libX11), Cint,
+          (Ptr{Cvoid}, XID, XAtom, XAtom, Cint, Cint, Ptr{UInt8}, Cint),
+          display, id, 67, 31, 8, 0, class, sizeof(class))
+
+    inbox = request.inbox::Inbox
+    @atomic inbox.framebuffer = _pack_size(width, height)
+    @atomic inbox.scale = backend.scale
+    context, positions = _x11_create_input_context(backend, id)
+    backend.windows[id] = X11Window(id, inbox, context, positions, (NaN32, NaN32, NaN32, NaN32),
+                                    (NaN32, NaN32), true, false, false, sync_counter, -1, 0, 0, 0, zeros(Culong, 256),
+                                    false, false, (NaN32, NaN32), false, 0)
+    # Without this the window shows whatever pointer the screen behind it has.
+    _set_cursor!(backend, _handle(id), Cursors.arrow)
+    ccall((:XMapWindow, libX11), Cint, (Ptr{Cvoid}, XID), display, id)
+    ccall((:XFlush, libX11), Cint, (Ptr{Cvoid},), display)
+    request.handle = _handle(id)
+    return
+end
+
+function _destroy_window!(backend::X11Backend, platform::Platform, handle::Ptr{Cvoid})
+    id = _window_id(handle)
+    window = pop!(backend.windows, id, nothing)
+    window === nothing && return
+    # The server lets go of the pointer when its window goes, but not of the
+    # mouse's raw motion.
+    window.locked && _x11_unlock!(backend, window)
+    window.input_context == C_NULL ||
+        ccall((:XDestroyIC, libX11), Cvoid, (Ptr{Cvoid},), window.input_context)
+    window.sync_counter == 0 ||
+        ccall((:XSyncDestroyCounter, libXext), Cint, (Ptr{Cvoid}, XID), backend.display, window.sync_counter)
+    ccall((:XDestroyWindow, libX11), Cint, (Ptr{Cvoid}, XID), backend.display, id)
+    ccall((:XFlush, libX11), Cint, (Ptr{Cvoid},), backend.display)
+    return
+end
+
+struct VkXlibSurfaceCreateInfoKHR
+    sType::Int32
+    pNext::Ptr{Cvoid}
+    flags::UInt32
+    dpy::Ptr{Cvoid}
+    window::XID
+end
+
+function _create_surface!(backend::X11Backend, request::Request)
+    info = Ref(VkXlibSurfaceCreateInfoKHR(1000004000, C_NULL, 0, backend.display,
+                                          _window_id(request.handle)))
+    surface = Ref{UInt64}(0)
+    code = ccall((:vkCreateXlibSurfaceKHR, libvulkan), Int32,
+                 (Ptr{Cvoid}, Ptr{VkXlibSurfaceCreateInfoKHR}, Ptr{Cvoid}, Ptr{UInt64}),
+                 request.instance, info, C_NULL, surface)
+    if code == 0
+        request.surface = surface[]
+    else
+        request.error = "could not create a Vulkan surface for the window (VkResult $code)"
+    end
+    return
+end
+
+# Names in the cursor theme, then the shape in the classic cursor font to fall back on.
+const X11_CURSORS = (
+    (("default", "left_ptr"), 68),              # arrow
+    (("text", "xterm"), 152),                   # text
+    (("pointer", "hand2"), 60),                 # hand
+    (("crosshair",), 34),                       # crosshair
+    (("ew-resize", "sb_h_double_arrow"), 108),  # resize_horizontal
+    (("ns-resize", "sb_v_double_arrow"), 116),  # resize_vertical
+)
+@assert length(X11_CURSORS) == length(instances(Cursor))
+
+# The cursor library that comes with OpenWindows knows which theme and size
+# the user has chosen, but looks for themes where the machine it was built on
+# kept them, finds nothing, and would settle for the small black pointers
+# built into X. So the theme's files are found here, the way the library does
+# it on a system of its own: in the usual directories, following a theme to
+# the themes it inherits from.
+function _x11_cursor_directories()
+    custom = get(ENV, "XCURSOR_PATH", "")
+    isempty(custom) || return String[expanduser(String(path)) for path in split(custom, ':'; keepempty = false)]
+    home = homedir()
+    directories = String[joinpath(get(ENV, "XDG_DATA_HOME", joinpath(home, ".local", "share")), "icons"),
+                         joinpath(home, ".icons")]
+    for data in split(get(ENV, "XDG_DATA_DIRS", "/usr/local/share:/usr/share"), ':'; keepempty = false)
+        push!(directories, joinpath(String(data), "icons"))
+    end
+    push!(directories, "/usr/share/pixmaps")
+    return directories
+end
+
+# The themes a theme falls back on: the `Inherits` line of its index file.
+function _x11_theme_parents(index::String)
+    parents = String[]
+    for line in eachline(index)
+        startswith(line, "Inherits") || continue
+        position = findfirst('=', line)
+        position === nothing && continue
+        for name in split(line[nextind(line, position):end], (',', ';', ':'); keepempty = false)
+            push!(parents, String(strip(name)))
+        end
+    end
+    return parents
+end
+
+function _x11_find_cursor(directories::Vector{String}, theme::String, names, seen::Vector{String})
+    (theme in seen || length(seen) >= 16) && return ""
+    push!(seen, theme)
+    parents = String[]
+    for directory in directories
+        for name in names
+            file = joinpath(directory, theme, "cursors", name)
+            isfile(file) && return file
+        end
+        index = joinpath(directory, theme, "index.theme")
+        isempty(parents) && isfile(index) && append!(parents, _x11_theme_parents(index))
+    end
+    for parent in parents
+        file = _x11_find_cursor(directories, parent, names, seen)
+        isempty(file) || return file
+    end
+    return ""
+end
+
+# The file of the first of `names` that the user's cursor theme has, or "".
+function _x11_cursor_file(display::Ptr{Cvoid}, names)
+    try
+        chosen = ccall((:XcursorGetTheme, libXcursor), Cstring, (Ptr{Cvoid},), display)
+        theme = chosen == C_NULL ? "default" : unsafe_string(chosen)
+        directories = _x11_cursor_directories()
+        seen = String[]
+        file = _x11_find_cursor(directories, theme, names, seen)
+        isempty(file) && (file = _x11_find_cursor(directories, "default", names, seen))
+        return file
+    catch
+        return ""
+    end
+end
+
+function _set_cursor!(backend::X11Backend, handle::Ptr{Cvoid}, cursor::Cursor)
+    index = Int(cursor) + 1
+    if backend.cursors[index] == 0
+        names, shape = X11_CURSORS[index]
+        id = XID(0)
+        # The pointer of the user's theme, at the user's size.
+        file = _x11_cursor_file(backend.display, names)
+        isempty(file) || (id = ccall((:XcursorFilenameLoadCursor, libXcursor), XID,
+                                     (Ptr{Cvoid}, Cstring), backend.display, file))
+        for name in names
+            id != 0 && break
+            id = ccall((:XcursorLibraryLoadCursor, libXcursor), XID, (Ptr{Cvoid}, Cstring),
+                       backend.display, name)
+        end
+        id == 0 && (id = ccall((:XCreateFontCursor, libX11), XID, (Ptr{Cvoid}, Cuint),
+                               backend.display, shape))
+        backend.cursors[index] = id
+    end
+    ccall((:XDefineCursor, libX11), Cint, (Ptr{Cvoid}, XID, XID),
+          backend.display, _window_id(handle), backend.cursors[index])
+    ccall((:XFlush, libX11), Cint, (Ptr{Cvoid},), backend.display)
+    return
+end
+
+# ---------------------------------------------------------------------------
+# Events.
+
+# Sleep until the server has sent something or `_wake` was called.
+function _x11_wait(backend::X11Backend, timeout_ms::Integer)
+    # Xlib may already have read events that are waiting to be handled.
+    ccall((:XPending, libX11), Cint, (Ptr{Cvoid},), backend.display) > 0 && return true
+    fds = Ref((backend.connection, Int16(1), Int16(0), backend.wake_read, Int16(1), Int16(0)))
+    ready = @ccall gc_safe = true poll(fds::Ptr{Cvoid}, 2::Culong, timeout_ms::Cint)::Cint
+    # Empty the pipe, so that the next wait blocks again.
+    buffer = backend.text
+    while ccall(:read, Cssize_t, (Cint, Ptr{UInt8}, Csize_t), backend.wake_read, buffer, length(buffer)) > 0
+    end
+    return ready > 0
+end
+
+function _process_events!(backend::X11Backend, platform::Platform; block::Bool)
+    # Not for ever: anything else that reads from the connection (see
+    # `_after_frame`) can take in an event and leave it waiting inside Xlib,
+    # where sleeping on the connection does not find it. Looking ten times a
+    # second puts a bound on that, at next to no cost.
+    # While a window manager is waiting for an answer, or the mouse is waiting
+    # to be locked (see `_x11_retry_locks!`), look often.
+    block && _x11_wait(backend, _x11_awaiting_frames(backend) || _x11_lock_pending(backend) ? 10 : 100)
+    display = backend.display
+    event = backend.event
+    while ccall((:XPending, libX11), Cint, (Ptr{Cvoid},), display) > 0
+        ccall((:XNextEvent, libX11), Cint, (Ptr{Cvoid}, Ptr{UInt8}), display, event)
+        # Every event is offered to the input method first. One it takes for
+        # itself is not ours to act on, except that the key still went down.
+        filtered = ccall((:XFilterEvent, libX11), Cint, (Ptr{UInt8}, XID), event, 0) != 0
+        try
+            if _field(event, Cint, 0) == X_GenericEvent
+                # An event of an extension: its contents are fetched separately.
+                if backend.xinput != 0 && _field(event, Cint, 32) == backend.xinput &&
+                   ccall((:XGetEventData, libX11), Cint, (Ptr{Cvoid}, Ptr{UInt8}), display, event) != 0
+                    try
+                        _x11_xinput_event!(backend, _field(event, Cint, 36), _field(event, Ptr{Cvoid}, 48))
+                    finally
+                        ccall((:XFreeEventData, libX11), Cvoid, (Ptr{Cvoid}, Ptr{UInt8}), display, event)
+                    end
+                end
+            else
+                _x11_handle!(backend, filtered)
+            end
+        catch
+        end
+    end
+    _x11_acknowledge_frames!(backend)
+    _x11_retry_locks!(backend)
+    return
+end
+
+function _x11_handle!(backend::X11Backend, filtered::Bool)
+    event = backend.event
+    type = _field(event, Cint, 0)
+    id = _field(event, XID, 32)             # the window, for most events
+    if type == X_SelectionRequest
+        return _x11_answer_selection_request!(backend)
+    elseif type == X_SelectionClear
+        backend.owns_clipboard = false
+        backend.clipboard = ""
+        return
+    end
+    type == X_ConfigureNotify && (id = _field(event, XID, 40))
+    window = get(backend.windows, id, nothing)
+    window === nothing && return
+    inbox = window.inbox
+
+    if type == X_KeyPress
+        _x11_key!(backend, window, filtered)
+    elseif filtered
+        return
+    elseif type == X_KeyRelease
+        _x11_key_released!(backend, window)
+    elseif type == X_ButtonPress || type == X_ButtonRelease
+        pressed = type == X_ButtonPress
+        _x11_mouse_button!(window, Int(_field(event, Cuint, 84)), pressed,
+                           Float32(_field(event, Cint, 64)), Float32(_field(event, Cint, 68)))
+    elseif type == X_MotionNotify || type == X_EnterNotify
+        window.mouse = (Float32(_field(event, Cint, 64)), Float32(_field(event, Cint, 68)))
+        _post!(inbox, EventTags.motion; x = window.mouse[1], y = window.mouse[2])
+        # What a wheel did while the mouse was elsewhere is not for this window.
+        type == X_EnterNotify && _x11_forget_scroll_positions!(backend)
+    elseif type == X_LeaveNotify
+        # Mode 1 and 2 are a pointer grab starting and ending, as when a button
+        # is held down: the mouse has not really left.
+        if _field(event, Cint, 80) == 0
+            window.mouse = (NaN32, NaN32)
+            _post!(inbox, EventTags.motion)
+        end
+    elseif type == X_FocusIn
+        window.input_context == C_NULL ||
+            ccall((:XSetICFocus, libX11), Cvoid, (Ptr{Cvoid},), window.input_context)
+        if !_x11_grab_focus_change(event)
+            window.focused = true
+            _post!(inbox, EventTags.focus; state = true)
+            window.want_lock && !window.locked && _x11_lock!(backend, window)
+        end
+    elseif type == X_FocusOut
+        window.input_context == C_NULL ||
+            ccall((:XUnsetICFocus, libX11), Cvoid, (Ptr{Cvoid},), window.input_context)
+        # Releases that happen while another window has the keyboard are never
+        # reported, so count everything as released now. That includes the
+        # moment the window manager takes the keyboard for itself, as for
+        # Alt+Tab, although the window still has it in name.
+        lock(inbox.lock)
+        held = inbox.buttons
+        unlock(inbox.lock)
+        for button in held
+            _post!(inbox, EventTags.button; button = Int(button), pressed = false)
+        end
+        if !_x11_grab_focus_change(event)
+            window.focused = false
+            window.locked && _x11_unlock!(backend, window)
+            _post!(inbox, EventTags.focus; state = false)
+        end
+    elseif type == X_MapNotify || type == X_UnmapNotify
+        window.mapped = type == X_MapNotify
+        # The server has let go of the pointer of a window that is taken off
+        # the screen; usually the window loses the keyboard as well, but not
+        # always. Once it is back, `_x11_retry_locks!` locks the mouse again.
+        !window.mapped && window.locked && _x11_unlock!(backend, window, false)
+        _x11_post_visibility!(window)
+    elseif type == X_VisibilityNotify
+        window.obscured = _field(event, Cint, 40) == 2      # VisibilityFullyObscured
+        _x11_post_visibility!(window)
+    elseif type == X_PropertyNotify
+        if _field(event, XAtom, 40) == backend.net_wm_state
+            window.hidden = _x11_state_hidden(backend, window.id)
+            _x11_post_visibility!(window)
+        end
+    elseif type == X_ConfigureNotify
+        width, height = _field(event, Cint, 56), _field(event, Cint, 60)
+        # This is the size the window manager is waiting to see drawn.
+        window.sync_value >= 0 && (window.sync_size = _pack_size(width, height))
+        if _pack_size(width, height) != @atomic inbox.framebuffer
+            @atomic inbox.framebuffer = _pack_size(width, height)
+            _post!(inbox, EventTags.resize)
+        end
+    elseif type == X_Expose
+        _field(event, Cint, 56) == 0 && _post!(inbox, EventTags.resize)     # the last of a series
+    elseif type == X_ClientMessage
+        if _field(event, XAtom, 40) == backend.wm_protocols &&
+           _field(event, Clong, 56) % XAtom == backend.wm_delete_window
+            _post!(inbox, EventTags.close)
+        elseif _field(event, XAtom, 40) == backend.wm_protocols &&
+               _field(event, Clong, 56) % XAtom == backend.net_wm_sync_request
+            # The window manager is about to resize the window, and will wait
+            # for the counter to reach this value: 64 bits, sent as two halves.
+            window.sync_value = (_field(event, Clong, 80) % UInt32 % Int64) << 32 |
+                                (_field(event, Clong, 72) % UInt32 % Int64)
+            window.sync_size = 0
+            window.sync_frame = 0
+        end
+    end
+    return
+end
+
+# Whether a FocusIn or FocusOut event is only about a keyboard grab starting
+# or ending (mode NotifyGrab, 1, or NotifyUngrab, 2), as when the window
+# manager takes the keyboard while Alt+Tab is held: the window keeps the
+# keyboard unless a further event says otherwise. XFocusChangeEvent: the window
+# at 32, the mode at 40, the detail at 44.
+function _x11_grab_focus_change(event::Vector{UInt8})
+    mode = _field(event, Cint, 40)
+    return mode == 1 || mode == 2
+end
+
+# There are three ways a window is said not to be seen, and window managers
+# differ in which they use for a minimized window: it is taken off the screen
+# ("unmapped"), it is marked hidden, or it is reported as completely covered.
+function _x11_post_visibility!(window::X11Window)
+    _post!(window.inbox, EventTags.visibility;
+           state = window.mapped && !window.obscured && !window.hidden)
+    return
+end
+
+# Whether the window manager has marked the window as hidden, which is what
+# it does to a minimized window: `_NET_WM_STATE` contains `_NET_WM_STATE_HIDDEN`.
+function _x11_state_hidden(backend::X11Backend, id::XID)
+    type, format = Ref{XAtom}(0), Ref{Cint}(0)
+    count, remaining = Ref{Culong}(0), Ref{Culong}(0)
+    data = Ref{Ptr{UInt8}}(C_NULL)
+    ccall((:XGetWindowProperty, libX11), Cint,
+          (Ptr{Cvoid}, XID, XAtom, Clong, Clong, Cint, XAtom,
+           Ptr{XAtom}, Ptr{Cint}, Ptr{Culong}, Ptr{Culong}, Ptr{Ptr{UInt8}}),
+          backend.display, id, backend.net_wm_state, 0, 64, 0, 4,     # type ATOM is atom 4
+          type, format, count, remaining, data)
+    data[] == C_NULL && return false
+    hidden = false
+    if type[] == 4 && format[] == 32
+        # Xlib hands over 32-bit items as C longs.
+        atoms = Ptr{Culong}(data[])
+        for i in 1:Int(count[])
+            unsafe_load(atoms, i) == backend.net_wm_state_hidden && (hidden = true)
+        end
+    end
+    ccall((:XFree, libX11), Cint, (Ptr{Cvoid},), data[])
+    return hidden
+end
+
+function _x11_has_sync(display::Ptr{Cvoid})
+    event, error = Ref{Cint}(0), Ref{Cint}(0)
+    ccall((:XSyncQueryExtension, libXext), Cint, (Ptr{Cvoid}, Ptr{Cint}, Ptr{Cint}), display, event, error) == 0 &&
+        return false
+    major, minor = Ref{Cint}(3), Ref{Cint}(0)
+    return ccall((:XSyncInitialize, libXext), Cint, (Ptr{Cvoid}, Ptr{Cint}, Ptr{Cint}), display, major, minor) != 0
+end
+
+# Resizing in step with the window manager (the `_NET_WM_SYNC_REQUEST`
+# protocol). Without it, while the user drags an edge, the window manager
+# shows the window at each new size at once, before a frame of that size has
+# been drawn, and what is not drawn yet shows as black. With it, the window
+# manager says which size comes next, and holds back until it is told that
+# the size has been drawn, by a counter reaching the value it named.
+#
+# The task that draws notes the size of every frame it hands over
+# (`inbox.presented`) and wakes this thread, which tells the window manager
+# once the frame it is waiting for is among them. A window manager that gets
+# no answer goes on after a moment, so an application that is not drawing
+# only makes resizing a little slower.
+#
+# "Handed over" is not "sent": the graphics driver passes frames to the
+# server from a thread of its own, a little later. So the answer waits for
+# the frame after the first one of the right size, by which time the first
+# has gone out, or for a short time if no further frame comes, as with an
+# application that only draws when something changes.
+const X11_SYNC_PATIENCE_NS = 30_000_000
+
+_x11_awaiting_frames(backend::X11Backend) =
+    any(window -> window.sync_value >= 0 && window.sync_size != 0, values(backend.windows))
+
+function _x11_acknowledge_frames!(backend::X11Backend)
+    told = false
+    for window in values(backend.windows)
+        (window.sync_value >= 0 && window.sync_size != 0) || continue
+        (@atomic window.inbox.presented) == window.sync_size || continue
+        frames = @atomic window.inbox.frames
+        if window.sync_frame == 0
+            window.sync_frame, window.sync_time = frames, time_ns()
+            continue
+        end
+        (frames > window.sync_frame || time_ns() - window.sync_time > X11_SYNC_PATIENCE_NS) || continue
+        value = window.sync_value
+        ccall((:XSyncSetCounter, libXext), Cint, (Ptr{Cvoid}, XID, XSyncValue), backend.display,
+              window.sync_counter, XSyncValue((value >> 32) % Cint, value % Cuint))
+        window.sync_value = -1
+        told = true
+    end
+    told && ccall((:XFlush, libX11), Cint, (Ptr{Cvoid},), backend.display)
+    return
+end
+
+function _x11_mouse_button!(window::X11Window, number::Int, pressed::Bool, x::Float32, y::Float32)
+    inbox = window.inbox
+    if (x, y) != window.mouse
+        window.mouse = (x, y)
+        _post!(inbox, EventTags.motion; x, y)        # where it happened
+    end
+    if number == 1 || number == 2 || number == 3 || number == 8 || number == 9
+        button = number == 1 ? Buttons.mouse_left : number == 2 ? Buttons.mouse_middle :
+                 number == 3 ? Buttons.mouse_right : number == 8 ? Buttons.mouse_4 : Buttons.mouse_5
+        _post!(inbox, EventTags.button; button = Int(button), pressed)
+    elseif pressed && 4 <= number <= 7
+        # A wheel that is reported as presses of buttons 4 to 7, one per notch.
+        _post!(inbox, EventTags.scroll;
+               x = number == 7 ? 1.0f0 : number == 6 ? -1.0f0 : 0.0f0,
+               y = number == 4 ? 1.0f0 : number == 5 ? -1.0f0 : 0.0f0)
+    end
+    return
+end
+
+# ---------------------------------------------------------------------------
+# The XInput extension, for scrolling in small steps.
+#
+# The core protocol only knows a wheel as buttons that are pressed once per
+# notch. The XInput extension, from version 2.1, also says how far a wheel or
+# two fingers on a touchpad have moved, in fractions of a notch. To get that,
+# buttons and motion are taken from the extension instead of the core protocol
+# (never both, which would report everything twice).
+
+function _x11_find_xinput(display::Ptr{Cvoid})
+    opcode, event, error = Ref{Cint}(0), Ref{Cint}(0), Ref{Cint}(0)
+    ccall((:XQueryExtension, libX11), Cint, (Ptr{Cvoid}, Cstring, Ptr{Cint}, Ptr{Cint}, Ptr{Cint}),
+          display, "XInputExtension", opcode, event, error) == 0 && return Cint(0)
+    major, minor = Ref{Cint}(2), Ref{Cint}(1)
+    status = ccall((:XIQueryVersion, libXi), Cint, (Ptr{Cvoid}, Ptr{Cint}, Ptr{Cint}), display, major, minor)
+    (status == 0 && (major[], minor[]) >= (2, 1)) || return Cint(0)
+    return opcode[]
+end
+
+# Learn which axes of a device scroll. XIDeviceInfo has the number of classes
+# at offset 28 and the array of pointers to them at 32; a scroll class (type 3)
+# has the axis number at 8, the direction at 12 and the increment at 16.
+function _x11_query_scrollers!(backend::X11Backend, device::Cint)
+    empty!(backend.scrollers)
+    backend.scroll_device = device
+    count = Ref{Cint}(0)
+    info = ccall((:XIQueryDevice, libXi), Ptr{Cvoid}, (Ptr{Cvoid}, Cint, Ptr{Cint}),
+                 backend.display, device, count)
+    info == C_NULL && return
+    if count[] >= 1
+        classes = unsafe_load(Ptr{Ptr{Ptr{Cvoid}}}(info + 32))
+        for i in 1:unsafe_load(Ptr{Cint}(info + 28))
+            class = unsafe_load(classes, i)
+            unsafe_load(Ptr{Cint}(class)) == 3 || continue
+            increment = unsafe_load(Ptr{Cdouble}(class + 16))
+            (isfinite(increment) && increment != 0) || continue
+            push!(backend.scrollers, X11Scroller(unsafe_load(Ptr{Cint}(class + 8)),
+                                                 unsafe_load(Ptr{Cint}(class + 12)) == 1,
+                                                 increment, NaN))
+        end
+    end
+    ccall((:XIFreeDeviceInfo, libXi), Cvoid, (Ptr{Cvoid},), info)
+    return
+end
+
+function _x11_forget_scroll_positions!(backend::X11Backend)
+    for scroller in backend.scrollers
+        scroller.last = NaN
+    end
+    return
+end
+
+# Handle an XInput event. `data` points to an XIDeviceEvent, of which these
+# are the fields read: the device at 48, the button number at 56, the window
+# at 72, the position at 104 and 112 (as doubles), flags at 120, and at 144
+# the axes that changed: a mask length, a mask with a bit per axis, and the
+# values of the axes whose bit is set, in order.
+function _x11_xinput_event!(backend::X11Backend, type::Cint, data::Ptr{Cvoid})
+    type == XI_RawMotion && return _x11_raw_motion!(backend, data)
+    device = unsafe_load(Ptr{Cint}(data + 48))
+    if type == XI_DeviceChanged
+        # Another physical device took over the pointer; its axes differ.
+        _x11_query_scrollers!(backend, device)
+        return
+    end
+    (type == XI_Motion || type == XI_ButtonPress || type == XI_ButtonRelease) || return
+    window = get(backend.windows, unsafe_load(Ptr{XID}(data + 72)), nothing)
+    window === nothing && return
+    x = Float32(unsafe_load(Ptr{Cdouble}(data + 104)))
+    y = Float32(unsafe_load(Ptr{Cdouble}(data + 112)))
+    if type != XI_Motion
+        # A wheel also arrives as made-up button presses, for programs that do
+        # not know better; those are marked, and left out here.
+        unsafe_load(Ptr{Cint}(data + 120)) & XIPointerEmulated == 0 &&
+            _x11_mouse_button!(window, Int(unsafe_load(Ptr{Cint}(data + 56))),
+                               type == XI_ButtonPress, x, y)
+        return
+    end
+    if (x, y) != window.mouse
+        window.mouse = (x, y)
+        _post!(window.inbox, EventTags.motion; x, y)
+    end
+    device == backend.scroll_device || _x11_query_scrollers!(backend, device)
+    isempty(backend.scrollers) && return
+    mask_bytes = Int(unsafe_load(Ptr{Cint}(data + 144)))
+    mask = unsafe_load(Ptr{Ptr{UInt8}}(data + 152))
+    values = unsafe_load(Ptr{Ptr{Cdouble}}(data + 160))
+    scroll_x = scroll_y = 0.0
+    index = 0                               # of the next value
+    for axis in 0:8 * mask_bytes - 1
+        unsafe_load(mask, axis >> 3 + 1) >> (axis & 7) & 1 == 1 || continue
+        index += 1
+        for scroller in backend.scrollers
+            scroller.number == axis || continue
+            value = unsafe_load(values, index)
+            if !isnan(scroller.last)
+                moved = (value - scroller.last) / scroller.increment
+                # A growing value is the wheel turning toward the user, or to the right.
+                scroller.vertical ? (scroll_y -= moved) : (scroll_x += moved)
+            end
+            scroller.last = value
+        end
+    end
+    (scroll_x != 0 || scroll_y != 0) &&
+        _post!(window.inbox, EventTags.scroll; x = Float32(scroll_x), y = Float32(scroll_y))
+    return
+end
+
+# A key went down. This posts the button event, and the text it produced.
+function _x11_key!(backend::X11Backend, window::X11Window, filtered::Bool)
+    event = backend.event
+    inbox = window.inbox
+    code = Int(_field(event, Cuint, 84))
+    time = _field(event, Culong, 56)
+    state = _field(event, Cuint, 80)
+    button = 0 < code < 256 ? Int(X_KEY_TO_BUTTON[code + 1]) : 0
+
+    # An input method takes each key press and then sends it back, so presses
+    # arrive twice. The time of the press tells the copy from a new press.
+    # Code 0 marks an event the input method made up to deliver text.
+    if 0 < code < 256
+        difference = time - window.key_times[code + 1]
+        fresh = difference == time || (0 < difference < Culong(1) << 31)
+        window.key_times[code + 1] = time
+        if fresh && button != 0
+            lock(inbox.lock)
+            repeat = _has(inbox.buttons, button % UInt8)   # still down: the key is repeating
+            unlock(inbox.lock)
+            _post!(inbox, EventTags.button; button, pressed = true, repeat)
+        end
+    end
+    filtered && return
+
+    # The text, if the press completes any.
+    buffer = backend.text
+    count = Cint(0)
+    if window.input_context != C_NULL
+        status = Ref{Cint}(0)
+        count = ccall((:Xutf8LookupString, libX11), Cint,
+                      (Ptr{Cvoid}, Ptr{UInt8}, Ptr{UInt8}, Cint, Ptr{Culong}, Ptr{Cint}),
+                      window.input_context, event, buffer, length(buffer), C_NULL, status)
+        if status[] == XBufferOverflow
+            resize!(buffer, count + 1)
+            count = ccall((:Xutf8LookupString, libX11), Cint,
+                          (Ptr{Cvoid}, Ptr{UInt8}, Ptr{UInt8}, Cint, Ptr{Culong}, Ptr{Cint}),
+                          window.input_context, event, buffer, length(buffer), C_NULL, status)
+        end
+        (status[] == XLookupChars || status[] == XLookupBoth) || (count = Cint(0))
+    else
+        count = ccall((:XLookupString, libX11), Cint,
+                      (Ptr{UInt8}, Ptr{UInt8}, Cint, Ptr{Culong}, Ptr{Cvoid}),
+                      event, buffer, length(buffer), C_NULL, C_NULL)
+    end
+    # Control and Alt with a key are commands, not text.
+    (count > 0 && state & (X_ControlMask | X_Mod1Mask) == 0) || return
+    text = String(buffer[1:count])
+    isvalid(text) || return
+    text = filter(!iscntrl, text)       # Enter, Tab, Backspace and Escape come as characters too
+    isempty(text) || _post!(inbox, EventTags.text; text)
+    return
+end
+
+function _x11_key_released!(backend::X11Backend, window::X11Window)
+    event = backend.event
+    code = Int(_field(event, Cuint, 84))
+    # A server that cannot leave them out reports a held key as a release and
+    # a press at the same moment, again and again. Such a release is not one.
+    display = backend.display
+    if ccall((:XEventsQueued, libX11), Cint, (Ptr{Cvoid}, Cint), display, 1) > 0      # QueuedAfterReading
+        next = backend.scratch
+        ccall((:XPeekEvent, libX11), Cint, (Ptr{Cvoid}, Ptr{UInt8}), display, next)
+        if _field(next, Cint, 0) == X_KeyPress && _field(next, XID, 32) == window.id &&
+           _field(next, Cuint, 84) == code && _field(next, Culong, 56) - _field(event, Culong, 56) < 20
+            return
+        end
+    end
+    button = 0 < code < 256 ? Int(X_KEY_TO_BUTTON[code + 1]) : 0
+    button == 0 || _post!(window.inbox, EventTags.button; button, pressed = false)
+    return
+end
+
+# ---------------------------------------------------------------------------
+# Locking the mouse (see "Locking the mouse" in platform.jl).
+#
+# The pointer is grabbed: confined to the window, with every button going to
+# it, and an invisible pointer in place of the window's own for as long as the
+# grab lasts. The window's own pointer is never changed, so it is back when
+# the grab ends. How far the mouse moves comes from the XInput extension's raw
+# motion, which reports what the device did, before the pointer was
+# accelerated or stopped at the edge of the window, and which goes to the root
+# window whoever has the pointer (from XInput 2.1, which `_x11_find_xinput`
+# insists on). Without the extension the lock never takes effect: there would
+# be nothing to report the movement with.
+#
+# A grab takes the pointer from XInput events: while it lasts, buttons and the
+# wheel arrive as core events for the window, which `_x11_handle!` turns into
+# the same button and scroll events (the wheel as whole notches only).
+#
+# Under Xwayland, a grab with an invisible pointer becomes a Wayland pointer
+# lock or confinement, and raw motion the compositor's relative motion.
+
+const X11_LOCK_RETRY_NS = 20_000_000
+
+function _set_mouse_lock!(backend::X11Backend, handle::Ptr{Cvoid}, inbox::Inbox, locked::Bool,
+                          at::Tuple{Float32,Float32})
+    window = get(backend.windows, _window_id(handle), nothing)
+    window === nothing && return
+    window.want_lock = locked
+    window.lock_at = at
+    if locked
+        window.focused && !window.locked && _x11_lock!(backend, window)
+    else
+        window.locked && _x11_unlock!(backend, window)
+    end
+    return
+end
+
+# Try to lock the mouse to the window, which has the keyboard. This can fail,
+# for example while the window manager holds the pointer during Alt+Tab or
+# while a window is being dragged; `_x11_retry_locks!` tries again.
+function _x11_lock!(backend::X11Backend, window::X11Window)
+    backend.xinput == 0 && return false
+    window.lock_tried = time_ns()
+    display = backend.display
+    # Only a window with the keyboard holds the lock, so another one that does
+    # has missed that it lost the keyboard.
+    if backend.locked_window != 0 && backend.locked_window != window.id
+        other = get(backend.windows, backend.locked_window, nothing)
+        other === nothing ? (backend.locked_window = 0) : _x11_unlock!(backend, other)
+    end
+    # Not `owner_events`, so that every button event goes to the window,
+    # whatever window the pointer is over; modes GrabModeAsync (1), so that
+    # nothing is held up; no motion events, as those are positions, which are
+    # not posted while locked. A grab on a window that the pointer is outside
+    # of moves the pointer into it. Time CurrentTime (0).
+    status = ccall((:XGrabPointer, libX11), Cint,
+                   (Ptr{Cvoid}, XID, Cint, Cuint, Cint, Cint, XID, XID, Culong),
+                   display, window.id, 0, X_BUTTON_MASK, 1, 1, window.id,
+                   _x11_blank_cursor(backend), 0)
+    # 0 is GrabSuccess; the others say that someone else has the pointer or
+    # that the window is not on the screen.
+    status == 0 || return false
+    _x11_select_raw_motion(backend, true)
+    backend.locked_window = window.id
+    window.locked = true
+    ccall((:XFlush, libX11), Cint, (Ptr{Cvoid},), display)
+    _set_locked!(window.inbox, true)
+    return true
+end
+
+# Let go of the pointer and, with `warp`, put it back where it was when the
+# lock was asked for.
+function _x11_unlock!(backend::X11Backend, window::X11Window, warp::Bool = true)
+    display = backend.display
+    # Moved while still grabbed: Xwayland only moves the pointer while it is
+    # invisible and confined, when it tells the compositor where to put it on
+    # release.
+    x, y = window.lock_at
+    if warp && isfinite(x) && isfinite(y)
+        ccall((:XWarpPointer, libX11), Cint,
+              (Ptr{Cvoid}, XID, XID, Cint, Cint, Cuint, Cuint, Cint, Cint),
+              display, 0, window.id, 0, 0, 0, 0,
+              round(Cint, clamp(x, -32768.0f0, 32767.0f0)), round(Cint, clamp(y, -32768.0f0, 32767.0f0)))
+        window.mouse = (x, y)
+    end
+    ccall((:XUngrabPointer, libX11), Cint, (Ptr{Cvoid}, Culong), display, 0)
+    window.locked = false
+    if backend.locked_window == window.id
+        backend.locked_window = 0
+        _x11_select_raw_motion(backend, false)
+    end
+    # A wheel's position was not followed during the grab.
+    _x11_forget_scroll_positions!(backend)
+    ccall((:XFlush, libX11), Cint, (Ptr{Cvoid},), display)
+    _set_locked!(window.inbox, false)
+    return
+end
+
+# Whether a window waits for the mouse to be locked.
+_x11_lock_pending(backend::X11Backend) =
+    backend.xinput != 0 &&
+    any(window -> window.want_lock && window.focused && !window.locked, values(backend.windows))
+
+# Try again to lock the mouse where that failed. Grabbing asks the server and
+# waits for its answer, so not after every event.
+function _x11_retry_locks!(backend::X11Backend)
+    backend.xinput == 0 && return
+    for window in values(backend.windows)
+        (window.want_lock && window.focused && !window.locked) || continue
+        time_ns() - window.lock_tried >= X11_LOCK_RETRY_NS && _x11_lock!(backend, window)
+    end
+    return
+end
+
+# Start or stop taking raw motion, for all pointers together (the "master"
+# devices; each physical device reports through one, and selecting both would
+# report everything twice). XIEventMask: device, mask length, mask; event 17
+# is bit 1 of the third byte.
+function _x11_select_raw_motion(backend::X11Backend, on::Bool)
+    bits = UInt8[0x00, 0x00, on ? UInt8(1 << (XI_RawMotion - 16)) : 0x00]
+    GC.@preserve bits begin
+        mask = Ref((XIAllMasterDevices, Cint(length(bits)), pointer(bits)))
+        ccall((:XISelectEvents, libXi), Cint, (Ptr{Cvoid}, XID, Ptr{Cvoid}, Cint),
+              backend.display, backend.root, mask, 1)
+    end
+    return
+end
+
+# An invisible pointer: one pixel, transparent, as the mask that says which
+# pixels are drawn is empty. XColor, for its two colors, is 16 bytes.
+function _x11_blank_cursor(backend::X11Backend)
+    backend.blank_cursor == 0 || return backend.blank_cursor
+    display = backend.display
+    data = Ref(0x00)
+    pixmap = ccall((:XCreateBitmapFromData, libX11), XID, (Ptr{Cvoid}, XID, Ptr{UInt8}, Cuint, Cuint),
+                   display, backend.root, data, 1, 1)
+    pixmap == 0 && return XID(0)            # None: the pointer is not hidden
+    color = Ref(ntuple(_ -> 0x00, 16))
+    backend.blank_cursor = ccall((:XCreatePixmapCursor, libX11), XID,
+                                 (Ptr{Cvoid}, XID, XID, Ptr{Cvoid}, Ptr{Cvoid}, Cuint, Cuint),
+                                 display, pixmap, pixmap, color, color, 0, 0)
+    ccall((:XFreePixmap, libX11), Cint, (Ptr{Cvoid}, XID), display, pixmap)
+    return backend.blank_cursor
+end
+
+# Raw motion, which has no window: it is for the one with the lock. `data`
+# points to an XIRawEvent: the device at 48, then at 64 the axes that changed
+# (a mask length, a mask with a bit per axis, and their values after
+# acceleration), and at 88 the same values before it. The values are those of
+# the axes whose bit is set, in order, so x and y (axes 0 and 1) come first.
+function _x11_raw_motion!(backend::X11Backend, data::Ptr{Cvoid})
+    window = get(backend.windows, backend.locked_window, nothing)
+    (window === nothing || !window.locked) && return
+    unsafe_load(Ptr{Cint}(data + 64)) >= 1 || return
+    mask = unsafe_load(unsafe_load(Ptr{Ptr{UInt8}}(data + 72)))
+    values = unsafe_load(Ptr{Ptr{Cdouble}}(data + 88))
+    dx = dy = 0.0
+    index = 0
+    mask & 0x01 != 0 && (dx = unsafe_load(values, index += 1))
+    mask & 0x02 != 0 && (dy = unsafe_load(values, index += 1))
+    (dx != 0 || dy != 0) &&
+        _post!(window.inbox, EventTags.motion; x = Float32(dx), y = Float32(dy), relative = true)
+    return
+end
+
+# ---------------------------------------------------------------------------
+# The clipboard.
+#
+# X has no clipboard that holds data. A window "owns" the clipboard, and when
+# another program pastes, it asks the owner for the contents there and then.
+# So copying means becoming the owner and answering such requests for as long
+# as we are, and pasting means asking the owner and waiting for the answer.
+
+function _set_clipboard!(backend::X11Backend, text::String)
+    backend.clipboard = text
+    ccall((:XSetSelectionOwner, libX11), Cint, (Ptr{Cvoid}, XAtom, XID, Culong),
+          backend.display, backend.clipboard_atom, backend.helper, 0)
+    backend.owns_clipboard = ccall((:XGetSelectionOwner, libX11), XID, (Ptr{Cvoid}, XAtom),
+                                   backend.display, backend.clipboard_atom) == backend.helper
+    ccall((:XFlush, libX11), Cint, (Ptr{Cvoid},), backend.display)
+    return
+end
+
+# Another program wants what we put on the clipboard.
+function _x11_answer_selection_request!(backend::X11Backend)
+    event = backend.event
+    display = backend.display
+    requestor = _field(event, XID, 40)
+    selection = _field(event, XAtom, 48)
+    target = _field(event, XAtom, 56)
+    property = _field(event, XAtom, 64)
+    property == 0 && (property = target)        # what old programs mean by "none"
+    answered = XAtom(0)
+    if selection == backend.clipboard_atom && backend.owns_clipboard
+        text = backend.clipboard
+        if target == backend.targets
+            # The formats on offer, as a list of atoms (type ATOM is atom 4).
+            formats = XAtom[backend.targets, backend.utf8_string]
+            ccall((:XChangeProperty, libX11), Cint,
+                  (Ptr{Cvoid}, XID, XAtom, XAtom, Cint, Cint, Ptr{XAtom}, Cint),
+                  display, requestor, property, 4, 32, 0, formats, length(formats))
+            answered = property
+        elseif target == backend.utf8_string &&
+               sizeof(text) < 4 * ccall((:XMaxRequestSize, libX11), Clong, (Ptr{Cvoid},), display) - 128
+            ccall((:XChangeProperty, libX11), Cint,
+                  (Ptr{Cvoid}, XID, XAtom, XAtom, Cint, Cint, Ptr{UInt8}, Cint),
+                  display, requestor, property, backend.utf8_string, 8, 0, text, sizeof(text))
+            answered = property
+        end
+    end
+    # Tell the requestor it is there, or, with property 0, that it was refused.
+    reply = fill!(backend.scratch, 0x00)
+    _set_field!(reply, 0, X_SelectionNotify)
+    _set_field!(reply, 24, display)
+    _set_field!(reply, 32, requestor)
+    _set_field!(reply, 40, selection)
+    _set_field!(reply, 48, target)
+    _set_field!(reply, 56, answered)
+    _set_field!(reply, 64, _field(event, Culong, 72))       # the time of the request
+    ccall((:XSendEvent, libX11), Cint, (Ptr{Cvoid}, XID, Cint, Clong, Ptr{UInt8}),
+          display, requestor, 0, 0, reply)
+    ccall((:XFlush, libX11), Cint, (Ptr{Cvoid},), display)
+    return
+end
+
+# Wait for an event of the given type for the helper window, for up to a
+# second, leaving all other events in the queue. Returns whether it came; the
+# event is then in `backend.scratch`.
+function _x11_await_helper_event!(backend::X11Backend, type::Cint)
+    deadline = time_ns() + 1_000_000_000
+    while true
+        ccall((:XCheckTypedWindowEvent, libX11), Cint, (Ptr{Cvoid}, XID, Cint, Ptr{UInt8}),
+              backend.display, backend.helper, type, backend.scratch) != 0 && return true
+        now = time_ns()
+        now >= deadline && return false
+        fds = Ref((backend.connection, Int16(1), Int16(0)))
+        @ccall gc_safe = true poll(fds::Ptr{Cvoid}, 1::Culong, (cld(deadline - now, 1_000_000) % Cint)::Cint)::Cint
+    end
+end
+
+# Take the contents of the transfer property off the helper window.
+# Returns the bytes and the type of the property.
+function _x11_take_property!(backend::X11Backend)
+    type, format = Ref{XAtom}(0), Ref{Cint}(0)
+    count, remaining = Ref{Culong}(0), Ref{Culong}(0)
+    data = Ref{Ptr{UInt8}}(C_NULL)
+    ccall((:XGetWindowProperty, libX11), Cint,
+          (Ptr{Cvoid}, XID, XAtom, Clong, Clong, Cint, XAtom,
+           Ptr{XAtom}, Ptr{Cint}, Ptr{Culong}, Ptr{Culong}, Ptr{Ptr{UInt8}}),
+          backend.display, backend.helper, backend.transfer, 0, typemax(Clong) ÷ 4, 1, 0,
+          type, format, count, remaining, data)
+    bytes = data[] == C_NULL || format[] != 8 ? UInt8[] :
+            unsafe_wrap(Array, data[], Int(count[])) |> copy
+    data[] == C_NULL || ccall((:XFree, libX11), Cint, (Ptr{Cvoid},), data[])
+    return bytes, type[]
+end
+
+function _get_clipboard(backend::X11Backend, platform::Platform)
+    display = backend.display
+    backend.owns_clipboard && return backend.clipboard
+    ccall((:XGetSelectionOwner, libX11), XID, (Ptr{Cvoid}, XAtom), display, backend.clipboard_atom) == 0 &&
+        return ""
+    # Ask the owner to put the text, as UTF-8, in a property of our helper window.
+    ccall((:XDeleteProperty, libX11), Cint, (Ptr{Cvoid}, XID, XAtom), display, backend.helper, backend.transfer)
+    ccall((:XConvertSelection, libX11), Cint, (Ptr{Cvoid}, XAtom, XAtom, XAtom, XID, Culong),
+          display, backend.clipboard_atom, backend.utf8_string, backend.transfer, backend.helper, 0)
+    ccall((:XFlush, libX11), Cint, (Ptr{Cvoid},), display)
+    _x11_await_helper_event!(backend, X_SelectionNotify) || return ""
+    _field(backend.scratch, XAtom, 56) == 0 && return ""       # refused: it is not text
+    bytes, type = _x11_take_property!(backend)
+    if type == backend.incr
+        # Too large for one piece: the owner sends a piece each time we take
+        # the last one away, and an empty one at the end.
+        empty!(bytes)
+        while _x11_await_helper_event!(backend, X_PropertyNotify)
+            (_field(backend.scratch, XAtom, 40) == backend.transfer &&
+             _field(backend.scratch, Cint, 56) == 0) || continue       # 0: a new value
+            piece, _ = _x11_take_property!(backend)
+            isempty(piece) && break
+            append!(bytes, piece)
+        end
+    end
+    text = String(bytes)
+    return isvalid(text) ? text : ""
+end

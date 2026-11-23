@@ -1,0 +1,91 @@
+# CubeDemo
+
+A small application built on [OpenWindows](../../OpenWindows): a spinning cube
+drawn with Vulkan, with controls drawn over it. It is a package rather than a
+script, so that it precompiles and can be tested.
+
+```
+CubeDemo/
+├── src/
+│   ├── CubeDemo.jl        the application: state, main loop, controls
+│   └── cube.jl            the 3D part: the cube, its transform, drawing it
+└── test/runtests.jl       tests, run without a display
+```
+
+## Running it
+
+```
+cd examples/CubeDemo
+julia --project -e 'using Pkg; Pkg.instantiate()'     # once
+julia --project -m CubeDemo
+```
+
+`-m CubeDemo` runs the function marked `@main` in `src/CubeDemo.jl`; from the
+REPL, `using CubeDemo; CubeDemo.main()` does the same. The controls change the
+cube, dragging the scene turns it, scrolling zooms, Space pauses, E looks
+around with the mouse until Escape, and Escape quits.
+
+## Reading it
+
+`src/CubeDemo.jl` reads top to bottom: the state, the main loop, then what a
+frame does. Three choices in it make the rest of this page possible:
+
+- **The state is one structure, apart from the window.** `State` holds the
+  speed, the angle, the title and so on; `App(window)` holds the window, the scene and
+  a `State`; `main` opens the window and gives it to `App`.
+- **One function does one frame.** `step!(app)` takes in input, advances the
+  cube by the time since the last frame (`window.dt`), and draws. `main` is a
+  loop around it; tests call it themselves. A
+  headless window's clock only moves when they feed it time, so nothing
+  depends on the real clock.
+- **The layout is a function.** `layout(window)` returns where every control
+  goes, for the drawing and for the tests.
+
+`src/cube.jl` is the 3D part, and can be read on its own: the cube as 36
+corners, the one 4×4 matrix that places it in front of the camera with
+perspective (StaticArrays and Rotations.jl), and the GPU objects that draw it.
+
+## Precompilation
+
+Without it, the first frame waits more than a second for the compiler. The
+last line of `src/CubeDemo.jl` compiles `main` while the package precompiles,
+and the code is stored in the package's cache:
+
+```julia
+precompile(main, (Vector{String},))
+```
+
+Nothing is run. The demo is type-stable, so the compiler knows every call
+`main` makes, and compiling it compiles all of them, including what only runs
+when a control is clicked or a key is pressed. A change that makes some type
+unknowable to the compiler leaves what is behind it to be compiled on first
+use; `@code_warntype` shows where.
+
+With it, loading the package takes about 0.5 s and opening the window and
+drawing the first frame 0.07 s; without it, the first frame takes 1.3 s.
+
+Do not read files from the package's directory at run time, so the program
+does not depend on where the package is installed. The shaders are compiled
+into constants with `glsl"..."`.
+
+## Testing
+
+```
+julia --project -e 'using Pkg; Pkg.test()'
+```
+
+`test/runtests.jl` uses the application as a user would, without a display:
+feed input, step, and look at the state or at `screenshot(app.window)`.
+
+```julia
+feed_click!(window, PAUSED)         # move to the checkbox and click it
+step!(app)
+@test state.paused
+angle = state.angle
+feed_time!(window, 1_000_000_000)   # a second passes
+step!(app)
+@test state.angle == angle          # and the cube has not moved
+```
+
+They run with the software renderer, so they work the same on a laptop and on
+a CI machine with no screen or GPU.

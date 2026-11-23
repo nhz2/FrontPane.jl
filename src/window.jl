@@ -1,0 +1,1335 @@
+# The Window type and the public API.
+
+"""
+    Window
+
+A window, created by [`open_window`](@ref) and released by `close(window)`.
+
+A window is not thread-safe: use it from one task at a time. It does not
+matter which thread that task runs on. The only functions that may be called
+from other tasks while the window is in use are [`should_close`](@ref),
+[`should_close!`](@ref), [`feed_button!`](@ref), [`feed_text!`](@ref),
+[`feed_motion!`](@ref), [`feed_scroll!`](@ref), [`feed_close!`](@ref) and
+[`feed_time!`](@ref).
+
+# The clock
+Every window has a clock: nanoseconds since it was opened, as an `Int64`. All
+times in OpenWindows are on it: `window.time` and `window.dt`, `event.time`,
+and the deadlines of [`wait_events!`](@ref) and [`sleep_until`](@ref). An
+on-screen window's clock is real time. A headless window's clock only moves
+when [`feed_time!`](@ref) is called, so a test decides exactly when what
+happens; a wait on it ends when enough time has been fed.
+
+# Public fields
+- `events::Vector{Event}`: the event queue. [`poll_events!`](@ref) and
+  [`wait_events!`](@ref) append to it, and [`begin_drawing!`](@ref) moves
+  everything in it to `frame_events`, leaving it empty. Otherwise it only
+  changes when you remove events from it.
+- `frame_events::Vector{Event}`: the events of the current frame, which
+  [`begin_drawing!`](@ref) took from `events`. This is the input the widgets
+  react to, so events removed from `events` before then are not seen by
+  them. Most applications look at neither: [`pressed`](@ref), [`scrolled`](@ref) and [`dragged`](@ref) answer
+  for the frame, and leave out what the widgets take.
+- `size::Tuple{Int,Int}`: `(width, height)` of the drawable area in pixels.
+  Updated by [`begin_drawing!`](@ref) and constant until the next call.
+- `buttons::ButtonSet`: the buttons that are held down, as of the newest event
+  that has been polled. It is the `buttons` of the last element that
+  [`poll_events!`](@ref) or [`wait_events!`](@ref) appended to `events`, so it
+  only changes when one of those is called.
+- `visible::Bool`: whether any of the window can be seen, as of the newest
+  event taken in; `true` for a new window. It is `false` while the window is
+  minimized, and frames are not drawn then. See `EventTags.visibility` under
+  [`Event`](@ref).
+- `mouse::Tuple{Float32,Float32}`: `(x, y)` of the mouse in pixels, as of that
+  same event; both `NaN` while the mouse is not over the window. While the
+  mouse is locked, it stays where it was locked.
+- `focused::Bool`: whether the window has the keyboard, as of the newest
+  event taken in. An on-screen window starts without it, until the window
+  system gives it the keyboard; a headless window starts with it. See `EventTags.focus` under [`Event`](@ref).
+- `mouse_locked::Bool`: whether the application has locked the mouse, with
+  [`lock_mouse!`](@ref).
+- `scale::Float32`: how many pixels correspond to one unit of the size that
+  was requested from the OS (2.0 on a typical high-DPI display). Updated
+  together with `size`.
+- `time::Int64`: the window's clock when this frame began, in nanoseconds.
+  Updated together with `size`.
+- `dt::Int64`: the time between the beginnings of the previous frame and this
+  one, in nanoseconds; for the first frame, since the window was opened.
+  `window.dt / 1e9` is in seconds. Updated together with `size`.
+- `background::RGBA{Float32}`: the color each frame is cleared to. Assignable.
+- `cursor::Cursor`: the mouse pointer shape, as last set by [`set_cursor!`](@ref).
+- `text_input::Union{Nothing,Rect}`: where text is being entered, as last set
+  by [`start_text_input!`](@ref); `nothing` when no text is being entered.
+- `gui::Gui`: the user-interface state the window owns, including
+  `window.gui.font`, the default [`Font`](@ref) for [`draw_text!`](@ref).
+
+# Vulkan fields
+These are handles of Vulkan's C API, as `VulkanCore.LibVulkan` declares them,
+for applications that draw their own 3D scene (see [`done_drawing!`](@ref)).
+They are valid until the window is closed.
+- `instance::VkInstance`, `physical_device::VkPhysicalDevice`, `device::VkDevice`
+- `queue::VkQueue`, `queue_family_index`: the graphics queue OpenWindows itself
+  submits to. Use it only from the task that owns the window.
+- `render_pass::VkRenderPass`: the render pass every frame is drawn in: one
+  subpass with a color attachment (`color_format`, an sRGB format, so shaders
+  write linear light) and a depth attachment (`depth_format`, cleared to 1.0),
+  one sample per pixel.
+- `color_format::VkFormat`, `depth_format::VkFormat`
+"""
+mutable struct Window
+    # Public.
+    const events::Vector{Event}
+    const frame_events::Vector{Event}
+    buttons::ButtonSet
+    mouse::Tuple{Float32,Float32}
+    visible::Bool
+    size::Tuple{Int,Int}
+    scale::Float32
+    time::Int64
+    dt::Int64
+    background::RGBA{Float32}
+    cursor::Cursor
+    text_input::Union{Nothing,Rect}
+    const gui::Gui
+    const instance::VkInstance
+    const physical_device::VkPhysicalDevice
+    const device::VkDevice
+    const queue::VkQueue
+    const queue_family_index::Int
+    const render_pass::VkRenderPass
+    const color_format::VkFormat
+    const depth_format::VkFormat
+
+    # Platform.
+    const inbox::Inbox
+    const handle::Ptr{Cvoid}                      # C_NULL when headless
+    open::Bool
+
+    # Vulkan objects that live as long as the window.
+    const graphics::Graphics
+    const frames::Vector{FrameSlot}               # the same vector as `graphics.frames`
+    frame_index::Int                              # the slot the next frame will use
+    const max_texture_size::Int
+
+    # Vulkan objects that are replaced as needed.
+    target::Union{Nothing,Target}
+    texture::Union{Nothing,Texture}
+    image_texture::Union{Nothing,Texture}         # holds the color images of a frame
+
+    # The atlas as last copied for upload (row after row).
+    texture_pixels::Vector{UInt8}
+    texture_size::Tuple{Int,Int}
+    texture_dirty::Bool
+    atlas_version::Int      # the version of the atlas that was last uploaded
+
+    # The frame being built.
+    drawing::Bool
+    const vertices::Vector{Vertex}
+    const batches::Vector{Batch}
+    const frame_images::Vector{FrameImage}        # what `draw_image!` copied this frame
+    const image_bytes::Vector{UInt8}              # their pixels, RGBA, row after row
+    const image_places::Vector{Tuple{Int,Int}}    # where each goes in the shared texture
+    image_canvas::Tuple{Int,Int}                  # the part of the texture they take up
+    const clips::Vector{NTuple{4,Int32}}
+    frames_left::Int                              # until `should_close`; typemax(Int): no limit
+    # Where the mouse was before this frame's first event: where the last
+    # frame's events left it. Events give positions, so movement is the
+    # difference from the one before, and the first one's is from this.
+    frame_start_mouse::Tuple{Float32,Float32}
+    focused::Bool
+    mouse_locked::Bool
+end
+
+# Windows stay reachable until they are closed, so an on-screen window never
+# disappears because the garbage collector ran.
+const OPEN_WINDOWS = Set{Window}()
+const OPEN_WINDOWS_LOCK = ReentrantLock()
+
+function Base.show(io::IO, window::Window)
+    print(io, "Window(")
+    if !window.open
+        print(io, "closed")
+    else
+        print(io, window.size[1], "×", window.size[2])
+        window.handle == C_NULL && print(io, ", headless")
+    end
+    print(io, ")")
+end
+
+# Some of `open_window`'s defaults can be set for a scope, so that a test or a
+# precompile workload can make every window an application opens headless
+# without a keyword passed through it. A keyword wins over a scoped value.
+
+"""
+    OpenWindows.HEADLESS
+
+The default of `open_window`'s `headless` keyword, a
+`ScopedValue{Union{Nothing,Bool}}`. Where it is not set, `headless` is `false`.
+
+```julia
+using Base.ScopedValues: @with
+@with OpenWindows.HEADLESS => true begin
+    app = MyApp()            # opens its window with `open_window()`
+    ...
+end
+```
+"""
+const HEADLESS = ScopedValue{Union{Nothing,Bool}}(nothing)
+
+"""
+    OpenWindows.SOFTWARE
+
+The default of `open_window`'s `software` keyword, a
+`ScopedValue{Union{Nothing,Bool}}`. Where it is not set, `software` is the same
+as `headless`. See [`OpenWindows.HEADLESS`](@ref).
+"""
+const SOFTWARE = ScopedValue{Union{Nothing,Bool}}(nothing)
+
+"""
+    OpenWindows.FRAME_LIMIT
+
+The default of `open_window`'s `frame_limit` keyword, a
+`ScopedValue{Union{Nothing,Int}}`. Where it is not set, there is no limit.
+See [`OpenWindows.HEADLESS`](@ref).
+"""
+const FRAME_LIMIT = ScopedValue{Union{Nothing,Int}}(nothing)
+
+"""
+    open_window(; kwargs...) -> Window
+
+Open a window and set up Vulkan for it. Close it with `close(window)`, or
+open it with [`open_window(body; kwargs...)`](@ref open_window(::Any)), which
+closes it for you.
+
+# Keyword arguments
+- `title = "OpenWindows"`: the window title.
+- `size = (1280, 720)`: the requested `(width, height)`. On high-DPI displays
+  the OS may scale this; the true size in pixels is `window.size`.
+- `headless = false`: do not create an on-screen window. Everything is drawn to an image that [`screenshot`](@ref)
+  can read back, and the only events are the ones fed in with
+  [`feed_button!`](@ref), [`feed_text!`](@ref), [`feed_motion!`](@ref),
+  [`feed_scroll!`](@ref) and [`feed_close!`](@ref). Use this for tests and
+  precompile workloads; it needs no display.
+- `software = headless`: render on the CPU with Lavapipe (it comes with
+  OpenWindows) instead of on a GPU, so no graphics hardware or driver is
+  needed. Only for headless windows: `software = true` with `headless = false`
+  is an error.
+- `frame_limit = nothing`: after this many calls to [`done_drawing!`](@ref),
+  [`should_close`](@ref) turns `true`, so that the application's loop ends.
+  For running an application's `main` in a test: `nothing` is no limit.
+- `background = colorant"black"`: the color each frame is cleared to.
+- `font = default_font()`: the [`Font`](@ref) that [`draw_text!`](@ref) uses
+  when it is not given one.
+- `validation = false`: enable the Vulkan validation layers, if installed,
+  and log their messages.
+- `device_extensions = String[]`: extra Vulkan device extensions to enable.
+- `device_features`: the Vulkan device features to enable, a
+  `VkPhysicalDeviceFeatures`. None by default. To ask for some, write
+  `OpenWindows.@vkstruct VkPhysicalDeviceFeatures(samplerAnisotropy = true)`.
+
+The defaults of `headless`, `software` and `frame_limit` can be changed for a
+scope, with [`OpenWindows.HEADLESS`](@ref), [`OpenWindows.SOFTWARE`](@ref) and
+[`OpenWindows.FRAME_LIMIT`](@ref). A keyword wins over a scoped value.
+"""
+function open_window(; title::AbstractString = "OpenWindows",
+                     size::Tuple{Integer,Integer} = (1280, 720),
+                     headless::Bool = something(HEADLESS[], false),
+                     software::Bool = something(SOFTWARE[], headless),
+                     frame_limit::Union{Nothing,Integer} = FRAME_LIMIT[],
+                     background::Colorant = RGBA{Float32}(0, 0, 0, 1),
+                     font::Font = default_font(),
+                     validation::Bool = false,
+                     device_extensions::AbstractVector{<:AbstractString} = String[],
+                     device_features::VkPhysicalDeviceFeatures = _vk_zero(VkPhysicalDeviceFeatures))
+    width, height = Int(size[1]), Int(size[2])
+    (width > 0 && height > 0) || throw(ArgumentError("the window size must be positive, got $size"))
+    (software && !headless) && throw(ArgumentError(
+        "the software renderer only draws headless windows, but `open_window` got `software = true` " *
+        "and `headless = false` (see `OpenWindows.SOFTWARE` and `OpenWindows.HEADLESS`)"))
+    (frame_limit === nothing || frame_limit >= 1) ||
+        throw(ArgumentError("the frame limit must be positive, got $frame_limit"))
+    frames_left = frame_limit === nothing ? typemax(Int) : Int(frame_limit)
+    # Everything is brought to one set of types here, so that the work below
+    # is compiled once, whatever kinds of strings and colors a caller passes.
+    return _open_window(String(title), width, height, headless, software, frames_left,
+                        convert(RGBA{Float32}, background), font, validation,
+                        String[String(extension) for extension in device_extensions],
+                        device_features)
+end
+
+"""
+    open_window(body; kwargs...)
+
+Open a window as `open_window(; kwargs...)` does, call `body(window)`, and
+close the window when `body` returns or throws. Returns what `body` returns.
+
+```julia
+open_window(; title = "Hello") do window
+    while !should_close(window)
+        begin_drawing!(window)
+        done_drawing!(window)
+    end
+end
+```
+"""
+function open_window(body; kwargs...)
+    window = open_window(; kwargs...)
+    try
+        return body(window)
+    finally
+        close(window)
+    end
+end
+
+function _open_window(title::String, width::Int, height::Int, headless::Bool, software::Bool, frames_left::Int,
+                      background::RGBA{Float32}, font::Font, validation::Bool,
+                      device_extensions::Vector{String}, device_features::VkPhysicalDeviceFeatures)
+    _prepare_environment()
+    platform = headless ? nothing : _platform()
+    inbox = Inbox(width, height, headless)
+    handle = C_NULL
+    graphics = Graphics()
+    window = nothing
+    try
+        if platform !== nothing
+            handle = _request(platform, :create; title, width, height, inbox).handle
+        end
+        _create_instance!(graphics, title,
+            platform === nothing ? String[] : platform.vulkan_extensions, validation, software)
+        if platform !== nothing
+            graphics.surface = VkSurfaceKHR(
+                _request(platform, :surface; handle, instance = graphics.instance).surface)
+            pushfirst!(device_extensions, "VK_KHR_swapchain")
+        end
+        offscreen = graphics.surface == C_NULL
+        physical_device, family = _pick_device(graphics.instance, graphics.surface, software,
+                                               device_extensions)
+        graphics.physical_device = physical_device
+        # Drivers that implement Vulkan on top of another API (MoltenVK on
+        # macOS) require this extension to be enabled when they offer it.
+        if "VK_KHR_portability_subset" in _device_extension_names(physical_device)
+            push!(device_extensions, "VK_KHR_portability_subset")
+        end
+        graphics.buffer_addresses = _supports_buffer_addresses(physical_device)
+        device = graphics.device = _create_device(physical_device, family, device_extensions,
+                                                  device_features, graphics.buffer_addresses)
+        queue = graphics.queue = @vkout VkQueue vkGetDeviceQueue(device, family, 0)
+        color_format = offscreen ? VK_FORMAT_R8G8B8A8_SRGB :
+                       _pick_surface_format(physical_device, graphics.surface)
+        depth_format = _pick_depth_format(physical_device)
+        graphics.render_pass = _create_render_pass(device, color_format, depth_format, offscreen)
+        _create_gui_objects!(graphics, family)
+        properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(physical_device)
+
+        window = Window(Event[], Event[], ButtonSet(), (NaN32, NaN32), true,
+            _unpack_size(@atomic inbox.framebuffer), (@atomic inbox.scale), Int64(0), Int64(0),
+            background, Cursors.arrow, nothing, Gui(font),
+            graphics.instance, physical_device, device, queue, family, graphics.render_pass,
+            color_format, depth_format,
+            inbox, handle, true,
+            graphics, graphics.frames, 1, Int(properties.limits.maxImageDimension2D),
+            nothing, nothing, nothing,
+            UInt8[0xff], (1, 1), true, 0,
+            false, Vertex[], Batch[], FrameImage[], UInt8[], Tuple{Int,Int}[], (0, 0),
+            NTuple{4,Int32}[], frames_left, (NaN32, NaN32), headless, false)
+    finally
+        if window === nothing
+            # Opening failed part-way: undo what was done.
+            _retire_inbox!(inbox)
+            _release!(graphics)
+            handle == C_NULL || _request(platform, :destroy; handle)
+        end
+    end
+    @lock OPEN_WINDOWS_LOCK push!(OPEN_WINDOWS, window)
+    # Every window starts with a request to be drawn. Some window systems do
+    # not show a window, or send it anything, before its first frame, so an
+    # application that waits for an event before drawing would wait forever.
+    _start_events!(inbox)
+    return window
+end
+
+function _retire_inbox!(inbox::Inbox)
+    lock(inbox.lock)
+    try
+        inbox.closed = true
+        empty!(inbox.pending)
+    finally
+        unlock(inbox.lock)
+    end
+    return
+end
+
+"""
+    isopen(window::Window) -> Bool
+
+Whether `window` has not been closed with `close(window)` yet.
+"""
+Base.isopen(window::Window) = window.open
+
+"""
+    close(window::Window)
+
+Close the window and release everything it holds, including its Vulkan
+device. Closing a window twice is fine.
+
+Vulkan objects that the application created from `window.device` must be
+destroyed before this, while the device still exists. `close` first waits for
+the GPU to finish the frames that are pending.
+"""
+function Base.close(window::Window)
+    window.open || return nothing
+    window.open = false
+    window.drawing = false
+    @lock OPEN_WINDOWS_LOCK delete!(OPEN_WINDOWS, window)
+    _retire_inbox!(window.inbox)
+    graphics = window.graphics
+    try
+        graphics.device == C_NULL || vkDeviceWaitIdle(graphics.device)
+        window.target === nothing || _destroy(graphics, window.target)
+        window.target = nothing
+        window.texture === nothing || _destroy(graphics, window.texture)
+        window.texture = nothing
+        window.image_texture === nothing || _destroy(graphics, window.image_texture)
+        window.image_texture = nothing
+        _release!(graphics)
+    finally
+        if window.handle != C_NULL
+            platform = PLATFORM[]
+            if platform !== nothing && (@atomic platform.state) === :running
+                _request(platform, :destroy; handle = window.handle)
+            end
+        end
+        # A task waiting in `wait_events!` finds the window closed.
+        _wake(window.inbox)
+    end
+    return nothing
+end
+
+_check_open(window::Window) =
+    window.open || throw(ArgumentError("the window has been closed"))
+
+# ---------------------------------------------------------------------------
+# Events.
+
+# Move what has arrived into `window.events` and bring the window's input
+# state up to date with the newest of it.
+function _take_events!(window::Window)
+    events = window.events
+    before = length(events)
+    _drain!(events, window.inbox)
+    # Motion that does not fit whether the mouse is locked happened before the
+    # lock, or its release, took effect: positions just after the application
+    # locked the mouse, or amounts just after it let go. Neither is wanted.
+    locked = window.mouse_locked
+    index = before + 1
+    while index <= length(events)
+        event = events[index]
+        if event.tag === EventTags.motion && event.locked != locked
+            deleteat!(events, index)
+        else
+            index += 1
+        end
+    end
+    if length(events) > before
+        newest = last(events)
+        window.buttons = newest.buttons
+        window.mouse = newest.mouse
+        window.visible = newest.visible
+        window.focused = newest.focused
+    end
+    return
+end
+
+"""
+    poll_events!(window) -> window.events
+
+Append the events that have arrived since the last call to the end of
+`window.events`, without waiting, and return that queue.
+
+This also updates `window.buttons` and `window.mouse` to the state after the
+newest event, for code that only needs to know where things stand now.
+
+Events stay in `window.events` until you remove them, or until
+[`begin_drawing!`](@ref), which polls too, moves them to `window.frame_events`.
+An application that draws frames need not poll or empty the queue itself,
+and should not empty it: the widgets only see the events that
+`begin_drawing!` takes.
+"""
+function poll_events!(window::Window)
+    if window.open
+        window.handle == C_NULL || _pump_inline()
+        _take_events!(window)
+    end
+    return window.events
+end
+
+# A timer that wakes whoever waits on `inbox` when it fires, unless it is
+# closed first. A task of our own rather than `Timer(callback, delay)`: that
+# one reports a failing callback by printing to `stderr`, a dynamic call that
+# a trimmed program (`juliac --trim`) cannot make.
+_wake_after(inbox::Inbox, seconds::Real) = _notify_after(inbox.wake, seconds)
+
+function _notify_after(waker::Waker, seconds::Real)
+    timer = Timer(max(seconds, 0.001))
+    Threads.@spawn begin
+        fired = try
+            wait(timer)
+            true
+        catch
+            false       # closed before it fired
+        end
+        fired && _notify!(waker)
+        nothing
+    end
+    return timer
+end
+
+"""
+    wait_events!(window, deadline = typemax(Int64)) -> window.events
+
+Like [`poll_events!`](@ref), but if `window.events` would be empty, first wait
+until an event arrives or until the window's clock reaches `deadline`, in
+nanoseconds (see [`Window`](@ref)). For a timeout from the current frame, use
+`wait_events!(window, window.time + timeout)`.
+
+While waiting, the task yields, so other Julia tasks keep running. Returns at
+once if the window is closed or [`should_close`](@ref) is `true`. To wait a
+while before taking in what has arrived, call [`sleep_until`](@ref) first.
+"""
+function wait_events!(window::Window, deadline::Integer = typemax(Int64))
+    while window.open
+        window.handle == C_NULL || _pump_inline()
+        _take_events!(window)
+        isempty(window.events) || break
+        _wait_once(window, Int64(deadline)) || break
+    end
+    return window.events
+end
+
+"""
+    sleep_until(window, deadline) -> window
+
+Wait until the window's clock reaches `deadline`, in nanoseconds (see
+[`Window`](@ref)), whatever happens meanwhile. Events that arrive are kept for
+the next [`poll_events!`](@ref) or [`wait_events!`](@ref). For example, to
+draw at most 60 frames a second, and only when there is input:
+
+```julia
+sleep_until(window, window.time + 16_666_667)
+wait_events!(window)
+```
+
+While waiting, the task yields, so other Julia tasks keep running. Returns at
+once if the window is closed or [`should_close`](@ref) is `true`.
+"""
+function sleep_until(window::Window, deadline::Integer)
+    while window.open
+        window.handle == C_NULL || _pump_inline()
+        _wait_once(window, Int64(deadline)) || break
+    end
+    return window
+end
+
+# Wait until something wakes the window (an event, fed time, closing), or its
+# clock reaches `deadline`. Returns `false` at once, without waiting, if it
+# already has, or if the window should close.
+function _wait_once(window::Window, deadline::Int64)
+    inbox = window.inbox
+    now = _clock(inbox)
+    (now >= deadline || should_close(window)) && return false
+    timer = nothing
+    # A headless window's clock only moves when time is fed, which wakes it.
+    if !inbox.headless
+        real_now = time_ns()
+        real_deadline = deadline == typemax(Int64) ? typemax(UInt64) : real_now + UInt64(deadline - now)
+        limit = min(real_deadline, _wait_limit(real_now))
+        if limit != typemax(UInt64)
+            timer = _wake_after(inbox, (max(limit, real_now) - real_now) / 1e9)
+        end
+    end
+    try
+        # Also woken when another task closes the window.
+        _wait!(inbox.wake)
+    finally
+        timer === nothing || close(timer)
+    end
+    return true
+end
+
+"""
+    should_close(window) -> Bool
+
+Whether the user has asked for `window` to be closed.
+
+This becomes `true` at the moment the request arrives, before the `EventTags.close`
+event has been polled, and stays `true`, so an application loop can simply be
+`while !should_close(window)`. Nothing closes by itself: leave the loop and
+call `close(window)`.
+
+The flag is atomic. It may be read, and set with [`should_close!`](@ref),
+from any task or thread while the window is in use.
+"""
+should_close(window::Window) = @atomic window.inbox.should_close
+
+"""
+    should_close!(window, value::Bool)
+
+Set the flag that [`should_close`](@ref) returns. Use `true` to make the
+application's own loop end, for example when a Quit button is pressed, and
+`false` to decline a request from the user, for example after asking about
+unsaved changes.
+"""
+function should_close!(window::Window, value::Bool)
+    @atomic window.inbox.should_close = value
+    value && _wake(window.inbox)           # a task waiting for the window stops
+    return window
+end
+
+"""
+    feed_button!(window, button::Button, pressed::Bool; repeat = false)
+
+Deliver a `EventTags.button` event to `window` as if the user had pressed
+(`pressed = true`) or released `button`. With `repeat = true` the press is
+marked as an automatic repeat of a key that is being held down. The event shows up in `window.events` after the
+next [`poll_events!`](@ref) or [`wait_events!`](@ref), exactly like a real one.
+
+This is how tests and precompile workloads drive a headless window, but it
+works on any window, and may be called from any task or thread.
+"""
+function feed_button!(window::Window, button::Button, pressed::Bool; repeat::Bool = false)
+    button === Buttons.none && throw(ArgumentError("`Buttons.none` cannot be pressed or released"))
+    repeat && !pressed && throw(ArgumentError("only a press can be a repeat"))
+    _post!(window.inbox, EventTags.button; button = Int(button), pressed, repeat)
+    return nothing
+end
+
+"""
+    feed_key!(window, key::Button; holding = ())
+
+Feed a press and release of `key`, as [`feed_button!`](@ref) twice would.
+`holding` is a key, or a tuple of keys, held down around it, for shortcuts:
+
+```julia
+feed_key!(window, Buttons.key_a; holding = Buttons.key_left_control)    # Ctrl+A
+```
+"""
+function feed_key!(window::Window, key::Button; holding::Union{Button,Tuple{Vararg{Button}}} = ())
+    held = holding isa Button ? (holding,) : holding
+    foreach(button -> feed_button!(window, button, true), held)
+    feed_button!(window, key, true)
+    feed_button!(window, key, false)
+    foreach(button -> feed_button!(window, button, false), reverse(held))
+    return nothing
+end
+
+"""
+    feed_motion!(window, x, y)
+
+Deliver an `EventTags.motion` event to `window`, as if the user had moved the
+mouse to `(x, y)` in pixels. Pass `NaN, NaN` for the mouse leaving the window.
+May be called from any task or thread. See also [`feed_button!`](@ref).
+"""
+function feed_motion!(window::Window, x::Real, y::Real)
+    _post!(window.inbox, EventTags.motion; x = Float32(x), y = Float32(y))
+    return nothing
+end
+
+"""
+    feed_text!(window, text)
+
+Deliver an `EventTags.text` event to `window`, as if the user had entered
+`text`. May be called from any task or thread. See also [`feed_button!`](@ref).
+"""
+function feed_text!(window::Window, text::AbstractString)
+    isempty(text) || _post!(window.inbox, EventTags.text; text = String(text))
+    return nothing
+end
+
+"""
+    feed_scroll!(window, scroll_x, scroll_y)
+
+Deliver an `EventTags.scroll` event to `window`, as if the user had scrolled by
+that amount; one notch of a mouse wheel is 1.0. May be called from any task or
+thread. See also [`feed_button!`](@ref).
+"""
+function feed_scroll!(window::Window, scroll_x::Real, scroll_y::Real)
+    _post!(window.inbox, EventTags.scroll; x = Float32(scroll_x), y = Float32(scroll_y))
+    return nothing
+end
+
+"""
+    feed_visible!(window, visible::Bool)
+
+Deliver a `EventTags.visibility` event to `window`, as if it had been minimized
+or brought back. Nothing is delivered if that is the state it is in already.
+May be called from any task or thread. See also [`feed_button!`](@ref).
+"""
+function feed_visible!(window::Window, visible::Bool)
+    _post!(window.inbox, EventTags.visibility; state = visible)
+    return nothing
+end
+
+"""
+    feed_close!(window)
+
+Deliver a `EventTags.close` event to `window` and set [`should_close`](@ref), as if the
+user had asked to close it.
+May be called from any task or thread. See also [`feed_button!`](@ref).
+"""
+function feed_close!(window::Window)
+    _post!(window.inbox, EventTags.close)
+    return nothing
+end
+
+"""
+    feed_mouse_moved!(window, dx, dy)
+
+Deliver an `EventTags.motion` event with the mouse moved by `(dx, dy)`, as
+the mouse does while it is locked (see [`lock_mouse!`](@ref)). It is ignored
+while the mouse is not locked, as such motion would be. May be called from any
+task or thread. See also [`feed_motion!`](@ref).
+"""
+function feed_mouse_moved!(window::Window, dx::Real, dy::Real)
+    _post!(window.inbox, EventTags.motion; x = Float32(dx), y = Float32(dy), relative = true)
+    return nothing
+end
+
+"""
+    feed_focus!(window, focused::Bool)
+
+Deliver an `EventTags.focus` event to `window`, as if it had got the keyboard
+(`focused = true`) or another window had taken it. A headless window then does
+what a window system does with a locked mouse (see [`lock_mouse!`](@ref)):
+lets go of it when the window loses the keyboard, and locks it again when the
+window gets it back. Has no effect if `focused` is already the state.
+"""
+function feed_focus!(window::Window, focused::Bool)
+    inbox = window.inbox
+    headless = window.handle == C_NULL
+    headless && !focused && _set_locked!(inbox, false)
+    _post!(inbox, EventTags.focus; state = focused)
+    headless && focused && _set_locked!(inbox, first(_lock_request(inbox)))
+    return nothing
+end
+
+"""
+    feed_time!(window, nanoseconds)
+
+Let `nanoseconds` pass on the clock of a headless window, which otherwise
+stands still (see [`Window`](@ref)). Events fed afterwards carry the new time,
+the next [`begin_drawing!`](@ref) sets `window.time` and `window.dt` from it,
+and a task waiting in [`wait_events!`](@ref) or [`sleep_until`](@ref) whose
+deadline is reached stops waiting.
+May be called from any task or thread. See also [`feed_button!`](@ref).
+"""
+function feed_time!(window::Window, nanoseconds::Integer)
+    inbox = window.inbox
+    inbox.headless || throw(ArgumentError(
+        "only a headless window's clock can be fed; an on-screen window's clock is real time"))
+    nanoseconds >= 0 || throw(ArgumentError("time can only be fed forward, got $nanoseconds nanoseconds"))
+    @atomic inbox.fed += Int64(nanoseconds)
+    _wake(inbox)
+    return nothing
+end
+
+# ---------------------------------------------------------------------------
+# What the application asks of the OS window. These return at once; the
+# window system is told shortly afterwards, on its own thread.
+
+function _post_requests!(window::Window)
+    inbox = window.inbox
+    caret = window.text_input
+    lock(inbox.lock)
+    inbox.cursor = window.cursor
+    inbox.text_input = caret !== nothing
+    caret === nothing ||
+        (inbox.text_caret = (caret.x, caret.y, caret.width, caret.height))
+    unlock(inbox.lock)
+    @atomic inbox.requests_pending = true
+    window.handle == C_NULL || _wake_platform()
+    return
+end
+
+"""
+    lock_mouse!(window, locked::Bool) -> window
+
+Lock the mouse to the window, or let it go. While it is locked, the pointer is
+hidden and stays where it is, and moving the mouse reports how far it moved
+instead of where it is: `event.motion` on motion events, and
+[`mouse_moved`](@ref) for a frame. This is what a first-person camera needs,
+since a pointer would stop at the edge of the screen.
+
+Starting with the next events taken in, every motion event is of the new
+kind. On release, the pointer is back where it was when the mouse was locked,
+which is where `window.mouse` says it is.
+
+The lock stays until it is released here, also when another window takes the
+keyboard: then the window system lets go of the mouse, and when the window has
+the keyboard again, it is locked again. The click that brings the window back
+is not reported; an `EventTags.focus` event is. While locked, the widgets take
+no input at all, neither the mouse nor the keyboard (not even Tab), and every
+button is the application's.
+
+```julia
+begin_drawing!(window)
+pressed(window, Buttons.key_e) && lock_mouse!(window, !window.mouse_locked)
+dx, dy = mouse_moved(window)
+```
+
+A headless window is locked at once while it has the keyboard; see
+[`feed_mouse_moved!`](@ref) and [`feed_focus!`](@ref).
+"""
+function lock_mouse!(window::Window, locked::Bool)
+    _check_open(window)
+    locked == window.mouse_locked && return window
+    window.mouse_locked = locked
+    inbox = window.inbox
+    lock(inbox.lock)
+    inbox.want_lock = locked
+    if locked
+        # The mouse stays where the application knows it to be, or in the
+        # middle if it is not over the window.
+        x, y = window.mouse
+        inbox.lock_at = isnan(x) || isnan(y) ? (Float32(window.size[1] / 2), Float32(window.size[2] / 2)) :
+                        (x, y)
+    end
+    focused = inbox.focused
+    unlock(inbox.lock)
+    if window.handle == C_NULL
+        _set_locked!(inbox, locked && focused)          # no window system to wait for
+    else
+        @atomic inbox.requests_pending = true
+        _wake_platform()
+    end
+    return window
+end
+
+"""
+    set_cursor!(window, cursor::Cursor)
+
+Set the shape of the mouse pointer while it is over `window`, for example
+`Cursors.text` over a text field and `Cursors.hand` over a button. The shape
+stays until it is set again; `Cursors.arrow` is the normal pointer.
+
+It is cheap to call this every frame with the shape that fits what the mouse
+is over: nothing happens unless the shape actually changes.
+
+Widgets set the pointer too, to the shape that fits the one the mouse is
+over. When this is called while a frame is being drawn, it says what the
+pointer should be in that frame wherever no widget has a say, and takes
+effect when the frame is done.
+"""
+function set_cursor!(window::Window, cursor::Cursor)
+    _check_open(window)
+    if window.drawing
+        window.gui.requested_cursor = cursor
+    else
+        _apply_cursor!(window, cursor)
+    end
+    return window
+end
+
+function _apply_cursor!(window::Window, cursor::Cursor)
+    if window.cursor !== cursor
+        window.cursor = cursor
+        _post_requests!(window)
+    end
+    return
+end
+
+"""
+    start_text_input!(window, caret::Rect)
+
+Tell the operating system that the user is entering text in `window`, and
+that the caret (the text cursor) is at `caret`, in pixels. Call it when a text
+field gains focus and again whenever the caret moves; calling it every frame
+is fine, nothing happens unless something changed. End with
+[`stop_text_input!`](@ref).
+
+This is for input methods, which people use to enter Chinese, Japanese,
+Korean and other languages: they show the text being composed, and a list of
+candidates, in a small window of their own that belongs next to the caret.
+The result still arrives as `EventTags.text` events.
+
+!!! note
+    Text events are delivered whether or not this has been called. Whether the
+    input method can be told where the caret is depends on the window system
+    and on the input method: on X11, those that position their own composition
+    window are told; on Windows, the system's input method is; on macOS,
+    the input method asks, and is given it.
+"""
+function start_text_input!(window::Window, caret::Rect)
+    _check_open(window)
+    if window.text_input != caret
+        window.text_input = caret
+        _post_requests!(window)
+    end
+    return window
+end
+
+"""
+    stop_text_input!(window)
+
+Tell the operating system that text is no longer being entered in `window`.
+See [`start_text_input!`](@ref).
+"""
+function stop_text_input!(window::Window)
+    _check_open(window)
+    if window.text_input !== nothing
+        window.text_input = nothing
+        _post_requests!(window)
+    end
+    return window
+end
+
+# A headless window has no operating system to share a clipboard with; these
+# windows share one among themselves, so that tests can copy and paste.
+const HEADLESS_CLIPBOARD = Ref("")
+const HEADLESS_CLIPBOARD_LOCK = ReentrantLock()
+
+"""
+    get_clipboard(window) -> String
+
+The text on the operating system's clipboard, or `""` if the clipboard is
+empty or holds something that is not text.
+
+Headless windows do not touch the real clipboard: they share a separate one
+of their own.
+"""
+function get_clipboard(window::Window)
+    _check_open(window)
+    window.handle == C_NULL && return @lock HEADLESS_CLIPBOARD_LOCK HEADLESS_CLIPBOARD[]
+    return _request(_platform(), :get_clipboard).text
+end
+
+"""
+    set_clipboard!(window, text)
+
+Put `text` on the operating system's clipboard, replacing what was there.
+See also [`get_clipboard`](@ref).
+"""
+function set_clipboard!(window::Window, text::AbstractString)
+    _check_open(window)
+    # The clipboard takes C strings, which end at the first NUL character.
+    text = replace(String(text), '\0' => "")
+    if window.handle == C_NULL
+        @lock HEADLESS_CLIPBOARD_LOCK HEADLESS_CLIPBOARD[] = text
+    else
+        _request(_platform(), :set_clipboard; title = text)
+    end
+    return window
+end
+
+# ---------------------------------------------------------------------------
+# Drawing.
+
+"""
+    begin_drawing!(window) -> window
+
+Start a new frame. Any frame that was started and not finished with
+[`done_drawing!`](@ref) is discarded.
+
+It polls, and moves everything in `window.events` to `window.frame_events`,
+which then holds this frame's events and nothing else, leaving `window.events`
+empty. The widgets react to this frame's input, and [`pressed`](@ref),
+[`scrolled`](@ref) and [`dragged`](@ref) give the application what they leave.
+
+This also updates `window.size`, `window.scale`, `window.time` and
+`window.dt`, which then stay constant until the next `begin_drawing!`, so a
+whole frame is laid out for one size, and animated for one moment, even if the
+user is resizing the window meanwhile. The window's texture carries over from
+earlier frames.
+"""
+function begin_drawing!(window::Window)
+    _check_open(window)
+    window.handle == C_NULL || _pump_inline()
+    _take_events!(window)
+    frame = window.frame_events
+    isempty(frame) || (window.frame_start_mouse = last(frame).mouse)
+    append!(empty!(frame), window.events)
+    empty!(window.events)
+    empty!(window.vertices)
+    empty!(window.batches)
+    empty!(window.clips)
+    empty!(window.frame_images)
+    empty!(window.image_bytes)
+    window.size = _unpack_size(@atomic window.inbox.framebuffer)
+    window.scale = @atomic window.inbox.scale
+    now = _clock(window.inbox)
+    window.dt, window.time = now - window.time, now
+    window.drawing = true
+    _begin_gui_frame!(window)
+    return window
+end
+
+_check_drawing(window::Window) = window.drawing || throw(ArgumentError(
+    "this must be called between `begin_drawing!` and `done_drawing!`"))
+
+_texel(x::UInt8) = x
+_texel(x::Normed{UInt8,8}) = reinterpret(x)
+_texel(x::Real) = round(UInt8, 255 * clamp(Float64(x), 0.0, 1.0))
+_texel(x::Colorant) = _texel(gray(convert(Gray, x)))
+
+"""
+    append_texture!(window, image::AbstractMatrix) -> Rect
+
+Add `image` to the window's texture and return where it was put, as a
+[`Rect`](@ref) in texels. Use that rectangle for the texture coordinates of
+the vertices that draw it: `rect.x`, `rect.y` is the top-left corner of
+`image[1, 1]` and `rect.x + rect.width`, `rect.y + rect.height` the
+bottom-right corner of the image.
+
+A window has one texture, an atlas that it manages itself and that also holds
+the glyphs of its text, so images added here can be drawn in the same frame
+as text and as each other. The image stays in the atlas for the life of the
+window: add each image once and keep its rectangle, rather than adding it
+again every frame. The atlas is $ATLAS_WIDTH texels wide, so an image can be at
+most $(ATLAS_WIDTH - 3) texels wide; it grows downward as needed.
+
+`image` is a grayscale image indexed `image[row, column]` with `image[1, 1]`
+at the top-left, with elements that are `UInt8`s (0 to 255), real numbers (0
+to 1) or `Colors.jl` grays. It is copied, so it may be modified afterwards
+without affecting what is drawn.
+
+The texture value scales the opacity of what is drawn: 1 leaves the vertex
+color unchanged and 0 makes it fully transparent. Sampling is bilinear.
+Coordinates on or just outside the edge of the rectangle read the image's own
+edge texels, as if it were a texture of its own that clamps at its edges.
+
+Shapes in a plain color need no image: the atlas has full coverage at texture
+coordinates `(0, 0)`.
+"""
+function append_texture!(window::Window, image::AbstractMatrix)
+    _check_open(window)
+    height, width = size(image)
+    (width > 0 && height > 0) || throw(ArgumentError("the texture image must not be empty"))
+    width + 3 <= ATLAS_WIDTH || throw(ArgumentError(
+        "the texture image is $width texels wide; the limit is $(ATLAS_WIDTH - 3)"))
+    atlas = window.gui.atlas
+    # One extra texel all around, filled with a copy of the nearest edge.
+    x0, y0 = _allocate!(atlas, width + 2, height + 2)
+    pixels = atlas.pixels
+    for column in 0:width + 1, row in 0:height + 1
+        pixels[y0 + row + 1, x0 + column + 1] =
+            _texel(image[clamp(row, 1, height), clamp(column, 1, width)])
+    end
+    atlas.version += 1
+    return Rect(x0 + 1, y0 + 1, width, height)
+end
+
+# Before a frame is drawn: if anything was added to the atlas since it was
+# last uploaded, upload it again.
+function _sync_atlas!(window::Window)
+    atlas = window.gui.atlas
+    if window.atlas_version != atlas.version
+        height, width = size(atlas.pixels)
+        window.texture_pixels = vec(permutedims(atlas.pixels))   # row after row, as the GPU wants it
+        window.texture_size = (width, height)
+        window.texture_dirty = true
+        window.atlas_version = atlas.version
+    end
+    return
+end
+
+function _current_clip(window::Window)
+    isempty(window.clips) || return last(window.clips)
+    return (Int32(0), Int32(0), Int32(window.size[1]), Int32(window.size[2]))
+end
+
+"""
+    push_clip!(window, rect::Rect)
+
+Restrict drawing to `rect` until the matching [`pop_clip!`](@ref). Clips nest:
+the area drawn to is the intersection of every clip that is currently pushed.
+The edges of `rect` are rounded to whole pixels.
+"""
+function push_clip!(window::Window, rect::Rect)
+    _check_drawing(window)
+    x, y, width, height = _current_clip(window)
+    edge(value, low, high) = isnan(value) ? low : Int32(clamp(round(value), low, high))
+    x0 = edge(rect.x, x, x + width)
+    y0 = edge(rect.y, y, y + height)
+    x1 = edge(rect.x + rect.width, x0, x + width)
+    y1 = edge(rect.y + rect.height, y0, y + height)
+    push!(window.clips, (x0, y0, x1 - x0, y1 - y0))
+    return window
+end
+
+"""
+    pop_clip!(window)
+
+Undo the most recent [`push_clip!`](@ref).
+"""
+function pop_clip!(window::Window)
+    _check_drawing(window)
+    isempty(window.clips) && throw(ArgumentError("`pop_clip!` without a matching `push_clip!`"))
+    pop!(window.clips)
+    return window
+end
+
+# Extend the last batch or start a new one for `count` vertices about to be
+# appended. Returns false if the current clip is empty and nothing should be
+# drawn.
+function _reserve_batch!(window::Window, count::Int; image::Bool = false)
+    scissor = _current_clip(window)
+    (scissor[3] > 0 && scissor[4] > 0) || return false
+    batches = window.batches
+    if !isempty(batches) && last(batches).scissor == scissor && last(batches).image == image
+        batch = last(batches)
+        batches[end] = Batch(scissor, batch.first, batch.count + count, image)
+    else
+        push!(batches, Batch(scissor, length(window.vertices), count, image))
+    end
+    return true
+end
+
+"""
+    draw_tri!(window, a::Vertex, b::Vertex, c::Vertex)
+    draw_tri!(window, vertices)
+
+Draw a triangle, or one triangle for every three consecutive elements of
+`vertices` (a tuple or vector of [`Vertex`](@ref)).
+
+Triangles are drawn in the order they are submitted, later ones over earlier
+ones, on top of the 3D scene if there is one. Either winding order is drawn.
+Colors are blended in linear light and interpolated across the triangle.
+"""
+function draw_tri!(window::Window, a::Vertex, b::Vertex, c::Vertex)
+    _check_drawing(window)
+    _reserve_batch!(window, 3) && push!(window.vertices, a, b, c)
+    return window
+end
+
+draw_tri!(window::Window, vertices::NTuple{3,Vertex}) = draw_tri!(window, vertices...)
+
+function draw_tri!(window::Window, vertices::Union{AbstractVector{Vertex},Tuple{Vararg{Vertex}}})
+    _check_drawing(window)
+    length(vertices) % 3 == 0 || throw(ArgumentError(
+        "the number of vertices must be a multiple of 3, got $(length(vertices))"))
+    isempty(vertices) && return window
+    _reserve_batch!(window, length(vertices)) && append!(window.vertices, vertices)
+    return window
+end
+
+_channel(x::Real) = isnan(x) ? 0x00 : round(UInt8, 255 * clamp(Float32(x), 0.0f0, 1.0f0))
+
+# Append the pixels of `image` to `bytes` as RGBA, one byte each, row after row.
+function _append_rgba!(bytes::Vector{UInt8}, image::AbstractMatrix{<:Colorant})
+    height, width = size(image)
+    index = length(bytes)
+    resize!(bytes, index + 4 * width * height)
+    @inbounds for row in axes(image, 1), column in axes(image, 2)
+        color = convert(RGBA{Float32}, image[row, column])
+        bytes[index + 1] = _channel(color.r)
+        bytes[index + 2] = _channel(color.g)
+        bytes[index + 3] = _channel(color.b)
+        bytes[index + 4] = _channel(color.alpha)
+        index += 4
+    end
+    return
+end
+
+# The usual image type has the bytes already; they only need to be put in rows.
+function _append_rgba!(bytes::Vector{UInt8}, image::Matrix{RGBA{N0f8}})
+    height, width = size(image)
+    index = length(bytes)
+    resize!(bytes, index + 4 * width * height)
+    # A pixel is four bytes, moved as one number. Written as a loop rather than
+    # with `permutedims!` on a reshaped view, which is no faster and which the
+    # compiler cannot work out ahead of time.
+    GC.@preserve bytes image begin
+        from = Ptr{UInt32}(pointer(image))
+        to = Ptr{UInt32}(pointer(bytes, index + 1))
+        for row in 1:height, column in 1:width
+            unsafe_store!(to, unsafe_load(from, (column - 1) * height + row), (row - 1) * width + column)
+        end
+    end
+    return
+end
+
+"""
+    draw_image!(window, image::AbstractMatrix{<:Colorant}, x, y; opacity = 1)
+
+Draw a color image with its top-left corner at `(x, y)`, in pixels. One
+element of `image` becomes exactly one pixel: `image[row, column]` lands at
+`(x + column - 1, y + row - 1)`, with `x` and `y` rounded to whole pixels.
+
+`image` holds any `Colors.jl` colors, for example `RGBA{N0f8}` (the type
+[`screenshot`](@ref) returns), `RGB{Float32}` or `Gray`. Colors with an alpha
+channel are blended over what is already there, and `opacity` scales the alpha
+of the whole image.
+
+The image is copied when this is called, so it may be changed right
+afterwards, and the copy is kept only for the frame being drawn. Nothing
+stays in the window: call this again in every frame that should show the
+image. That makes it right for pictures that change, such as a live camera
+image or a plot rendered elsewhere, and for ones shown only briefly. An image
+that is drawn in every frame and never changes still costs a copy and an
+upload per frame; if it has one channel, [`append_texture!`](@ref) avoids that.
+
+Like triangles and text, images are drawn in the order of the calls, are
+clipped by [`push_clip!`](@ref), and appear on top of the 3D scene.
+"""
+function draw_image!(window::Window, image::AbstractMatrix{<:Colorant}, x::Real, y::Real;
+                     opacity::Real = 1)
+    _check_drawing(window)
+    height, width = size(image)
+    (width == 0 || height == 0) && return window
+    limit = window.max_texture_size
+    max(width, height) <= limit || throw(ArgumentError(
+        "the image is $(width)×$(height) but the graphics device supports at most $limit pixels per side"))
+    _reserve_batch!(window, 6; image = true) || return window     # clipped away entirely
+    push!(window.frame_images, FrameImage(length(window.image_bytes), width, height,
+                                          length(window.vertices)))
+    _append_rgba!(window.image_bytes, image)
+    # Texture coordinates are relative to the image for now; where it goes in
+    # the texture it shares with the frame's other images is decided at the end.
+    left, top = round(Float32(x)), round(Float32(y))
+    right, bottom = left + width, top + height
+    color = RGBA{Float32}(1, 1, 1, clamp(Float32(opacity), 0, 1))
+    a, b = Vertex(left, top, 0, 0, color), Vertex(right, top, width, 0, color)
+    c, d = Vertex(right, bottom, width, height, color), Vertex(left, bottom, 0, height, color)
+    push!(window.vertices, a, b, c, a, c, d)
+    return window
+end
+
+# Give each of the frame's images a place in the texture they share, filling
+# rows from left to right, and point their vertices at it.
+function _pack_images!(window::Window)
+    images = window.frame_images
+    places = empty!(window.image_places)
+    isempty(images) && return
+    limit = window.max_texture_size
+    row_width = clamp(maximum(image -> image.width, images), min(2048, limit), limit)
+    x = y = row_height = used_width = 0
+    for image in images
+        if x + image.width > row_width
+            x, y, row_height = 0, y + row_height, 0
+        end
+        push!(places, (x, y))
+        x += image.width
+        used_width = max(used_width, x)
+        row_height = max(row_height, image.height)
+    end
+    y + row_height <= limit || throw(ArgumentError(
+        "the images drawn in this frame do not fit in one texture of the graphics device " *
+        "($(limit)×$(limit) pixels)"))
+    window.image_canvas = (used_width, y + row_height)
+    vertices = window.vertices
+    for (image, (u, v)) in zip(images, places), index in image.vertex + 1:image.vertex + 6
+        vertex = vertices[index]
+        vertices[index] = Vertex(vertex.x, vertex.y, vertex.u + u, vertex.v + v, vertex.color)
+    end
+    return
+end
+
+"""
+    done_drawing!(window) -> Bool
+    done_drawing!(scene, window) -> Bool
+
+Finish the frame started by [`begin_drawing!`](@ref) and hand it over to be
+drawn and shown.
+
+Frames that have been handed over wait in a queue for the display, which takes
+one each time it refreshes, once the GPU has finished drawing it.
+`done_drawing!` puts the frame in that queue and then waits, first for the GPU
+to finish drawing the frame, then for the display to take it. The next frame
+is therefore not started while this one is still being drawn, and frames
+cannot pile up. A queue of frames is a delay between what the user does and what the
+screen shows, and while a window is resized it is a window that keeps changing
+size after the mouse has stopped.
+
+So a loop that calls this is held to the rate of the display, or to the rate
+of the GPU if that is slower, and the place it is held is here, at the end of
+a frame: what the loop does next, reading input for the following frame,
+happens after the wait and is as fresh as it can be. No frame is drawn that is
+not shown.
+
+The two waits differ:
+- The GPU is always waited for, on every system and for as long as it takes.
+  This holds for windows that are not shown (`headless = true`) as well.
+- The display is waited for only where the window system says when it has
+  taken a frame, which is Wayland, and for at most $(FRAME_WAIT_NS ÷ 1_000_000) ms after the
+  GPU has finished. A window that is covered is not asked for frames, and is
+  then drawn about ten times a second. Elsewhere the graphics driver holds the
+  loop to the display's rate, and one or two finished frames can be waiting.
+
+Frames are always shown whole, one per refresh of the display; there is no
+option to show them faster or with tearing.
+
+Returns `true` if the frame was submitted. Returns `false` if it was dropped
+because the window cannot be seen (`window.visible` is `false`), or was resized after
+`begin_drawing!`; in the last case a `EventTags.resize` event is on its way and the
+application should simply draw again.
+
+# Drawing a 3D scene
+With the second form, `scene(command_buffer)` is called once with the frame's
+`VkCommandBuffer`, to draw what goes *underneath* the triangles from
+[`draw_tri!`](@ref). See [`GPUBuffer`](@ref), [`GPUPipeline`](@ref) and
+[`draw_pipeline!`](@ref):
+
+```julia
+done_drawing!(window) do command_buffer
+    draw_pipeline!(command_buffer, pipeline, constants; vertices = 36)
+end
+```
+
+Vulkan commands can be recorded there directly as well. Inside `scene`, the
+render pass `window.render_pass` has begun with its color attachment cleared
+to `window.background` and its depth attachment cleared to 1.0, and the
+viewport and scissor are set to the whole window. Pipelines of your own must
+be created for `window.render_pass`, subpass 0. Do not end the render pass.
+`scene` is not called if the frame is dropped.
+
+Anything the recorded commands refer to (buffers, images, pipelines) must stay
+alive and unchanged until `done_drawing!` returns. By then the GPU has
+finished the frame, so the same buffer can be filled again for the next one
+and nothing has to be kept per pending frame.
+
+`done_drawing!` yields to other tasks once before it returns, so a loop that
+draws every frame does not have to yield itself to keep timers, I/O and other
+tasks going.
+
+Work that cannot happen inside a render pass, such as uploading data or
+rendering shadow maps, can be submitted to `window.queue` at any time from the
+task that owns the window.
+"""
+done_drawing!(window::Window) = done_drawing!(nothing, window)
+
+# `F` makes this compile for each kind of `scene`. An argument that is only
+# passed on is otherwise not specialized, and the call below becomes dynamic.
+function done_drawing!(scene::F, window::Window) where {F}
+    _check_open(window)
+    _check_drawing(window)
+    window.drawing = false
+    isempty(window.clips) || throw(ArgumentError(
+        "`done_drawing!` with $(length(window.clips)) `push_clip!` not yet popped"))
+    _end_gui_frame!(window)
+    _sync_atlas!(window)
+    _pack_images!(window)
+    width, height = window.size
+    # A frame nobody can see is not drawn; the GPU has better things to do.
+    shown = window.visible && width > 0 && height > 0 && _render_frame!(scene, window)
+    window.handle == C_NULL || _frame_done()
+    window.frames_left -= 1
+    window.frames_left == 0 && should_close!(window, true)       # the frame limit is reached
+    # Let other tasks run once per frame. Julia services timers and I/O for
+    # every thread from its first thread, so an application loop running there
+    # without ever yielding would stall the rest of the program.
+    yield()
+    return shown
+end
+
+"""
+    screenshot(window) -> Matrix{RGBA{N0f8}}
+
+Return the last frame of a headless window as an image, indexed
+`image[row, column]` with `image[1, 1]` at the top-left. The colors are
+sRGB-encoded like any other `Colors.jl` color.
+"""
+function screenshot(window::Window)
+    _check_open(window)
+    window.graphics.surface == C_NULL || throw(ArgumentError(
+        "`screenshot` is only available for windows opened with `headless = true`"))
+    return _read_pixels(window)
+end

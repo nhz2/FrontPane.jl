@@ -1,0 +1,170 @@
+# Tests for an application with a window, run without a display.
+#
+# A headless window draws to an image instead of the screen, and takes its
+# input from `feed_*!` calls instead of the mouse and keyboard. So a test can
+# do what a user would do, then look at the application's state and at the
+# picture it drew.
+
+using CubeDemo
+using CubeDemo: App, State, layout, step!, cube_transform, perspective,
+                SPEED, TITLE, PAUSED, RESET
+using StaticArrays: SVector
+using OpenWindows
+using Colors
+using Test
+using Base.ScopedValues: @with
+
+# Where a transform puts a point: divide by w, as the GPU does, for x and y in
+# -1..1 (y down) and depth in 0..1.
+clip(m, x, y, z) = (p = m * SVector(x, y, z, 1); p[1:3] / p[4])
+
+@testset "CubeDemo" begin
+    window = open_window(; headless = true, size = (800, 600))
+    app = App(window)
+    state = app.state
+    at = layout(window)
+
+    @testset "the first frame" begin
+        @test (state.speed, state.distance, state.paused) == (1.0, 5.0, false)
+        @test step!(app)
+        image = screenshot(window)
+        @test size(image) == (600, 800)
+        # The cube is in the middle of the picture, in the colors of its faces,
+        # and the corners show the background.
+        middle = image[300, 400]
+        @test max(red(middle), green(middle), blue(middle)) > 0.5
+        @test all(pixel -> max(red(pixel), green(pixel), blue(pixel)) < 0.1,
+                  (image[590, 10], image[590, 790], image[10, 790]))
+        # The controls are drawn over the scene, on a panel.
+        panel = pixel_rect(window, at.panel)
+        inside = image[Int(panel.y) + 3, Int(panel.x) + Int(panel.width) ÷ 2]
+        @test inside != image[590, 10]
+    end
+
+    @testset "the transforms" begin
+        # The near plane has depth 0 and the far plane 1.
+        projection = perspective(deg2rad(50), 4 / 3, 0.1, 100)
+        @test clip(projection, 0, 0, -0.1)[3] ≈ 0 atol = 1e-5
+        @test clip(projection, 0, 0, -100)[3] ≈ 1
+        # The middle of the cube is in the middle of the window, in front of the camera.
+        middle = clip(cube_transform(800, 600, 1.0, 5.0), 0, 0, 0)
+        @test middle[1:2] ≈ [0, 0] atol = 1e-5
+        @test 0 < middle[3] < 1
+    end
+
+    @testset "the cube turns with time" begin
+        # A headless window's clock only moves when time is fed.
+        state.angle = 0
+        step!(app)
+        @test state.angle == 0
+        feed_time!(window, 500_000_000)
+        step!(app)
+        @test state.angle ≈ 0.5
+        first_picture = screenshot(window)
+        feed_time!(window, 500_000_000)
+        step!(app)
+        @test state.angle ≈ 1.0 && screenshot(window) != first_picture
+        state.speed = 2
+        feed_time!(window, 250_000_000)
+        step!(app)
+        @test state.angle ≈ 1.5
+    end
+
+    @testset "the controls" begin
+        step!(app)
+        # The checkbox pauses, and a paused cube stays where it is.
+        feed_click!(window, PAUSED); step!(app)
+        @test state.paused
+        angle = state.angle
+        feed_time!(window, 1_000_000_000)                # a second passes
+        step!(app)
+        @test state.angle == angle
+        feed_click!(window, PAUSED); step!(app)
+        @test !state.paused
+
+        # The middle of the speed slider is half the highest speed.
+        feed_click!(window, SPEED); step!(app)
+        @test state.speed == 2
+
+        # The text field edits the title that is drawn over the scene.
+        feed_click!(window, TITLE); step!(app)
+        @test wants_keyboard(window)
+        feed_key!(window, Buttons.key_a; holding = Buttons.key_left_control)    # select everything
+        feed_text!(window, "Hello"); step!(app)
+        @test state.title == "Hello"
+        feed_key!(window, Buttons.key_enter); step!(app)
+        @test !wants_keyboard(window)
+
+        # The button puts things back.
+        state.distance = 20
+        feed_click!(window, RESET); step!(app)
+        @test (state.angle, state.distance, state.speed) == (0, 5, 1)
+    end
+
+    @testset "input that is not for a control" begin
+        step!(app)
+        # Scrolling over the scene zooms; over the controls it does not.
+        feed_motion!(window, 600, 400)
+        feed_scroll!(window, 0, 1)
+        step!(app)
+        @test state.distance ≈ 4.5
+        panel = pixel_rect(window, at.panel)
+        feed_motion!(window, panel.x + 2, panel.y + 2)
+        feed_scroll!(window, 0, 1)
+        step!(app)
+        @test state.distance ≈ 4.5
+        # Dragging the scene turns the cube, a hundredth of a radian a pixel;
+        # dragging on the panel does not.
+        angle = state.angle
+        feed_motion!(window, 600, 400)
+        feed_button!(window, Buttons.mouse_left, true)
+        feed_motion!(window, 650, 380)
+        step!(app)
+        @test state.angle ≈ angle + 0.5
+        feed_button!(window, Buttons.mouse_left, false)
+        feed_motion!(window, panel.x + 2, panel.y + 2)
+        feed_button!(window, Buttons.mouse_left, true)
+        feed_motion!(window, 650, 380)
+        step!(app)
+        feed_button!(window, Buttons.mouse_left, false)
+        step!(app)
+        @test state.angle ≈ angle + 0.5
+        # E looks around with the mouse, and Escape stops looking.
+        feed_key!(window, Buttons.key_e); step!(app)
+        @test window.mouse_locked
+        feed_mouse_moved!(window, 100, -50); step!(app)
+        feed_button!(window, Buttons.mouse_left, true); feed_button!(window, Buttons.mouse_left, false)
+        step!(app)
+        @test state.clicks == 1
+        @test state.yaw ≈ 0.3 && state.pitch ≈ -0.15
+        middle = clip(cube_transform(800, 600, state.angle, state.distance, state.yaw, state.pitch), 0, 0, 0)
+        @test middle[1] < 0 && middle[2] > 0     # looking right and up, the cube is left and lower
+        feed_key!(window, Buttons.key_tab); step!(app)        # the controls take no keys meanwhile
+        @test !wants_keyboard(window)
+        feed_key!(window, Buttons.key_escape); step!(app)
+        @test !window.mouse_locked && !should_close(window)
+        feed_mouse_moved!(window, 100, 0); step!(app)      # no longer locked
+        @test state.yaw ≈ 0.3
+        # Space pauses, unless it is being typed into the title.
+        feed_key!(window, Buttons.key_space); step!(app)
+        @test state.paused
+        feed_key!(window, Buttons.key_space); step!(app)
+        @test !state.paused
+        feed_click!(window, TITLE); step!(app)
+        feed_key!(window, Buttons.key_space); step!(app)
+        @test !state.paused
+        feed_key!(window, Buttons.key_e); step!(app)         # nor does E look around
+        @test !window.mouse_locked
+        feed_key!(window, Buttons.key_escape); step!(app)    # leaves the field, does not quit
+        @test !should_close(window)
+        feed_key!(window, Buttons.key_escape); step!(app)
+        @test should_close(window)
+    end
+
+    close(window)
+
+    @testset "the program" begin
+        # The whole thing, as `main` runs it, for a few frames.
+        @test (@with OpenWindows.HEADLESS => true OpenWindows.FRAME_LIMIT => 3 CubeDemo.main()) == 0
+    end
+end
