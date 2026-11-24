@@ -64,7 +64,7 @@ happens; a wait on it ends when enough time has been fed.
   `window.gui.font`, the default [`Font`](@ref) for [`draw_text!`](@ref).
 
 # Vulkan fields
-These are handles of Vulkan's C API, as `VulkanCore.LibVulkan` declares them,
+These are handles of Vulkan's C API, as `OpenWindows.LibVulkan` declares them,
 for applications that draw their own 3D scene (see [`done_drawing!`](@ref)).
 They are valid until the window is closed.
 - `instance::VkInstance`, `physical_device::VkPhysicalDevice`, `device::VkDevice`
@@ -253,15 +253,16 @@ closes it for you.
   that Vulkan 1.2 and 1.3 made part of the core are given in
   `VkPhysicalDeviceVulkan12Features` and `VkPhysicalDeviceVulkan13Features`,
   not in the structure of the single feature.
-- `configure_device = nothing`: a function that is called with the
-  `VkPhysicalDevice` that was chosen, before the device is made, and says what
-  else to enable on it. It returns `nothing`, or a named tuple with
+- `configure_device = nothing`: a function that is called with the Vulkan
+  functions of the instance (a [`VulkanFunctions`](@ref), which Vulkan's
+  functions take as their first argument) and the `VkPhysicalDevice` that was
+  chosen, before the device is made, and says what else to enable on it. It returns `nothing`, or a named tuple with
   `extensions`, `features`, or both, which are added to the two keywords
   above. This is the way to use something only where it exists:
 
   ```julia
-  open_window(; configure_device = physical_device -> begin
-      names = OpenWindows.device_extension_names(physical_device)
+  open_window(; configure_device = (vk, physical_device) -> begin
+      names = OpenWindows.device_extension_names(vk, physical_device)
       "VK_EXT_mesh_shader" in names || return nothing
       (extensions = ["VK_EXT_mesh_shader"],
        features = @vkstruct(VkPhysicalDeviceMeshShaderFeaturesEXT(meshShader = true)))
@@ -391,9 +392,9 @@ function _open_window(title::String, width::Int, height::Int, headless::Bool, so
         _create_instance!(graphics, title,
             union(swapchain ? platform.vulkan_extensions : String[], instance_extensions),
             validation, software, version)
-        if swapchain
+        if swapchain && graphics.instance != C_NULL
             graphics.surface = VkSurfaceKHR(
-                _request(platform, :surface; handle, instance = graphics.instance).surface)
+                _request(platform, :surface; handle, instance = graphics.instance, vk = graphics.vk).surface)
             pushfirst!(device_extensions, "VK_KHR_swapchain")
         end
         physical_device, family, seen = _find_device(graphics, software, device_extensions)
@@ -411,23 +412,23 @@ function _open_window(title::String, width::Int, height::Int, headless::Bool, so
         offscreen = graphics.surface == C_NULL
         graphics.physical_device = physical_device
         configure_device === nothing ||
-            _add_request!(device_extensions, basic, chain, configure_device(physical_device))
+            _add_request!(device_extensions, basic, chain, configure_device(graphics.vk::VulkanFunctions, physical_device))
         # Drivers that implement Vulkan on top of another API (MoltenVK on
         # macOS) require this extension to be enabled when they offer it.
-        if "VK_KHR_portability_subset" in device_extension_names(physical_device) &&
+        if "VK_KHR_portability_subset" in device_extension_names(graphics, physical_device) &&
            !("VK_KHR_portability_subset" in device_extensions)
             push!(device_extensions, "VK_KHR_portability_subset")
         end
-        device = graphics.device = _create_device(physical_device, family, device_extensions,
+        device = graphics.device = _create_device(graphics, physical_device, family, device_extensions,
                                                   basic[], chain)
-        queue = graphics.queue = @vkout VkQueue vkGetDeviceQueue(device, family, 0)
+        queue = graphics.queue = @vkout VkQueue vkGetDeviceQueue(graphics, device, family, 0)
         # A frame that is copied to a window is laid out as the window systems
         # take one: B G R and a byte they do not look at (see `_show_pixels!`).
-        color_format = !offscreen ? _pick_surface_format(physical_device, graphics.surface) :
+        color_format = !offscreen ? _pick_surface_format(graphics, physical_device, graphics.surface) :
                        handle != C_NULL ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_R8G8B8A8_SRGB
-        depth_format = _pick_depth_format(physical_device)
+        depth_format = _pick_depth_format(graphics, physical_device)
         _create_gui_objects!(graphics, family, color_format, depth_format)
-        properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(physical_device)
+        properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(graphics, physical_device)
 
         window = Window(Event[], Event[], ButtonSet(), (NaN32, NaN32), true,
             _unpack_size(@atomic inbox.framebuffer), (@atomic inbox.scale), Int64(0), Int64(0),
@@ -500,7 +501,7 @@ function Base.close(window::Window)
     _retire_inbox!(window.inbox)
     graphics = window.graphics
     try
-        graphics.device == C_NULL || vkDeviceWaitIdle(graphics.device)
+        graphics.device == C_NULL || vkDeviceWaitIdle(graphics, graphics.device)
         window.target === nothing || _destroy(graphics, window.target)
         window.target = nothing
         window.texture === nothing || _destroy(graphics, window.texture)
@@ -1626,7 +1627,7 @@ end
 
 function begin_pass!(commands::Commands, info::VkRenderingInfo)
     _check_no_pass(commands)
-    vkCmdBeginRendering(commands.command_buffer, Ref(info))
+    vkCmdBeginRendering(commands, commands.command_buffer, Ref(info))
     commands.window.in_pass = true
     return nothing
 end
@@ -1642,14 +1643,14 @@ function begin_pass!(commands::Commands, texture::GPUTexture;
     cmd = commands.command_buffer
     keep = background === nothing
     color_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
-    _transition!(cmd, texture.handle, VK_ACCESS_SHADER_READ_BIT,
+    _transition!(window, cmd, texture.handle, VK_ACCESS_SHADER_READ_BIT,
         VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
         keep ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, color_stage)
     has_depth = texture.depth_view != C_NULL
     if has_depth
         depth_stages = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
-        _transition!(cmd, texture.depth_handle, 0,
+        _transition!(window, cmd, texture.depth_handle, 0,
             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
             depth_stages, depth_stages; aspect = VK_IMAGE_ASPECT_DEPTH_BIT)
@@ -1669,10 +1670,10 @@ function begin_pass!(commands::Commands, texture::GPUTexture;
                                       pColorAttachments = color, pDepthAttachment = depth)) :
             @vkstruct(VkRenderingInfo(renderArea = area, layerCount = 1, colorAttachmentCount = 1,
                                       pColorAttachments = color))
-        vkCmdBeginRendering(cmd, Ref(info))
+        vkCmdBeginRendering(window, cmd, Ref(info))
     end
-    vkCmdSetViewport(cmd, 0, 1, Ref(VkViewport(0, 0, texture.width, texture.height, 0, 1)))
-    vkCmdSetScissor(cmd, 0, 1, Ref(area))
+    vkCmdSetViewport(window, cmd, 0, 1, Ref(VkViewport(0, 0, texture.width, texture.height, 0, 1)))
+    vkCmdSetScissor(window, cmd, 0, 1, Ref(area))
     window.pass_target = texture
     window.in_pass = true
     return nothing
@@ -1681,10 +1682,10 @@ end
 # End the render pass in progress. A texture that it drew to is a texture for
 # shaders again.
 function _end_pass!(window::Window, cmd::VkCommandBuffer)
-    vkCmdEndRendering(cmd)
+    vkCmdEndRendering(window, cmd)
     target = window.pass_target
     if target !== nothing
-        _transition!(cmd, target.handle, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+        _transition!(window, cmd, target.handle, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT)
         window.pass_target = nothing

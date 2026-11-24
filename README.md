@@ -543,12 +543,23 @@ be given new contents right away.
 Whatever these do not cover is done with Vulkan itself; the objects expose
 their handles (`buffer.handle`, `pipeline.handle`, `pipeline.layout`), and
 `commands.command_buffer` takes any command. Vulkan is used
-through its C API, as `VulkanCore.LibVulkan` declares it: the
-`vk...` functions, `Vk...` structures and `VK_...` constants, with the names
-and arguments of the Vulkan specification, so its documentation and any C
-tutorial apply as they are. The window exposes the handles needed:
-`instance`, `physical_device`, `device`, `queue`, `queue_family_index`,
-`color_format` and `depth_format`.
+through its C API, as `OpenWindows.LibVulkan` declares it (`using
+OpenWindows.LibVulkan`): the `vk...` functions, `Vk...` structures and `VK_...`
+constants, with the names and arguments of the Vulkan specification, so its
+documentation and any C tutorial apply as they are. Each function takes one
+more argument, first: the window, whose driver the call goes to.
+
+```julia
+vkCmdDraw(window, commands.command_buffer, 3, 1, 0, 0)
+```
+
+That is because OpenWindows brings no Vulkan loader. It uses the system's
+where there is one, and a driver on its own where that is all a window needs:
+Lavapipe, the software renderer, and MoltenVK on macOS. Different windows can
+then be drawn by different drivers, so a call has to say which.
+
+The window exposes the handles needed: `instance`, `physical_device`,
+`device`, `queue`, `queue_family_index`, `color_format` and `depth_format`.
 
 The window's render pass is a convenience, not a requirement. Between
 `begin_commands!` and `submit_commands!` no render pass is in progress unless you begin
@@ -589,14 +600,15 @@ one. The last pass of a frame can be left to `submit_commands!`, which ends it.
 Any feature of the graphics device can be turned on when the window is
 opened. `device_features` takes the feature structures of Vulkan,
 `device_extensions` the names of extensions, and `configure_device` a function
-that is shown the device first and decides then:
+that is shown the device first, with the Vulkan functions it can be asked
+with, and decides then:
 
 ```julia
 open_window(;
     device_features = (@vkstruct(VkPhysicalDeviceFeatures(samplerAnisotropy = true)),
                        @vkstruct(VkPhysicalDeviceVulkan12Features(descriptorIndexing = true))),
-    configure_device = physical_device -> begin
-        names = OpenWindows.device_extension_names(physical_device)
+    configure_device = (vk, physical_device) -> begin
+        names = OpenWindows.device_extension_names(vk, physical_device)
         "VK_EXT_mesh_shader" in names || return nothing     # do without it
         (extensions = ["VK_EXT_mesh_shader"],
          features = @vkstruct(VkPhysicalDeviceMeshShaderFeaturesEXT(meshShader = true)))
@@ -631,13 +643,13 @@ They are not exported; write `using OpenWindows: @vkcheck, @vkout, @vkstruct`.
 info = @vkstruct VkBufferCreateInfo(size = 1024, usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
 
 # A function that returns what it makes through its last argument.
-buffer = @vkout VkBuffer vkCreateBuffer(window.device, Ref(info), C_NULL)
+buffer = @vkout VkBuffer vkCreateBuffer(window, window.device, Ref(info), C_NULL)
 
 # A function that can fail: throws an error naming the function and the code.
-@vkcheck vkDeviceWaitIdle(window.device)
+@vkcheck vkDeviceWaitIdle(window, window.device)
 
 # A function that fills a list.
-devices = OpenWindows.@vklist VkPhysicalDevice vkEnumeratePhysicalDevices(window.instance)
+devices = OpenWindows.@vklist VkPhysicalDevice vkEnumeratePhysicalDevices(window, window.instance)
 ```
 
 A pointer field of `@vkstruct` also takes a `Vector`, a `Ref` or a `String` to

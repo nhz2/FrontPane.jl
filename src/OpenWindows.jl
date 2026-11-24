@@ -41,8 +41,8 @@ end
 using FileWatching: FileWatching
 using glslang_jll: glslang_jll      # only while compiling code that has shaders in it
 using Libdl: Libdl
-using VulkanCore: VulkanCore
-using VulkanCore.LibVulkan
+include("libvulkan.jl")
+using .LibVulkan
 
 const FT = FreeType
 
@@ -65,7 +65,7 @@ export open_window, begin_drawing!, done_drawing!, Commands, begin_commands!, be
        pixel_rect, relative_rect, fit_text,
        Rows, row!, inset, cut_top, cut_bottom, cut_left, cut_right, split_columns, split_rows
 
-public @vkcheck, @vkout, @vklist, @vkstruct, vulkan_result_name, RenderingAttachment, clear_value,
+public LibVulkan, @vkcheck, @vkout, @vklist, @vkstruct, VulkanFunctions, vulkan_result_name, RenderingAttachment, clear_value,
        device_extension_names, PlatformError, HEADLESS, SOFTWARE, FRAME_LIMIT
 
 include("namespaced_enum.jl")
@@ -88,6 +88,12 @@ include("gui/font.jl")
 include("gui/atlas.jl")
 include("gui/gui.jl")
 include("window.jl")
+# What Vulkan's functions take as their first argument, for the driver of the
+# window they are called for (see "Which driver a call goes to" in vulkan.jl).
+_vk_table(g::Graphics) = g.vk::VulkanFunctions
+_vk_table(window::Window) = _vk_table(window.graphics)
+_vk_table(commands::Commands) = _vk_table(commands.window)
+_define_vulkan_methods(Union{VulkanFunctions,Graphics,Window,Commands})
 include("scene.jl")
 include("gui/text.jl")
 include("gui/shapes.jl")

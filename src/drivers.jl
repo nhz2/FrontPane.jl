@@ -6,12 +6,19 @@
 #
 # Both are artifacts of this package (see Artifacts.toml): the archives that
 # the Lavapipe_jll and MoltenVK_jll packages are built from, used here without
-# those packages. A driver is handed to the Vulkan loader directly, for the one
-# instance that wants it (`VK_LUNARG_direct_driver_loading`). The usual way to
-# tell the loader about a driver is an environment variable, which this
-# deliberately avoids: it would change the whole process, make the driver
-# show up for every other user of Vulkan in it, and only work if it happened
-# before the loader first looked.
+# those packages.
+#
+# No Vulkan loader comes with OpenWindows. Where one of these drivers is all an
+# instance needs, it is called directly, without a loader: its own
+# `vk_icdGetInstanceProcAddr` is the instance's `vkGetInstanceProcAddr` (see
+# "Which driver a call goes to" in vulkan.jl). Where the system has a loader
+# and it is wanted (GPU drivers, validation layers), the driver is handed to
+# that loader, for the one instance that wants it
+# (`VK_LUNARG_direct_driver_loading`). The usual way to tell the loader about
+# a driver is an environment variable, which this deliberately avoids: it
+# would change the whole process, make the driver show up for every other
+# user of Vulkan in it, and only work if it happened before the loader first
+# looked.
 
 # The libraries Lavapipe links against have to be loaded before it is.
 using Zlib_jll: Zlib_jll
@@ -49,6 +56,8 @@ function __init__()
     # A precompile workload loads Lavapipe; the address it got means nothing here.
     LAVAPIPE_ENTRY[] = C_NULL
     MOLTENVK_ENTRY[] = C_NULL
+    SYSTEM_LOADER_ENTRY[] = C_NULL
+    SYSTEM_LOADER_LOOKED[] = false
     return
 end
 
@@ -77,7 +86,8 @@ function _lavapipe_entry()
     @lock DRIVER_LOCK begin
         if LAVAPIPE_ENTRY[] == C_NULL
             _load_lavapipe_dependencies()
-            LAVAPIPE_ENTRY[] = _load_driver(LAVAPIPE_ARTIFACT, LAVAPIPE_LIBRARY)
+            entry = _load_driver(LAVAPIPE_ARTIFACT, LAVAPIPE_LIBRARY)
+            LAVAPIPE_ENTRY[] = entry == C_NULL ? C_NULL : _negotiate(entry)
         end
         return LAVAPIPE_ENTRY[]
     end
@@ -125,17 +135,104 @@ function _moltenvk_get_proc_addr(instance::Ptr{Cvoid}, name::Cstring)::Ptr{Cvoid
     return ccall(MOLTENVK_ENTRY[], Ptr{Cvoid}, (Ptr{Cvoid}, Cstring), instance, name)
 end
 
-# Which driver to hand to the loader for a new instance, and whether it is to
-# be the only one the instance sees. A null entry means none: use what the
-# system has.
-function _bundled_driver(software::Bool)
-    software && return _lavapipe_entry(), true
-    @static if Sys.isapple()
-        # Next to whatever the system knows of: a newer MoltenVK from the
-        # Vulkan SDK stays usable.
-        _moltenvk_entry() == C_NULL && return C_NULL, false
-        return @cfunction(_moltenvk_get_proc_addr, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring)), false
-    else
-        return C_NULL, false
+# --- The Vulkan loader of the system.
+#
+# Windows and most Linux systems with a GPU driver have one: it comes with
+# the driver. macOS has none, unless the Vulkan SDK is installed. It is
+# looked for, not brought along.
+
+const SYSTEM_LOADER_NAMES = Sys.iswindows() ? ["vulkan-1.dll"] :
+                            Sys.isapple() ? ["libvulkan.1.dylib", "libvulkan.dylib"] :
+                            ["libvulkan.so.1"]
+const SYSTEM_LOADER_ENTRY = Ref{Ptr{Cvoid}}(C_NULL)
+const SYSTEM_LOADER_LOOKED = Ref(false)
+
+# The loader's `vkGetInstanceProcAddr`, or a null pointer if there is none.
+function _system_loader_entry()
+    @lock DRIVER_LOCK begin
+        if !SYSTEM_LOADER_LOOKED[]
+            SYSTEM_LOADER_LOOKED[] = true
+            for name in SYSTEM_LOADER_NAMES
+                handle = Libdl.dlopen(name, Libdl.RTLD_LAZY; throw_error = false)
+                handle === nothing && continue
+                entry = Libdl.dlsym(handle, :vkGetInstanceProcAddr; throw_error = false)
+                entry === nothing && continue
+                SYSTEM_LOADER_ENTRY[] = entry
+                break
+            end
+        end
+        return SYSTEM_LOADER_ENTRY[]
     end
 end
+
+# A function that is not of an instance, from a `vkGetInstanceProcAddr`.
+_vk_global(entry::Ptr{Cvoid}, name::String) =
+    ccall(entry, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring), C_NULL, name)
+
+function _instance_extension_names(vk::VulkanFunctions)
+    _vk_function_or_null(vk, :vkEnumerateInstanceExtensionProperties) == C_NULL && return Set{String}()
+    return Set{String}(_vk_string(extension.extensionName) for extension in
+        @vklist VkExtensionProperties vkEnumerateInstanceExtensionProperties(vk, C_NULL))
+end
+
+# --- Which driver a new instance gets.
+
+struct Driver
+    entry::Ptr{Cvoid}       # the `vkGetInstanceProcAddr` the instance's functions come from
+    loader::Bool            # whether that is a Vulkan loader rather than a single driver
+    # With a loader: a driver to hand it with the instance, and whether it is
+    # to be the only one the instance sees.
+    direct::Ptr{Cvoid}
+    exclusive::Bool
+end
+
+# A driver used without a loader is told the version of the loader's driver
+# interface a loader would tell it, as the first thing, as a loader would.
+function _negotiate(entry::Ptr{Cvoid})
+    negotiate = _vk_global(entry, "vk_icdNegotiateLoaderICDInterfaceVersion")
+    negotiate == C_NULL || ccall(negotiate, Int32, (Ptr{UInt32},), Ref{UInt32}(7))
+    return entry
+end
+
+# Where the functions of a new instance come from; `nothing` if nowhere.
+#
+# - Software: Lavapipe on its own. A loader would only stand between the two,
+#   and would have to be new enough to take a driver handed to it. Unless
+#   validation is asked for: the validation layers are a part of the loader,
+#   so then Lavapipe is handed to the system's loader if it can take it.
+# - On Linux and Windows: the system's loader, which knows the GPU drivers.
+#   Without one there is no GPU driver either, and windows fall back to
+#   software (see `_open_window`).
+# - On macOS: MoltenVK on its own, or, with the Vulkan SDK installed, handed
+#   to the SDK's loader next to whatever that knows of.
+function _driver(software::Bool, validation::Bool)
+    loader = _system_loader_entry()
+    if software
+        lavapipe = _lavapipe_entry()
+        lavapipe == C_NULL && return nothing
+        if validation && loader != C_NULL &&
+           "VK_LUNARG_direct_driver_loading" in _instance_extension_names(VulkanFunctions(loader))
+            return Driver(loader, true, lavapipe, true)
+        end
+        return Driver(lavapipe, false, C_NULL, false)
+    end
+    @static if Sys.isapple()
+        moltenvk = _moltenvk_entry()
+        if loader != C_NULL
+            shim = moltenvk == C_NULL ? C_NULL :
+                   @cfunction(_moltenvk_get_proc_addr, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring))
+            return Driver(loader, true, shim, false)
+        end
+        moltenvk == C_NULL && return nothing
+        return Driver(moltenvk, false, C_NULL, false)
+    else
+        loader == C_NULL && return nothing
+        return Driver(loader, true, C_NULL, false)
+    end
+end
+
+# Why there is no instance, when `_driver` found nothing.
+_no_driver_reason(software::Bool) =
+    software ? "Lavapipe, the software renderer that comes with OpenWindows, could not be loaded" :
+    Sys.isapple() ? "MoltenVK, which comes with OpenWindows, could not be loaded" :
+    "this system has no Vulkan loader (" * join(SYSTEM_LOADER_NAMES, ", ") * "), which comes with a GPU driver"

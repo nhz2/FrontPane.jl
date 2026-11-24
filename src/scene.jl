@@ -61,28 +61,28 @@ function GPUBuffer(window::Window, bytes::Integer)
             VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
             VK_BUFFER_USAGE_INDEX_BUFFER_BIT
     info = @vkstruct VkBufferCreateInfo(size = bytes, usage = usage, sharingMode = VK_SHARING_MODE_EXCLUSIVE)
-    handle = @vkout VkBuffer vkCreateBuffer(device, Ref(info), C_NULL)
+    handle = @vkout VkBuffer vkCreateBuffer(g, device, Ref(info), C_NULL)
     memory = VkDeviceMemory(C_NULL)
     try
-        requirements = @vkout VkMemoryRequirements vkGetBufferMemoryRequirements(device, handle)
+        requirements = @vkout VkMemoryRequirements vkGetBufferMemoryRequirements(g, device, handle)
         # Memory that the CPU can write to directly. It stays mapped.
-        kind = _memory_type(g.physical_device, requirements.memoryTypeBits,
+        kind = _memory_type(g, g.physical_device, requirements.memoryTypeBits,
                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
         flags = Ref(@vkstruct VkMemoryAllocateFlagsInfo(flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT))
         memory = GC.@preserve flags begin
             info = @vkstruct VkMemoryAllocateInfo(pNext = flags, allocationSize = requirements.size,
                                                   memoryTypeIndex = kind)
-            @vkout VkDeviceMemory vkAllocateMemory(device, Ref(info), C_NULL)
+            @vkout VkDeviceMemory vkAllocateMemory(g, device, Ref(info), C_NULL)
         end
-        @vkcheck vkBindBufferMemory(device, handle, memory, 0)
-        pointer = @vkout Ptr{Cvoid} vkMapMemory(device, memory, 0, bytes, 0)
-        address = vkGetBufferDeviceAddress(device, Ref(@vkstruct VkBufferDeviceAddressInfo(buffer = handle)))
-        buffer = GPUBuffer(handle, memory, pointer, Int(bytes), UInt64(address), device, g.buffers, true)
+        @vkcheck vkBindBufferMemory(g, device, handle, memory, 0)
+        pointer = @vkout Ptr{Cvoid} vkMapMemory(g, device, memory, 0, bytes, 0)
+        address = vkGetBufferDeviceAddress(g, device, Ref(@vkstruct VkBufferDeviceAddressInfo(buffer = handle)))
+        buffer = GPUBuffer(handle, memory, pointer, Int(bytes), UInt64(address), device, g.vk::VulkanFunctions, g.buffers, true)
         push!(g.buffers, buffer)
         return buffer
     catch
-        vkDestroyBuffer(device, handle, C_NULL)
-        vkFreeMemory(device, memory, C_NULL)
+        vkDestroyBuffer(g, device, handle, C_NULL)
+        vkFreeMemory(g, device, memory, C_NULL)
         rethrow()
     end
 end
@@ -207,9 +207,9 @@ function GPUTexture(window::Window, image::AbstractMatrix{<:Colorant}; filter::S
             VkImage(C_NULL), VkDeviceMemory(C_NULL), VkImageView(C_NULL), VK_FORMAT_UNDEFINED,
             filter === :linear, repeat)
     catch
-        vkDestroyImageView(g.device, view, C_NULL)
-        vkDestroyImage(g.device, handle, C_NULL)
-        vkFreeMemory(g.device, memory, C_NULL)
+        vkDestroyImageView(g, g.device, view, C_NULL)
+        vkDestroyImage(g, g.device, handle, C_NULL)
+        vkFreeMemory(g, g.device, memory, C_NULL)
         rethrow()
     end
 end
@@ -240,12 +240,12 @@ function GPUTexture(window::Window, width::Integer, height::Integer; filter::Sym
             depth_handle, depth_memory, depth_view, depth ? window.depth_format : VK_FORMAT_UNDEFINED,
             filter === :linear, repeat)
     catch
-        vkDestroyImageView(device, depth_view, C_NULL)
-        vkDestroyImage(device, depth_handle, C_NULL)
-        vkFreeMemory(device, depth_memory, C_NULL)
-        vkDestroyImageView(device, view, C_NULL)
-        vkDestroyImage(device, handle, C_NULL)
-        vkFreeMemory(device, memory, C_NULL)
+        vkDestroyImageView(g, device, depth_view, C_NULL)
+        vkDestroyImage(g, device, depth_handle, C_NULL)
+        vkFreeMemory(g, device, depth_memory, C_NULL)
+        vkDestroyImageView(g, device, view, C_NULL)
+        vkDestroyImage(g, device, handle, C_NULL)
+        vkFreeMemory(g, device, memory, C_NULL)
         rethrow()
     end
 end
@@ -347,24 +347,24 @@ function GPUPipeline(window::Window, vertex_shader::Vector{UInt32}, fragment_sha
     layout = GC.@preserve constants textures begin
         info = @vkstruct VkPipelineLayoutCreateInfo(setLayoutCount = 1, pSetLayouts = textures,
             pushConstantRangeCount = 1, pPushConstantRanges = constants)
-        @vkout VkPipelineLayout vkCreatePipelineLayout(device, Ref(info), C_NULL)
+        @vkout VkPipelineLayout vkCreatePipelineLayout(g, device, Ref(info), C_NULL)
     end
     vertex = fragment = VkShaderModule(C_NULL)
     try
-        vertex = _load_shader(device, vertex_shader)
-        fragment = _load_shader(device, fragment_shader)
-        handle = _create_scene_pipeline(device, layout, vertex, fragment, depth, blend,
+        vertex = _load_shader(g, device, vertex_shader)
+        fragment = _load_shader(g, device, fragment_shader)
+        handle = _create_scene_pipeline(g, device, layout, vertex, fragment, depth, blend,
                                         color_format, depth_format, samples)
-        pipeline = GPUPipeline(handle, layout, g.texture_set, device, g.pipelines, true)
+        pipeline = GPUPipeline(handle, layout, g.texture_set, device, g.vk::VulkanFunctions, g.pipelines, true)
         push!(g.pipelines, pipeline)
         return pipeline
     catch
-        vkDestroyPipelineLayout(device, layout, C_NULL)
+        vkDestroyPipelineLayout(g, device, layout, C_NULL)
         rethrow()
     finally
         # A pipeline keeps what it needs of its shaders.
-        vkDestroyShaderModule(device, vertex, C_NULL)
-        vkDestroyShaderModule(device, fragment, C_NULL)
+        vkDestroyShaderModule(g, device, vertex, C_NULL)
+        vkDestroyShaderModule(g, device, fragment, C_NULL)
     end
 end
 
@@ -380,7 +380,7 @@ function _spirv_words(bytes::Vector{UInt8})
     return words
 end
 
-function _create_scene_pipeline(device::VkDevice, layout::VkPipelineLayout,
+function _create_scene_pipeline(vk, device::VkDevice, layout::VkPipelineLayout,
                                 vertex::VkShaderModule, fragment::VkShaderModule,
                                 depth::Bool, blend::Bool, color_format::VkFormat,
                                 depth_format::VkFormat, samples::VkSampleCountFlagBits)
@@ -428,7 +428,7 @@ function _create_scene_pipeline(device::VkDevice, layout::VkPipelineLayout,
                 pMultisampleState = multisample, pDepthStencilState = depth_stencil,
                 pColorBlendState = color_blend, pDynamicState = dynamic,
                 layout = layout, basePipelineIndex = -1)
-            return @vkout VkPipeline vkCreateGraphicsPipelines(device, C_NULL, 1, Ref(info), C_NULL)
+            return @vkout VkPipeline vkCreateGraphicsPipelines(vk, device, C_NULL, 1, Ref(info), C_NULL)
         end
     end
 end
@@ -471,10 +471,10 @@ function draw_pipeline!(command_buffer::VkCommandBuffer, pipeline::GPUPipeline, 
     (0 < bytes <= PUSH_CONSTANT_BYTES && bytes % 4 == 0) || throw(ArgumentError(
         "push constants must be a multiple of 4 bytes and at most $PUSH_CONSTANT_BYTES; these are $bytes"))
     pipeline.open || throw(ArgumentError("the pipeline is closed"))
-    vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.handle)
-    vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout, 0, 1,
+    vkCmdBindPipeline(pipeline.vk, command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.handle)
+    vkCmdBindDescriptorSets(pipeline.vk, command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout, 0, 1,
                             Ref(pipeline.textures), 0, C_NULL)
-    vkCmdPushConstants(command_buffer, pipeline.layout, PUSH_CONSTANT_STAGES, 0, bytes, Ref(constants))
-    vkCmdDraw(command_buffer, vertices, instances, 0, 0)
+    vkCmdPushConstants(pipeline.vk, command_buffer, pipeline.layout, PUSH_CONSTANT_STAGES, 0, bytes, Ref(constants))
+    vkCmdDraw(pipeline.vk, command_buffer, vertices, instances, 0, 0)
     return nothing
 end

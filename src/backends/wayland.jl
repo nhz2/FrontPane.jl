@@ -1241,7 +1241,7 @@ end
 function _create_surface!(backend::WaylandBackend, request::Request)
     info = Ref(VkWaylandSurfaceCreateInfoKHR(1000006000, C_NULL, 0, backend.display, request.handle))
     surface = Ref{UInt64}(0)
-    code = ccall((:vkCreateWaylandSurfaceKHR, libvulkan), Int32,
+    code = ccall(_vk_function(request.vk::VulkanFunctions, :vkCreateWaylandSurfaceKHR), Int32,
                  (Ptr{Cvoid}, Ptr{VkWaylandSurfaceCreateInfoKHR}, Ptr{Cvoid}, Ptr{UInt64}),
                  request.instance, info, C_NULL, surface)
     if code == 0

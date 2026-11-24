@@ -9,7 +9,7 @@ clock(window) = OpenWindows._clock(window.inbox)
     window = open_window(; title = "OpenWindows software test", size = (160, 120), software = true,
                          validation = VALIDATION)
     try
-        properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(window.physical_device)
+        properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(window, window.physical_device)
         @test properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU
         @test window.handle != C_NULL && window.color_format == VK_FORMAT_B8G8R8A8_SRGB
         shown = 0

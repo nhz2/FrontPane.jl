@@ -17,7 +17,7 @@ using Colors
 using Colors: N0f8
 using OpenWindows
 using OpenWindows: @vkout
-using VulkanCore.LibVulkan
+using OpenWindows.LibVulkan
 using Rotations: RotX, RotY
 using StaticArrays: SA, SA_F32, SMatrix, SVector, @SMatrix, push
 
@@ -91,7 +91,7 @@ function App(window::Window)
     checker = [(isodd(row ÷ 8 + column ÷ 8) ? 0xff : 0x50) for row in 0:63, column in 0:63]
     texture = append_texture!(window, checker)
     # Vulkan's C API, with the handles the window exposes.
-    properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(window.physical_device)
+    properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(window, window.physical_device)
     name = String(UInt8[c % UInt8 for c in properties.deviceName if c != 0])
     return App(window, Scene(window), State(), texture,
                fill(RGBA{N0f8}(0, 0, 0, 1), 96, 96), name, nothing)
