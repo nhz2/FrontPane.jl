@@ -574,18 +574,17 @@ of your own from a `VkRenderingInfo`, and `GPUPipeline` and `draw_gui!` take
 the formats and the samples per pixel of the pass they are to draw in:
 
 ```julia
-using OpenWindows: @vkstruct, RenderingAttachment, clear_value
+using OpenWindows: @vkstruct, clear_value
 
 # Four samples per pixel, resolved into the frame's image.
-color = RenderingAttachment(imageView = my_multisampled_view,
-    imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-    resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT, resolveImageView = commands.view,
-    resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-    loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-    clearValue = clear_value(0, 0, 0))
 begin_pass!(commands, @vkstruct VkRenderingInfo(
-    renderArea = VkRect2D(VkOffset2D(0, 0), VkExtent2D(commands.width, commands.height)),
-    layerCount = 1, colorAttachmentCount = 1, pColorAttachments = Ref(color)))
+    renderArea = VkRect2D(VkOffset2D(0, 0), VkExtent2D(commands.width, commands.height)), layerCount = 1,
+    pColorAttachments = VkRenderingAttachmentInfo(imageView = my_multisampled_view,
+        imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT, resolveImageView = commands.view,
+        resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        clearValue = clear_value(0, 0, 0))))
 # ... your draws, with pipelines made for these formats and samples ...
 draw_gui!(commands; depth_format = VK_FORMAT_UNDEFINED, samples = VK_SAMPLE_COUNT_4_BIT)
 end_pass!(commands)
@@ -635,11 +634,12 @@ Vulkan objects that you create yourself from `window.device` are not garbage
 collected. Destroy them before closing the window.
 
 The C API is repetitive, and OpenWindows has four macros for the repetition.
-They are not exported; write `using OpenWindows: @vkcheck, @vkout, @vkstruct`.
+They are not exported; write `using OpenWindows: @vkcheck, @vkout, @vklist, @vkstruct`.
 
 ```julia
-# A structure from the fields that matter. The rest are zero, `sType` is
-# filled in, and a misspelled field is an error when the code is compiled.
+# A structure from the fields that matter. The rest are zero, `sType` and the
+# counts of arrays are filled in, and a misspelled field is an error when the
+# code is compiled.
 info = @vkstruct VkBufferCreateInfo(size = 1024, usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
 
 # A function that returns what it makes through its last argument.
@@ -649,33 +649,91 @@ buffer = @vkout VkBuffer vkCreateBuffer(window, window.device, info, C_NULL)
 @vkcheck vkDeviceWaitIdle(window, window.device)
 
 # A function that fills a list.
-devices = OpenWindows.@vklist VkPhysicalDevice vkEnumeratePhysicalDevices(window, window.instance)
+devices = @vklist VkPhysicalDevice vkEnumeratePhysicalDevices(window, window.instance)
 ```
 
-`@vkstruct` gives a `Ref` to the structure, which is passed to Vulkan as it
-is; `info[]` is the structure. A pointer field takes what to point at, as
-`ccall` would: a `Vector`, a `Ref`, a `String`, a `Vector{String}`, or another
-`@vkstruct`. These stay with the structure, and become addresses only when it
-is passed to C, kept alive for the call, so no `GC.@preserve` is needed.
-`@vkstruct` works for any structure of `LibVulkan`, with or without an
-`sType`, such as a `VkSpecializationInfo`. The field `module` is named
-`_module` there, as `module` is a word of Julia's.
+### Vulkan's types in Julia
 
-The `vk...` functions are `ccall`s, and take the same: a `Ref`, a `Vector` or a
-`@vkstruct` goes straight where the function takes a pointer.
+`OpenWindows.LibVulkan` has four kinds of types:
+
+- **Handles**, `VkBuffer`, `VkDevice` and the rest: a struct each, around the
+  driver's pointer. `C_NULL` converts to any of them, `handle == C_NULL` tells
+  a null one, and a `VkImage` given where a `VkBuffer` belongs is an error.
+- **Enumerations**, `VkFormat` and the rest, with their values as constants.
+- **Plain structures**, with no pointers and no `sType` (`VkExtent2D`,
+  `VkViewport`, `VkPhysicalDeviceFeatures`): ordinary Julia structs. Pass one
+  where Vulkan takes a pointer to it as `Ref(x)`, as for any value.
+- **Every other structure** (`VkBufferCreateInfo`, `VkGraphicsPipelineCreateInfo`):
+  an abstract type with no Julia values, which `@vkstruct` lays out in memory
+  as C would, together with everything it points at. The result is a
+  `VkChain`, which is passed to Vulkan where a function takes a pointer to
+  the structure; the addresses in it are written when it is passed, so nothing
+  needs `GC.@preserve`.
+
+A pointer field of `@vkstruct` takes what to point at, and copies it in:
+
+```julia
+info = @vkstruct VkGraphicsPipelineCreateInfo(
+    # Structures it points at, and the one chained to it, are written in place.
+    pNext = VkPipelineRenderingCreateInfo(pColorAttachmentFormats = window.color_format),
+    pStages = (VkPipelineShaderStageCreateInfo(stage = VK_SHADER_STAGE_VERTEX_BIT,
+                                               _module = vertex, pName = "main"),        # a C string
+               VkPipelineShaderStageCreateInfo(stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+                                               _module = fragment, pName = "main")),     # stageCount = 2
+    pVertexInputState = VkPipelineVertexInputStateCreateInfo(
+        pVertexAttributeDescriptions = attributes),           # a Vector of plain structures
+    pDynamicState = VkPipelineDynamicStateCreateInfo(
+        pDynamicStates = (VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR)),
+    layout = layout)                                          # ... and the rest of the state
+pipeline = @vkout VkPipeline vkCreateGraphicsPipelines(window, window.device, C_NULL, 1, info, C_NULL)
+```
+
+- Arrays: a `Vector`, a tuple, a `Ref`, or one value. Strings: a `String`, or
+  a vector of them for an array of C strings. Data with no type (`pData`):
+  the bytes of any array or value of plain data.
+- Structures: written in place as `VkFoo(field = value, ...)`, or a `VkChain`
+  made before; a tuple or vector of them for an array. A vector of
+  `VkChain`s, such as the `VkWriteDescriptorSet`s for `vkUpdateDescriptorSets`,
+  is passed to a function as an array, whatever each points at.
+- `pNext` takes the structures to chain, one or a tuple. Each must be one that
+  extends the structure, or the macro says so.
+- `nothing` is a null pointer, and a `Ptr` is taken as it is, for memory that
+  C owns. Fields that Vulkan keeps past the call, such as `pUserData`, only
+  take such addresses.
+- The count of each array given is filled in. A count given as well must
+  agree; one given alone (`descriptorCount`) stays.
+- The field `module` is named `_module`, as `module` is a word of Julia's.
+
+What a chain points at is read back as copies, and what Vulkan wrote into it
+is read through it:
+
+```julia
+features = @vkstruct VkPhysicalDeviceFeatures2(pNext = (
+    VkPhysicalDeviceVulkan12Features(), VkPhysicalDeviceVulkan13Features()))
+vkGetPhysicalDeviceFeatures2(window, window.physical_device, features)
+features.features.samplerAnisotropy                                 # the structure's own field
+features[VkPhysicalDeviceVulkan12Features].bufferDeviceAddress     # one chained to it
+info.pStages[1].pName                                               # "main"
+```
+
+`@vkout` and `@vklist` give a `VkChain` for such structures, with `sType` set,
+for Vulkan to fill in. In a callback, where Vulkan hands you its own memory,
+`OpenWindows.VkCView{T}(pointer)` reads it the same way.
+
+The `vk...` functions are `ccall`s: where they take a pointer, they take a
+`VkChain`, a `Ref` or a `Vector`.
 
 ```julia
 vkCmdPushConstants(commands, commands.command_buffer, layout, VK_SHADER_STAGE_VERTEX_BIT,
                    0, sizeof(constants), Ref(constants))
-vkUpdateDescriptorSets(window, window.device, length(writes), writes, 0, C_NULL)   # writes::Vector{<:VkStructRef}
+vkUpdateDescriptorSets(window, window.device, length(writes), writes, 0, C_NULL)
 ```
 
 Julia's memory is never given to C as a raw address, as from `pointer(x)`:
-nothing keeps `x` alive while C uses it. A `Ptr` is given as it is, which is
-right for what C owns: handles, function pointers, memory Vulkan has mapped.
-Copying to or from such memory is done the way `ccall` does it: `cconvert`
-the Julia side, and keep the result alive with `GC.@preserve` while its
-address is used.
+nothing would keep `x` alive while C uses it. A `Ptr` is only for what C owns:
+function pointers, memory Vulkan has mapped. Copying to or from such memory is
+done the way `ccall` does it: `cconvert` the Julia side, and keep the result
+alive with `GC.@preserve` while its address is used.
 
 ```julia
 mapped = @vkout Ptr{Cvoid} vkMapMemory(window, window.device, memory, 0, sizeof(data), 0)

@@ -8,19 +8,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
-<<<<<<< HEAD
-- `@vkstruct` returns a `VkStructRef`, a `Ref` to the structure that also holds
-  what its pointer fields point at. Pass it to Vulkan directly, without
-  `Ref(...)`, and read the structure with `[]`. Pointer fields take anything
-  `ccall` would pass (a `Vector`, a `Ref`, a `String`, a `Vector{String}`,
-  another `@vkstruct` or a vector of them); they are converted with
-  `cconvert` and kept alive whenever the structure is passed to C, so no
-  `GC.@preserve` is needed. An empty vector is no longer a null pointer.
-- `begin_pass!(commands, info)` takes a `Ref{VkRenderingInfo}`, such as a
-  `@vkstruct`, as well as a `VkRenderingInfo`.
-- A `Ref` to a `RenderingAttachment`, or a vector of them, can be passed where
-  Vulkan takes a pointer to `VkRenderingAttachmentInfo`s.
-=======
 - No Vulkan loader comes with OpenWindows any more, and VulkanCore is no longer
   used. Vulkan's C API is `OpenWindows.LibVulkan`, made from Vulkan's registry
   when OpenWindows is precompiled. Its functions take the window as their first
@@ -32,6 +19,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - On macOS without the Vulkan SDK, MoltenVK is used without a loader.
 - `configure_device` is called with the instance's Vulkan functions and the
   physical device, and `device_extension_names` takes the two.
-- Unions such as `VkClearValue` are aligned as in C, so structures that hold one,
-  such as `VkRenderingAttachmentInfo`, can be used as they are.
->>>>>>> origin/worktree-no-bundled-loader
+- Each Vulkan handle is a type of its own, a struct around the driver's
+  pointer: a `VkImage` given where a `VkBuffer` belongs is an error. `C_NULL`
+  converts to any of them, and `handle == C_NULL` still tells a null one.
+- Vulkan structures that point at anything or have an `sType` are abstract
+  types with no Julia values, laid out by `@vkstruct`. It returns an
+  `OpenWindows.VkChain`: the structure, everything it points at and the
+  structures chained to it, copied into one block of memory, whose addresses
+  are written when it is passed to Vulkan. So nothing needs `GC.@preserve`,
+  and the type of the result has only the structure in it, whatever it points
+  at. Plain structures (`VkExtent2D`, `VkPhysicalDeviceFeatures`) are Julia
+  structs as before, and `@vkstruct` returns them as they are.
+- `@vkstruct` fills in the count of every array given, checks a count given
+  with it, and checks that what is given to `pNext` extends the structure.
+  Structures it points at, or that are chained to it, are written in place,
+  `pNext = VkPhysicalDeviceVulkan12Features(...)`.
+- What Vulkan writes into a chain is read through it: `chain.field`, and
+  `chain[VkPhysicalDeviceVulkan12Features].field` for one chained to it.
+  `@vkout` and `@vklist` give chains for such structures. `OpenWindows.VkCView`
+  reads structures in Vulkan's own memory, as in a callback.
+- `begin_pass!(commands, info)` takes a `VkChain{VkRenderingInfo}`.
+
+### Removed
+
+- `OpenWindows.RenderingAttachment`: write `VkRenderingAttachmentInfo(...)` in
+  the `@vkstruct` of the `VkRenderingInfo`, or `@vkstruct VkRenderingAttachmentInfo(...)`.
