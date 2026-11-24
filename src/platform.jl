@@ -102,6 +102,7 @@ mutable struct Request
     const height::Cint
     const inbox::Union{Nothing,Inbox}
     const instance::Ptr{Cvoid}      # in for :surface
+    const vk::Union{Nothing,VulkanFunctions}  # in for :surface: the instance's functions
     const pixels::Ptr{Cvoid}        # in for :show
     handle::Ptr{Cvoid}              # in for :surface and :destroy, out for :create
     surface::UInt64                 # out for :surface
@@ -742,9 +743,9 @@ end
 
 function _request(platform::Platform, op::Symbol; title::String = "", width::Integer = 0,
                   height::Integer = 0, inbox::Union{Nothing,Inbox} = nothing,
-                  instance::Ptr{Cvoid} = C_NULL, pixels::Ptr{Cvoid} = C_NULL,
-                  handle::Ptr{Cvoid} = C_NULL)
-    request = Request(op, title, width, height, inbox, instance, pixels, handle, 0, "", nothing,
+                  instance::Ptr{Cvoid} = C_NULL, vk::Union{Nothing,VulkanFunctions} = nothing,
+                  pixels::Ptr{Cvoid} = C_NULL, handle::Ptr{Cvoid} = C_NULL)
+    request = Request(op, title, width, height, inbox, instance, vk, pixels, handle, 0, "", nothing,
                       nothing, Waker())
     _dispatch!(platform, request) || _wait!(request.done)
     # With a window more or less, there may be something to watch, or no longer.
@@ -765,7 +766,7 @@ function _stop_platform()
         end
     end
     _stop_watch(platform)
-    request = Request(:stop, "", 0, 0, nothing, C_NULL, C_NULL, C_NULL, 0, "", nothing, nothing, Waker())
+    request = Request(:stop, "", 0, 0, nothing, C_NULL, nothing, C_NULL, C_NULL, 0, "", nothing, nothing, Waker())
     _dispatch!(platform, request) && return
     # Give the platform thread a moment to hand its windows back to the OS,
     # but never hold up process exit for it.

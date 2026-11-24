@@ -293,7 +293,7 @@ end
     function fill_left_half(command_buffer)
         attachment = Ref(VkClearAttachment(VK_IMAGE_ASPECT_COLOR_BIT, 0, green))
         area = Ref(VkClearRect(VkRect2D(VkOffset2D(0, 0), VkExtent2D(20, 20)), 0, 1))
-        vkCmdClearAttachments(command_buffer, 1, attachment, 1, area)
+        vkCmdClearAttachments(window, command_buffer, 1, attachment, 1, area)
     end
     commands = begin_commands!(window)
     @test commands isa Commands && commands.window === window
@@ -343,16 +343,16 @@ end
         extent = VkExtent3D(40, 20, 1), mipLevels = 1, arrayLayers = 1, samples = samples,
         tiling = VK_IMAGE_TILING_OPTIMAL, usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
         sharingMode = VK_SHARING_MODE_EXCLUSIVE, initialLayout = VK_IMAGE_LAYOUT_UNDEFINED)
-    image = @vkout VkImage vkCreateImage(device, info, C_NULL)
-    requirements = @vkout VkMemoryRequirements vkGetImageMemoryRequirements(device, image)
+    image = @vkout VkImage vkCreateImage(window, device, info, C_NULL)
+    requirements = @vkout VkMemoryRequirements vkGetImageMemoryRequirements(window, device, image)
     memory = OpenWindows._allocate(g, requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
-    @vkcheck vkBindImageMemory(device, image, memory, 0)
+    @vkcheck vkBindImageMemory(window, device, image, memory, 0)
     view = OpenWindows._create_view(g, image, window.color_format, VK_IMAGE_ASPECT_COLOR_BIT)
     for round in 1:2            # the second with the pipeline the first one made
         begin_drawing!(window)
         rect!(window, 0, 0, 10, 20, WHITE)
         commands = begin_commands!(window)
-        OpenWindows._transition!(commands.command_buffer, image, 0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        OpenWindows._transition!(window, commands.command_buffer, image, 0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
         color = RenderingAttachment(imageView = view,
@@ -376,9 +376,9 @@ end
     begin_drawing!(window)
     @test done_drawing!(window)                                 # the window's own pass still works
     @test all(==(RGBA{N0f8}(0, 0, 0, 1)), screenshot(window))
-    vkDestroyImageView(device, view, C_NULL)
-    vkDestroyImage(device, image, C_NULL)
-    vkFreeMemory(device, memory, C_NULL)
+    vkDestroyImageView(window, device, view, C_NULL)
+    vkDestroyImage(window, device, image, C_NULL)
+    vkFreeMemory(window, device, memory, C_NULL)
     close(window)
 end
 
@@ -393,9 +393,9 @@ end
         layout(constant_id = 0) const uint N = 1;
         void main() {}
         """comp
-    shader = @vkout VkShaderModule vkCreateShaderModule(device,
+    shader = @vkout VkShaderModule vkCreateShaderModule(window, device,
         @vkstruct(VkShaderModuleCreateInfo(codeSize = sizeof(code), pCode = code)), C_NULL)
-    layout = @vkout VkPipelineLayout vkCreatePipelineLayout(device, @vkstruct(VkPipelineLayoutCreateInfo()), C_NULL)
+    layout = @vkout VkPipelineLayout vkCreatePipelineLayout(window, device, @vkstruct(VkPipelineLayoutCreateInfo()), C_NULL)
     info = @vkstruct VkComputePipelineCreateInfo(layout = layout,
         stage = @vkstruct(VkPipelineShaderStageCreateInfo(stage = VK_SHADER_STAGE_COMPUTE_BIT,
             _module = shader, pName = "main",
@@ -407,11 +407,11 @@ end
         @test unsafe_string(stage.pName) == "main"
         @test unsafe_load(Ptr{UInt32}(unsafe_load(stage.pSpecializationInfo).pData)) == 7
     end
-    pipeline = @vkout VkPipeline vkCreateComputePipelines(device, C_NULL, 1, info, C_NULL)
+    pipeline = @vkout VkPipeline vkCreateComputePipelines(window, device, C_NULL, 1, info, C_NULL)
     @test pipeline != C_NULL
-    vkDestroyPipeline(device, pipeline, C_NULL)
-    vkDestroyPipelineLayout(device, layout, C_NULL)
-    vkDestroyShaderModule(device, shader, C_NULL)
+    vkDestroyPipeline(window, device, pipeline, C_NULL)
+    vkDestroyPipelineLayout(window, device, layout, C_NULL)
+    vkDestroyShaderModule(window, device, shader, C_NULL)
     close(window)
 end
 
@@ -422,9 +422,9 @@ end
     window = headless(size = (8, 8);
         device_features = (@vkstruct(VkPhysicalDeviceFeatures(samplerAnisotropy = true)),
                            @vkstruct(VkPhysicalDeviceVulkan12Features(scalarBlockLayout = true))),
-        configure_device = function (physical_device)
+        configure_device = function (vk, physical_device)
             seen[] = physical_device
-            @test OpenWindows.device_extension_names(physical_device) isa Set{String}
+            @test OpenWindows.device_extension_names(vk, physical_device) isa Set{String}
             return (extensions = String[],
                     features = @vkstruct(VkPhysicalDeviceVulkan13Features(synchronization2 = true)))
         end)
@@ -455,7 +455,7 @@ end
     @test_throws ArgumentError headless(; device_features = @vkstruct(VkPhysicalDeviceFeatures2()))
     @test_throws ArgumentError headless(; device_features = 1)
 
-    @test_throws ArgumentError headless(; configure_device = _ -> (; layers = String[]))
+    @test_throws ArgumentError headless(; configure_device = (_, _) -> (; layers = String[]))
     @test_throws "extensions that were asked for" headless(; device_extensions = ["VK_KHR_no_such_extension"])
 end
 
@@ -550,7 +550,7 @@ const PACKED_VERTEX = glsl"""
     end_pass!(commands)
     submit_commands!(commands)
     @test all(==(RGBA{N0f8}(0, 1, 0, 1)), screenshot(window))
-    @test isempty(OpenWindows._baseline_missing(window.physical_device))
+    @test isempty(OpenWindows._baseline_missing(window, window.physical_device))
     close(window)
 end
 
@@ -902,7 +902,7 @@ end
 
 @testset "defaults from scoped values" begin
     software_device(window) = (@vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(
-        window.physical_device)).deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU
+        window, window.physical_device)).deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU
     @test OpenWindows.HEADLESS[] === OpenWindows.SOFTWARE[] === OpenWindows.FRAME_LIMIT[] === nothing
     # Set for a scope, they are the defaults of `open_window`: here, a
     # headless window on the software renderer, without any keyword.

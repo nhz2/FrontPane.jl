@@ -481,7 +481,7 @@ function _create_surface!(backend::X11Backend, request::Request)
     info = Ref(VkXlibSurfaceCreateInfoKHR(1000004000, C_NULL, 0, backend.display,
                                           _window_id(request.handle)))
     surface = Ref{UInt64}(0)
-    code = ccall((:vkCreateXlibSurfaceKHR, libvulkan), Int32,
+    code = ccall(_vk_function(request.vk::VulkanFunctions, :vkCreateXlibSurfaceKHR), Int32,
                  (Ptr{Cvoid}, Ptr{VkXlibSurfaceCreateInfoKHR}, Ptr{Cvoid}, Ptr{UInt64}),
                  request.instance, info, C_NULL, surface)
     if code == 0

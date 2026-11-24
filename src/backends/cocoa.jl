@@ -1380,7 +1380,7 @@ function _create_surface!(backend::CocoaBackend, request::Request)
 
         # Looked up through the instance, as GLFW does, rather than assumed to
         # be a function of the Vulkan library.
-        create = vkGetInstanceProcAddr(request.instance, "vkCreateMetalSurfaceEXT")
+        create = _vk_function_or_null(request.vk::VulkanFunctions, :vkCreateMetalSurfaceEXT)
         if create == C_NULL
             request.error = "could not create a Vulkan surface: the instance has no VK_EXT_metal_surface"
             return

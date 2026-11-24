@@ -3,7 +3,7 @@ using Colors
 using Colors: N0f8
 using Logging
 using Test
-using VulkanCore.LibVulkan
+using OpenWindows.LibVulkan
 using Base.ScopedValues: @with
 using OpenWindows: @vkout, @vkstruct, @vkcheck, RenderingAttachment, clear_value
 

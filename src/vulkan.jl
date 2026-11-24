@@ -1,9 +1,12 @@
 # Helpers for calling Vulkan's C API.
 #
-# OpenWindows calls Vulkan through `VulkanCore.LibVulkan`: the C structures,
-# constants and one thin `ccall` wrapper per function, with the names of the C
-# API. That is plain data and plain calls, which keeps every call something
-# the compiler can resolve ahead of time (`juliac --trim`).
+# OpenWindows calls Vulkan through `LibVulkan` (libvulkan.jl): the C
+# structures, constants and one thin `ccall` wrapper per function, with the
+# names of the C API, made from Vulkan's registry. That is plain data and plain calls, which keeps every call something
+# the compiler can resolve ahead of time (`juliac --trim`). They are called
+# with a window as their first argument, which says which driver the call
+# goes to (see "Which driver a call goes to" below): not every window has a
+# Vulkan loader to call by name.
 #
 # The C API is repetitive in four ways, and there is one macro for each:
 #
@@ -58,7 +61,7 @@ _vk_checked(::Nothing, ::String) = nothing     # the function returns nothing to
 
 function _vk_call_name(call, macro_name::String)
     Meta.isexpr(call, :call) ||
-        error("`", macro_name, "` takes a call of a Vulkan function, such as `vkDeviceWaitIdle(device)`")
+        error("`", macro_name, "` takes a call of a Vulkan function, such as `vkDeviceWaitIdle(window, device)`")
     name = call.args[1]
     return string(Meta.isexpr(name, :.) ? name.args[2].value : name)
 end
@@ -71,7 +74,7 @@ error code. Codes that are not errors, such as `VK_SUBOPTIMAL_KHR`, are
 returned.
 
 ```julia
-@vkcheck vkDeviceWaitIdle(window.device)
+@vkcheck vkDeviceWaitIdle(window, window.device)
 ```
 """
 macro vkcheck(call)
@@ -87,8 +90,8 @@ argument, a pointer, which is left out here. The call is checked like
 [`@vkcheck`](@ref) does.
 
 ```julia
-buffer = @vkout VkBuffer vkCreateBuffer(device, info, C_NULL)
-requirements = @vkout VkMemoryRequirements vkGetBufferMemoryRequirements(device, buffer)
+buffer = @vkout VkBuffer vkCreateBuffer(window, device, info, C_NULL)
+requirements = @vkout VkMemoryRequirements vkGetBufferMemoryRequirements(window, device, buffer)
 ```
 """
 macro vkout(T, call)
@@ -123,8 +126,8 @@ arguments, the count and the array. Functions that return a `VkResult` are
 checked like [`@vkcheck`](@ref) does; those that return nothing work too.
 
 ```julia
-devices = @vklist VkPhysicalDevice vkEnumeratePhysicalDevices(instance)
-families = @vklist VkQueueFamilyProperties vkGetPhysicalDeviceQueueFamilyProperties(physical_device)
+devices = @vklist VkPhysicalDevice vkEnumeratePhysicalDevices(window, instance)
+families = @vklist VkQueueFamilyProperties vkGetPhysicalDeviceQueueFamilyProperties(window, physical_device)
 ```
 """
 macro vklist(T, call)
@@ -132,8 +135,97 @@ macro vklist(T, call)
     return :(_vk_list($(esc(call.args[1])), $(esc(T)), $name, $(map(esc, call.args[2:end])...)))
 end
 
-# The Vulkan library, for the few calls that are made with `ccall` directly.
-const libvulkan = LibVulkan.libvulkan
+# --- Which driver a call goes to.
+#
+# Vulkan's functions are found through a `vkGetInstanceProcAddr`, the entry
+# point of a Vulkan loader or of a single driver (see drivers.jl). A loader
+# exports the core functions by name and sorts out which driver a call is for;
+# a driver used without one exports none. So every function is called through
+# a pointer, from a table of them that each window has: `VulkanFunctions`.
+# The table is filled when the window opens, in three steps, as Vulkan
+# hands the pointers out: the global functions from the entry point, those
+# of the instance once there is one, and those of the device, from
+# `vkGetDeviceProcAddr`, once there is one. That also skips the loader's
+# trampolines where there is a loader.
+#
+# Every function of `LibVulkan` gets a method that takes a window (or its
+# `Graphics`, or a table) as its first argument and calls through the table
+# (see `_define_vulkan_methods`):
+#
+#     vkCmdDraw(window, command_buffer, 3, 1, 0, 0)
+
+# Which functions there are, and when each is handed out (see `LibVulkan.COMMANDS`).
+const VK_COMMANDS = Symbol[c.name for c in LibVulkan.COMMANDS]
+const VK_COMMAND_LEVELS = Int[c.level for c in LibVulkan.COMMANDS]
+const VK_GLOBAL, VK_INSTANCE, VK_DEVICE = LibVulkan.GLOBAL, LibVulkan.INSTANCE, LibVulkan.DEVICE
+const VK_COMMAND_INDEX = Dict(name => i for (i, name) in enumerate(VK_COMMANDS))
+
+"""
+    OpenWindows.VulkanFunctions
+
+The Vulkan functions of one window's instance and device, as pointers, which
+every call goes through. Each window has its own, filled in when it opens,
+since different windows can be drawn by different drivers. Functions of
+extensions that were not enabled are null pointers.
+"""
+struct VulkanFunctions
+    entry::Ptr{Cvoid}                   # the `vkGetInstanceProcAddr` it was filled from
+    pointers::Memory{Ptr{Cvoid}}        # in the order of `VK_COMMANDS`
+end
+
+function _vk_fill!(vk::VulkanFunctions, level::Int, lookup::F) where {F}
+    for (i, name) in enumerate(VK_COMMANDS)
+        VK_COMMAND_LEVELS[i] == level && (vk.pointers[i] = lookup(String(name)))
+    end
+    return vk
+end
+
+# The global functions, of the entry point `vkGetInstanceProcAddr`.
+VulkanFunctions(entry::Ptr{Cvoid}) =
+    _vk_fill!(VulkanFunctions(entry, fill!(Memory{Ptr{Cvoid}}(undef, length(VK_COMMANDS)), C_NULL)), VK_GLOBAL,
+              name -> ccall(entry, Ptr{Cvoid}, (VkInstance, Cstring), C_NULL, name))
+
+# Those of the instance. The device's are looked up through it too, for now:
+# `vkGetDeviceProcAddr` is one of them.
+function _vk_load_instance!(vk::VulkanFunctions, instance::VkInstance)
+    lookup = name -> ccall(vk.entry, Ptr{Cvoid}, (VkInstance, Cstring), instance, name)
+    _vk_fill!(vk, VK_INSTANCE, lookup)
+    return _vk_fill!(vk, VK_DEVICE, lookup)
+end
+
+# Those of the device, from the device itself.
+function _vk_load_device!(vk::VulkanFunctions, device::VkDevice)
+    get_device_proc_addr = vk.pointers[VK_COMMAND_INDEX[:vkGetDeviceProcAddr]]
+    return _vk_fill!(vk, VK_DEVICE,
+                     name -> ccall(get_device_proc_addr, Ptr{Cvoid}, (VkDevice, Cstring), device, name))
+end
+
+@noinline _vk_missing_function(name::Symbol) =
+    error("Vulkan: the driver has no `$name`; is the extension or version it belongs to enabled?")
+
+_vk_table(vk::VulkanFunctions) = vk
+
+@inline function _vk_pointer(x, i::Int, name::Symbol)
+    p = @inbounds _vk_table(x).pointers[i]
+    p == C_NULL && _vk_missing_function(name)
+    return p
+end
+
+# A function by its name, for the few calls made with `ccall` directly. A null
+# pointer if the driver has none.
+_vk_function_or_null(x, name::Symbol) = _vk_table(x).pointers[VK_COMMAND_INDEX[name]]
+_vk_function(x, name::Symbol) = _vk_pointer(x, VK_COMMAND_INDEX[name], name)
+
+# For each function `vkF(a, b, ...)` of `LibVulkan`, the method
+# `vkF(x::T, a, b, ...)` that calls it through `x`'s table. Defined once the
+# types that have a table are.
+function _define_vulkan_methods(@nospecialize(T))
+    for (i, c) in enumerate(LibVulkan.COMMANDS)
+        name = c.name
+        @eval @inline LibVulkan.$name(x::$T, $(c.parameters...)) =
+            ccall(_vk_pointer(x, $i, $(QuoteNode(name))), $(c.result), ($(c.types...),), $(c.parameters...))
+    end
+end
 
 # --- Structures.
 
@@ -144,7 +236,7 @@ const ZEROS_16 = Tuple(zeros(UInt8, 16))
 # The value of a field that is not given: all bits zero.
 @inline _vk_zero(::Type{T}) where {T<:Union{Integer,AbstractFloat}} = zero(T)
 @inline _vk_zero(::Type{T}) where {T<:Ptr} = T(0)
-@inline _vk_zero(::Type{T}) where {B,T<:LibVulkan.CEnum.Cenum{B}} = reinterpret(T, zero(B))
+@inline _vk_zero(::Type{T}) where {B,T<:VkEnum{B}} = reinterpret(T, zero(B))
 @inline _vk_zero(::Type{NTuple{N,T}}) where {N,T} = ntuple(_ -> _vk_zero(T), Val(N))
 function _vk_zero(::Type{T}) where {T}
     isbitstype(T) || throw(ArgumentError("cannot make a zeroed value of this type"))
@@ -264,18 +356,7 @@ function Base.unsafe_convert(::Type{Ptr{T}}, converted::_VkConvertedArray{T}) wh
 end
 
 # VkBufferCreateInfo -> VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO
-function _vk_structure_type(T::DataType)
-    name = String(nameof(T))
-    startswith(name, "Vk") || return nothing
-    # VkPhysicalDeviceVulkan13Features -> ..._VULKAN_1_3_FEATURES
-    name = replace(name, r"Vulkan(\d)(\d)" => s"Vulkan_\1_\2")
-    words = replace(name[3:end], r"(?<=[a-z0-9])(?=[A-Z])" => "_")
-    for candidate in (words, replace(words, r"(?<=[A-Za-z])(?=[0-9]+$)" => "_"))
-        constant = Symbol("VK_STRUCTURE_TYPE_", uppercase(candidate))
-        isdefined(LibVulkan, constant) && return getfield(LibVulkan, constant)
-    end
-    return nothing
-end
+_vk_structure_type(T::DataType) = LibVulkan.structure_type(T)
 
 """
     OpenWindows.@vkstruct VkStructure(field = value, ...) -> VkStructRef{VkStructure}
@@ -304,7 +385,7 @@ nothing would keep `x` alive.
 ```julia
 info = @vkstruct VkBufferCreateInfo(size = 1024, usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
                                     queueFamilyIndexCount = 1, pQueueFamilyIndices = UInt32[0])
-buffer = @vkout VkBuffer vkCreateBuffer(device, info, C_NULL)
+buffer = @vkout VkBuffer vkCreateBuffer(window, device, info, C_NULL)
 ```
 
 What a field points at is part of the type of the result, so a field that
@@ -317,7 +398,7 @@ A structure that Vulkan fills in is read back with `[]`:
 ```julia
 vulkan12 = @vkstruct VkPhysicalDeviceVulkan12Features()
 features = @vkstruct VkPhysicalDeviceFeatures2(pNext = vulkan12)
-vkGetPhysicalDeviceFeatures2(physical_device, features)
+vkGetPhysicalDeviceFeatures2(window, physical_device, features)
 vulkan12[].bufferDeviceAddress
 ```
 """
@@ -404,7 +485,7 @@ clear_value(depth::Real; stencil::Integer = 0) = _vk_clear_depth(Float32(depth),
 Vulkan's `VkRenderingAttachmentInfo`: one image that a render pass draws to,
 for the `pColorAttachments`, `pDepthAttachment` and `pStencilAttachment` of a
 `VkRenderingInfo` (see [`begin_pass!`](@ref)). It has the fields of the C
-structure, which `VulkanCore` cannot spell out because one of them is a union.
+structure, with defaults for its fields.
 Fields that are not given are zero, which means: no resolve, the contents
 loaded and stored.
 
