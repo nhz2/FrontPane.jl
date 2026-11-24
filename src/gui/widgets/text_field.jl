@@ -1,4 +1,6 @@
-# `text_field!`: a line of text to edit.
+# `text_field!`: a line of text to edit. Its caret, selection, mouse and keys,
+# and how it draws its text, are shared with `selectable_label!`, which is the
+# same line of text without the editing.
 
 # Fill `positions` with where the pen is before each character of `text`, and
 # at its end.
@@ -103,17 +105,38 @@ caret is (see [`start_text_input!`](@ref)).
 """
 function text_field!(window::Window, id::ID, rect::Rect, text::String)
     _check_drawing(window)
-    rect = pixel_rect(window, rect)
+    field = pixel_rect(window, rect)
     gui = window.gui
     style = gui.style
-    field = rect
-    widget = id
-    hovered, held, _ = _interact!(window, widget, field; focus_on_click = true)
-    focused = gui.focus == widget
-    size = _font_px(window)
+    hovered, held, _ = _interact!(window, id, field; focus_on_click = true)
     inner = inset(field, _px(window, style.padding), 0)
     use = _take_use!(gui, id, :text_field)
     use === nothing || (text = use.text)
+    result, focused = _line_input!(window, id, inner, text, hovered, held; editable = true)
+    _draw_box!(window, field, style.field; focused, outline = hovered ? style.hover : style.border)
+    _draw_line!(window, inner, result, focused; editable = true)
+    return result
+end
+
+# How far text `width` wide is moved to the right to align it in `room`; 0 if
+# it does not fit, when it starts at the left edge and scrolls.
+function _align_shift(width::Real, room::Real, align::Symbol)
+    align === :left && return 0.0f0
+    spare = max(0.0f0, Float32(room - width))
+    return align === :center ? spare / 2 : spare
+end
+
+# The mouse and the keys of the line of text `id`, which is drawn in `inner`,
+# for `text_field!` and `selectable_label!`: the caret, the selection, the
+# clipboard and, if it is `editable`, the editing. Returns the new text and
+# whether the line has focus at the end. `hovered` and `held` are from
+# `_interact!`, and `align` is how the text is aligned when it fits.
+function _line_input!(window::Window, widget::ID, inner::Rect, text::String, hovered::Bool,
+                      held::Bool; editable::Bool, align::Symbol = :left)
+    gui = window.gui
+    style = gui.style
+    focused = gui.focus == widget
+    size = _font_px(window)
     result = text
 
     if focused
@@ -133,8 +156,9 @@ function text_field!(window::Window, id::ID, rect::Rect, text::String)
         pressed = hovered && gui.mouse_pressed
         if (pressed || held && gui.dragging_text) && !isnan(gui.mouse[1])
             # The character boundary nearest to the mouse.
-            nearest = _nearest_boundary(_pen_positions!(gui.positions, window, text, size),
-                                        gui.mouse[1] - inner.x + gui.text_offset)
+            stops = _pen_positions!(gui.positions, window, text, size)
+            shift = _align_shift(last(stops), inner.width, align)
+            nearest = _nearest_boundary(stops, gui.mouse[1] - inner.x + gui.text_offset - shift)
             if pressed
                 # A click soon after the last one, in the same place, adds to it.
                 press = _last_press(window)
@@ -164,7 +188,7 @@ function text_field!(window::Window, id::ID, rect::Rect, text::String)
         for event in window.frame_events
             if event.tag === EventTags.text
                 # Some systems also report a character for Ctrl or Cmd with a letter.
-                _command_held(event.buttons) ||
+                editable && !_command_held(event.buttons) &&
                     (changed |= _insert_text!(gui, characters, event.text))
             elseif event.tag === EventTags.button && event.pressed
                 key = event.button
@@ -172,12 +196,13 @@ function text_field!(window::Window, id::ID, rect::Rect, text::String)
                 from, to = minmax(gui.anchor, gui.caret)
                 if _command_held(event.buttons) && key === Buttons.key_a
                     gui.anchor, gui.caret = 0, length(characters)
-                elseif _command_held(event.buttons) && (key === Buttons.key_c || key === Buttons.key_x)
+                elseif _command_held(event.buttons) &&
+                       (key === Buttons.key_c || editable && key === Buttons.key_x)
                     if from != to
                         set_clipboard!(window, String(characters[from + 1:to]))
                         key === Buttons.key_x && (changed |= _delete_selection!(gui, characters))
                     end
-                elseif _command_held(event.buttons) && key === Buttons.key_v
+                elseif editable && _command_held(event.buttons) && key === Buttons.key_v
                     changed |= _insert_text!(gui, characters, get_clipboard(window))
                 elseif key === Buttons.key_left
                     # Without Shift, a selection collapses to its near end.
@@ -190,14 +215,14 @@ function text_field!(window::Window, id::ID, rect::Rect, text::String)
                     _move_caret!(gui, characters, 0, shift)
                 elseif key === Buttons.key_end
                     _move_caret!(gui, characters, length(characters), shift)
-                elseif key === Buttons.key_backspace
+                elseif editable && key === Buttons.key_backspace
                     if _delete_selection!(gui, characters)
                         changed = true
                     elseif gui.caret > 0
                         gui.anchor = words ? _word_start(characters, gui.caret) : gui.caret - 1
                         changed |= _delete_selection!(gui, characters)
                     end
-                elseif key === Buttons.key_delete
+                elseif editable && key === Buttons.key_delete
                     if _delete_selection!(gui, characters)
                         changed = true
                     elseif gui.caret < length(characters)
@@ -208,49 +233,60 @@ function text_field!(window::Window, id::ID, rect::Rect, text::String)
                         key === Buttons.key_escape) && !event.repeat
                     _set_focus!(gui, NO_ID)
                     focused = false
-                    break                       # what follows is not for this field
+                    break                       # what follows is not for this widget
                 end
             end
         end
         changed && (result = String(characters))
     end
-    # Once the field is left, the caret is forgotten: coming back by Tab starts
+    # Once the widget is left, the caret is forgotten: coming back by Tab starts
     # with everything selected again.
     if !focused && gui.caret_owner == widget
         gui.caret_owner = NO_ID
         gui.click_widget = NO_ID    # and a later click is a first click
     end
     hovered && (gui.cursor = Cursors.text)
+    return result, focused
+end
 
-    _draw_box!(window, field, style.field; focused, outline = hovered ? style.hover : style.border)
-    offset = 0.0f0
-    if focused
-        stops = _pen_positions!(gui.positions, window, result, size)
-        # Scroll just far enough to keep the caret inside the field.
-        caret_x = _pen_at(stops, gui.caret)
-        offset = clamp(gui.text_offset, max(0.0f0, caret_x - inner.width), caret_x)
-        offset = min(offset, max(0.0f0, last(stops) - inner.width))
-        gui.text_offset = offset
-        metrics = font_metrics(gui.font, size)
-        top = round(field.y + (field.height - metrics.line_height) / 2)
-        left, right = _pen_at(stops, min(gui.anchor, gui.caret)), _pen_at(stops, max(gui.anchor, gui.caret))
-        if left != right
-            push_clip!(window, inner)
-            draw_rect!(window, Rect(round(inner.x + left - offset), top,
-                                    round(right - left), metrics.line_height), style.selection)
-            pop_clip!(window)
-        end
-        _draw_label!(window, result, inner, style.text; offset)
-        caret = Rect(round(inner.x + caret_x - offset), top, max(1.0f0, _px(window, 1)),
-                     metrics.line_height)
-        draw_rect!(window, caret, style.text)
+# Draw the line of text of `_line_input!` in `inner`: with its selection and
+# caret if it has focus, and in that case, if it is `editable`, telling the
+# operating system where the caret is for text input.
+function _draw_line!(window::Window, inner::Rect, text::String, focused::Bool; editable::Bool,
+                     color::RGBA{Float32} = window.gui.style.text, align::Symbol = :left)
+    gui = window.gui
+    style = gui.style
+    if !focused
+        _draw_label!(window, text, inner, color; align)
+        return
+    end
+    size = _font_px(window)
+    stops = _pen_positions!(gui.positions, window, text, size)
+    # Scroll just far enough to keep the caret inside the line.
+    caret_x = _pen_at(stops, gui.caret)
+    offset = clamp(gui.text_offset, max(0.0f0, caret_x - inner.width), caret_x)
+    offset = min(offset, max(0.0f0, last(stops) - inner.width))
+    gui.text_offset = offset
+    offset -= _align_shift(last(stops), inner.width, align)    # text that fits does not scroll
+    metrics = font_metrics(gui.font, size)
+    top = round(inner.y + (inner.height - metrics.line_height) / 2)
+    left, right = _pen_at(stops, min(gui.anchor, gui.caret)), _pen_at(stops, max(gui.anchor, gui.caret))
+    if left != right
+        push_clip!(window, inner)
+        draw_rect!(window, Rect(round(inner.x + left - offset), top,
+                                round(right - left), metrics.line_height), style.selection)
+        pop_clip!(window)
+    end
+    _draw_label!(window, text, inner, color; offset)
+    caret = Rect(round(inner.x + caret_x - offset), top, max(1.0f0, _px(window, 1)),
+                 metrics.line_height)
+    draw_rect!(window, caret, color)
+    if editable
         start_text_input!(window, caret)
         gui.started_text_input = true
         gui.text_field_active = true
-    else
-        _draw_label!(window, result, inner, style.text)
     end
-    return result
+    return
 end
 
 """

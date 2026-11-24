@@ -59,8 +59,8 @@ export open_window, begin_drawing!, done_drawing!, Commands, begin_commands!, be
        Window, Event, EventTag, EventTags, Button, Buttons, ButtonSet, Vertex, Rect,
        GPUBuffer, GPUPipeline, GPUTexture, draw_pipeline!, @glsl_str, @glsl_file,
        Font, default_font, font_metrics, draw_text!, measure_text, draw_rect!,
-       ID, Style, label!, button!, checkbox!, slider!, choice!, text_field!, color_picker!, scroll!,
-       push_overlay!, pop_overlay!,
+       ID, Style, label!, button!, checkbox!, slider!, choice!, text_field!, selectable_label!,
+       color_picker!, scroll!, push_overlay!, pop_overlay!,
        background!, block_mouse!, over_gui, wants_mouse, wants_keyboard, pressed, scrolled, dragged,
        pixel_rect, relative_rect, fit_text,
        inset, cut_top, cut_bottom, cut_left, cut_right, split_columns, split_rows
@@ -98,6 +98,7 @@ include("gui/widgets/checkbox.jl")
 include("gui/widgets/slider.jl")
 include("gui/widgets/choice.jl")
 include("gui/widgets/text_field.jl")
+include("gui/widgets/selectable_label.jl")
 include("gui/widgets/color_picker.jl")
 include("gui/widgets/scroll.jl")
 include("precompile.jl")

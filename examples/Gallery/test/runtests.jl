@@ -62,6 +62,15 @@ using Base.ScopedValues: @with
         use_slider!(window, ID(1, 8), 18); step!(app)
         @test window.gui.style.font_size == 18
         use_slider!(window, ID(1, 8), 14); step!(app)
+        # The read-only text can be copied.
+        command = Sys.isapple() ? Buttons.key_left_super : Buttons.key_left_control
+        set_clipboard!(window, "")
+        feed_click!(window, ID(1, 9)); step!(app)
+        feed_key!(window, Buttons.key_a; holding = command)
+        feed_key!(window, Buttons.key_c; holding = command); step!(app)
+        @test get_clipboard(window) == "Select and copy me, but no editing"
+        feed_key!(window, Buttons.key_escape); step!(app)
+        @test !wants_keyboard(window)
     end
 
     @testset "input is reported" begin

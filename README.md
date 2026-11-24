@@ -267,6 +267,7 @@ done_drawing!(window)
 | | |
 |---|---|
 | `label!(window, rect, text; align)` | Text in a rectangle. |
+| `selectable_label!(window, id, rect, text; align)` | Text like a label's that can be selected and copied, but not changed. |
 | `button!(window, id, rect, label)` | `true` in the frame it is clicked. |
 | `checkbox!(window, id, rect, label, checked)` | Returns the new state. |
 | `slider!(window, id, rect, value, range)` | `range` is a range (the result is one of its elements) or `(low, high)`. |
@@ -323,12 +324,13 @@ top of earlier ones where they overlap.
 
 **Keyboard.** Tab and Shift+Tab move the focus. Enter or Space clicks a button
 or checkbox, Left and Right change a slider or choice. Clicking with the mouse
-only gives keyboard focus to text fields, so that an application's own
-shortcuts keep working after a button or slider has been used.
+only gives keyboard focus to text fields and selectable labels, so that an
+application's own shortcuts keep working after a button or slider has been used.
 
 **Text fields** support selecting with the mouse or Shift and the arrow keys,
 double and triple clicks, moving and deleting by words, and copy, cut and paste
-(Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+A; Cmd on macOS).
+(Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+A; Cmd on macOS). Selectable labels do the
+same, without the editing.
 
 **Looks.** `window.gui.style` has the colors and the font size.
 
@@ -628,8 +630,8 @@ Pass `validation = true` to run under the Vulkan validation layers when they
 are installed.
 
 A test can drive the widgets of an application by their IDs, without knowing
-where they are or how they work inside. Each widget that takes input has a
-`use_*!` function named after it, which makes the widget return, in the next
+where they are or how they work inside. Each widget that returns a value the
+user can change has a `use_*!` function named after it, which makes the widget return, in the next
 frame, what a user could have made it return:
 
 ```julia

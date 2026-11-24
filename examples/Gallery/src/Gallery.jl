@@ -180,6 +180,9 @@ function widgets_page!(app::App, at)
     state.font_size = slider!(window, ID(1, 8), named(window, rows, "Font size"), state.font_size, 10:22)
     window.gui.style.font_size = state.font_size
 
+    selectable_label!(window, ID(1, 9), named(window, rows, "Read only"),
+                      "Select and copy me, but no editing")
+
     row = row!(rows)
     for (place, align) in zip(split_columns(row, 3; gap = 0.01), (:left, :center, :right))
         background!(window, place; color = window.gui.style.field)

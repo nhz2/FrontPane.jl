@@ -36,15 +36,19 @@
 #    instead; see "Popups" below.
 # 4. `use_thing!(window, id, value) = _use!(window, id, Use(:thing; ...))`, and
 #    in `thing!`, `use = _take_use!(gui, id, :thing)`. A kind of value that
-#    `Use` has no field for needs one added in `gui.jl`.
+#    `Use` has no field for needs one added in `gui.jl`. A widget that returns
+#    nothing the user can change (`selectable_label!`) has no `use_thing!`,
+#    but still calls `_take_use!`, so that another widget's `use_*!` given its
+#    ID is an error rather than lost.
 # 5. Square corners (`_draw_box!`), colors from `gui.style`, lengths through
 #    `_px` so they follow `window.scale`, and `String` for text.
 # 6. No dynamic dispatch, so that `juliac --trim` can compile it: keyword
 #    arguments of a `Union` type, and calls that pick a method by a value,
 #    are the usual causes. JET's `@report_opt` finds them.
 # 7. Tests in `test/widgets.jl`, through the mouse and keyboard and through
-#    `use_thing!`; calls of both in `_precompile_workload` (`precompile.jl`);
-#    a row in the README's widget table and a line in its `use_*!` example.
+#    `use_thing!`; a row in the README's widget table and, if it has a
+#    `use_thing!`, a line in the README's `use_*!` example. Widgets stay out of
+#    `_precompile_workload` (`precompile.jl`).
 
 # ---------------------------------------------------------------------------
 # The frame.
@@ -486,10 +490,10 @@ end
 # widget, whether the button is held on it, and whether it was clicked: pressed
 # and released on the same widget.
 #
-# Keyboard focus is reached with Tab. Only a widget that is typed into takes it
-# from a click as well (`focus_on_click`): if clicking a button left the focus
-# on it, the next press of Space or Enter, which the application may well use
-# as a shortcut, would click it again.
+# Keyboard focus is reached with Tab. Only a widget with text to type into or
+# select takes it from a click as well (`focus_on_click`): if clicking a button
+# left the focus on it, the next press of Space or Enter, which the application
+# may well use as a shortcut, would click it again.
 function _interact!(window::Window, id::ID, rect::Rect; focus_on_click::Bool = false)
     gui = window.gui
     gui.used = true
@@ -673,7 +677,8 @@ wants_mouse(window::Window) = window.gui.wants_mouse
     wants_keyboard(window) -> Bool
 
 Whether, as of the last frame drawn, a widget had keyboard focus: a text field
-is being typed into, or the user is moving through the widgets with Tab. While
+is being typed into, a selectable label was clicked, or the user is moving
+through the widgets with Tab. While
 this is `true`, the application should not treat key presses as its own
 shortcuts.
 
@@ -690,7 +695,8 @@ the interface. Call it between [`begin_drawing!`](@ref) and
 [`done_drawing!`](@ref), like a widget.
 
 A key press is the interface's while a widget has keyboard focus: a text field
-is being typed into, or the user is moving through the widgets with Tab (see
+is being typed into, a selectable label was clicked, or the user is moving
+through the widgets with Tab (see
 [`wants_keyboard`](@ref)). That includes a widget that takes the focus in this
 frame, once it has been drawn. A mouse button press is the interface's where
 it lands on it (see [`over_gui`](@ref)), unless the mouse is locked (see

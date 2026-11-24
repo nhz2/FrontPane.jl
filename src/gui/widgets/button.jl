@@ -37,7 +37,7 @@ Use the button `id` as a user would: in the next frame, [`button!`](@ref)
 returns `true`, as if it had been clicked.
 
 The `use_*!` functions are for tests of an application: there is one for each
-widget that takes input, named after it (`use_slider!` for `slider!`), and
+widget that returns a value the user can change, named after it (`use_slider!` for `slider!`), and
 each makes its widget return, in the next frame, what a user could have made
 it return. A test so drives the interface by what the user does with it, and
 needs to know nothing of how a widget works inside:

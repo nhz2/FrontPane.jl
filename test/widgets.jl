@@ -722,6 +722,191 @@ end
     @test_throws ArgumentError set_clipboard!(window, "x")
 end
 
+@testset "selectable label" begin
+    window = headless(size = (240, 120))
+    window.gui.style.double_click = 0
+    rect = placed(window, 20, 20, 200, 26)
+    text = "hello brave world"
+    align = :left
+    draw() = gui_frame(() -> selectable_label!(window, ID(1), rect, text; align), window)
+    x, y = 215, 33                               # right of the text
+    command = COMMAND
+    function chord!(modifier, button; repeat = 0)
+        feed_button!(window, modifier, true)
+        key!(window, button; repeat)
+        feed_button!(window, modifier, false)
+    end
+    selected() = (gui = window.gui; String(collect(text)[min(gui.anchor, gui.caret) + 1:max(gui.anchor, gui.caret)]))
+    @test draw() === window && !wants_keyboard(window)
+    feed_motion!(window, x, y)
+    draw()
+    @test window.cursor === Cursors.text
+
+    # A click gives it the keyboard, but no text input: there is nothing to type into.
+    click!(window, x, y)
+    draw()
+    @test wants_keyboard(window) && window.text_input === nothing
+    @test (window.gui.anchor, window.gui.caret) == (17, 17)
+
+    # Shift with the arrow keys selects, and the selection can be copied.
+    set_clipboard!(window, "")
+    chord!(Buttons.key_left_shift, Buttons.key_left; repeat = 4)
+    draw()
+    @test selected() == "world"
+    chord!(command, Buttons.key_c)
+    draw()
+    @test get_clipboard(window) == "world"
+    chord!(Buttons.key_left_shift, Buttons.key_home)
+    draw()
+    @test selected() == "hello brave world"
+    key!(window, Buttons.key_left)                # without Shift the selection collapses
+    chord!(WORDS, Buttons.key_right)              # and the word modifier moves by words
+    draw()
+    @test (window.gui.anchor, window.gui.caret) == (5, 5)
+
+    # Nothing changes it: typing, deleting, cutting and pasting do nothing.
+    chord!(command, Buttons.key_a)
+    feed_text!(window, "typed")
+    key!(window, Buttons.key_backspace)
+    key!(window, Buttons.key_delete)
+    chord!(command, Buttons.key_v)
+    draw()
+    @test selected() == "hello brave world" && window.text_input === nothing
+    set_clipboard!(window, "kept")
+    chord!(command, Buttons.key_x)                # nor does cut copy
+    draw()
+    @test get_clipboard(window) == "kept"
+
+    # While it has the keyboard, the keys are not the application's.
+    feed_key!(window, Buttons.key_c; holding = command)
+    @test gui_frame(window) do
+        selectable_label!(window, ID(1), rect, text)
+        pressed(window, Buttons.key_c)
+    end == false
+
+    # Escape leaves it, as does a click elsewhere.
+    key!(window, Buttons.key_escape)
+    draw()
+    @test !wants_keyboard(window)
+    click!(window, x, y)
+    draw()
+    @test wants_keyboard(window)
+    click!(window, 230, 110)
+    draw()
+    @test !wants_keyboard(window)
+
+    # A double click selects a word, and Tab arrives with everything selected.
+    window.gui.style.double_click = Style().double_click
+    middle = 20 + measure_text(window, "hello br"; size = 14)[1]
+    click!(window, middle, y)
+    draw()
+    click!(window, middle, y)
+    draw()
+    @test selected() == "brave"
+    click!(window, 230, 110)
+    draw()
+    key!(window, Buttons.key_tab)
+    draw()
+    @test wants_keyboard(window) && selected() == "hello brave world"
+
+    # Selected text is drawn on a highlight.
+    image = screenshot(window)
+    @test count(pixel -> pixel.b > pixel.r + 0.2 && pixel.b > 0.4, image[26:40, 22:120]) > 200
+
+    # Text longer than the label scrolls to keep the caret in view.
+    text = "a long line of text that is much wider than the label it is in"
+    draw()
+    key!(window, Buttons.key_end)
+    draw()
+    @test window.gui.text_offset > 0
+    key!(window, Buttons.key_home)
+    draw()
+    @test window.gui.text_offset == 0
+    key!(window, Buttons.key_escape)
+
+    # Aligned text: clicks land on the characters where they are drawn, and
+    # the text stays where it is when the label takes focus.
+    text = "abc"
+    width = measure_text(window, text; size = 14)[1]
+    for (align_, left) in ((:right, 220 - width), (:center, 20 + (200 - width) / 2))
+        align = align_
+        click!(window, 230, 110)
+        draw()
+        before = screenshot(window)
+        click!(window, left + measure_text(window, "a"; size = 14)[1] + 0.3, y)
+        draw()
+        @test wants_keyboard(window) && (window.gui.anchor, window.gui.caret) == (1, 1)
+        after = screenshot(window)
+        changed = findall(before .!= after)
+        @test !isempty(changed)                   # the caret, and nothing else
+        @test all(index -> abs(index[2] - (left + measure_text(window, "a"; size = 14)[1])) <= 2, changed)
+    end
+
+    # Enter leaves it too; Ctrl+C with nothing selected leaves the clipboard alone.
+    align = :left
+    click!(window, x, y)
+    draw()
+    set_clipboard!(window, "kept")
+    chord!(command, Buttons.key_c)
+    draw()
+    @test wants_keyboard(window) && get_clipboard(window) == "kept"
+    key!(window, Buttons.key_enter)
+    draw()
+    @test !wants_keyboard(window)
+
+    # Text that the application changes under the selection: the caret stays in it.
+    text = "a status line"
+    key!(window, Buttons.key_tab)
+    draw()
+    @test selected() == "a status line"
+    text = "ok"
+    draw()
+    @test selected() == "ok"
+    chord!(command, Buttons.key_c)
+    draw()
+    @test get_clipboard(window) == "ok"
+    key!(window, Buttons.key_escape)
+    draw()
+
+    # From a text field to the label with Tab and back: text input only in the field.
+    field_text = "edit"
+    both() = gui_frame(window) do
+        field_text = text_field!(window, ID(2), placed(window, 20, 60, 200, 26), field_text)
+        selectable_label!(window, ID(1), rect, text)
+    end
+    both()
+    click!(window, 100, 73)
+    both()
+    @test window.text_input !== nothing
+    key!(window, Buttons.key_tab)
+    feed_text!(window, "typed")
+    both()
+    @test wants_keyboard(window) && window.text_input === nothing && field_text == "edit"
+    @test selected() == "ok"
+    key!(window, Buttons.key_tab)
+    feed_text!(window, "!")
+    both()
+    @test window.text_input !== nothing && field_text == "!"
+    key!(window, Buttons.key_escape)
+    both()
+
+    # The color is that of the text and of the caret.
+    text = "WWWW"
+    gui_frame(() -> selectable_label!(window, ID(1), rect, text; color = colorant"red"), window)
+    @test count(pixel -> pixel.r > 0.8 && pixel.g < 0.2, screenshot(window)[21:46, 21:220]) > 30
+
+    # Another widget's `use_*!` given its ID is an error, as for every widget.
+    use_text_field!(window, ID(1), "x")
+    @test_throws "use_text_field!" draw()
+
+    # The keywords are checked, and it needs a frame.
+    begin_drawing!(window)
+    @test_throws ArgumentError selectable_label!(window, ID(2), rect, "x"; align = :middle)
+    done_drawing!(window)
+    @test_throws ArgumentError selectable_label!(window, ID(2), rect, "x")
+    close(window)
+end
+
 @testset "what the mouse is over" begin
     window = headless(size = (300, 240))
     # Of two overlapping widgets, the one drawn later is on top and gets the click.

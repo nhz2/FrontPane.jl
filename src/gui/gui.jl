@@ -146,7 +146,7 @@ Base.@kwdef mutable struct Gui
     wants_keyboard::Bool = false
     const scrolls::Dict{ID,Float32} = Dict{ID,Float32}()    # how far each scroll area is scrolled
 
-    # The text field that has focus.
+    # The text field or selectable label that has focus.
     caret_owner::ID = NO_ID
     caret::Int = 0                      # the caret is after this many characters
     anchor::Int = 0                     # the other end of the selection; equal to `caret` if none
