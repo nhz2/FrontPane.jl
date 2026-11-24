@@ -166,6 +166,10 @@ Every event is the same concrete `Event` type with a `tag`, an `EventTag`:
   ```
 - `EventTags.focus` — the window got the keyboard or lost it; `window.focused`
   says which.
+- `EventTags.composition` — an input method is composing `event.text`, which
+  is not entered yet; empty when the composing ends. On Wayland the
+  application shows this at the caret itself (`text_field!` does); other
+  systems show it in a window of their own and do not send these.
 
 Every event also carries `event.mouse`, the `(x, y)` of the mouse in pixels
 after that event, so a button press says where it happened. Both are `NaN`
@@ -178,6 +182,7 @@ whether the window can be seen, as of the newest event that
 has been polled.
 
 `feed_button!(window, Buttons.key_a, true)`, `feed_text!(window, "a")`,
+`feed_composition!(window, "にほ")`,
 `feed_motion!(window, x, y)`, `feed_scroll!(window, dx, dy)`,
 `feed_close!(window)`, `feed_visible!(window, false)`, `feed_focus!(window, false)`
 and `feed_mouse_moved!(window, dx, dy)` inject events from any thread, which

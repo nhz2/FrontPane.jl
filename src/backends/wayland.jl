@@ -18,8 +18,12 @@
 # asked for a pointer shape by name, is left to the X11 backend, which such
 # compositors run for programs like this one.
 #
-# Not here yet: input methods (the text-input protocol), and so `_set_text_input!`
-# does nothing; text is what the keyboard layout and dead keys produce.
+# Input methods (for Chinese, Japanese, Korean, ...) are reached through the
+# text-input protocol, version 3, while the application says that text is
+# being entered. Under Wayland the input method only shows its candidates; the
+# text being composed is the application's to show, and is passed on to it as
+# `EventTags.composition` events. Otherwise, and where there is no input
+# method, text is what the keyboard layout and dead keys produce.
 #
 # Locking the mouse needs two protocols that most compositors offer: pointer
 # constraints, to hold the pointer still, and relative pointer, to hear how
@@ -154,6 +158,9 @@ const WP_CURSOR_SHAPE_DEVICE_DESTROY, WP_CURSOR_SHAPE_DEVICE_SET_SHAPE = 0, 1
 const ZWP_POINTER_CONSTRAINTS_LOCK_POINTER = 1
 const ZWP_LOCKED_POINTER_DESTROY, ZWP_LOCKED_POINTER_SET_CURSOR_POSITION_HINT = 0, 1
 const ZWP_RELATIVE_POINTER_MANAGER_GET_RELATIVE_POINTER = 1
+const ZWP_TEXT_INPUT_MANAGER_GET_TEXT_INPUT = 1
+const ZWP_TEXT_INPUT_ENABLE, ZWP_TEXT_INPUT_DISABLE, ZWP_TEXT_INPUT_SET_CONTENT_TYPE = 1, 2, 5
+const ZWP_TEXT_INPUT_SET_CURSOR_RECTANGLE, ZWP_TEXT_INPUT_COMMIT = 6, 7
 const XDG_TOPLEVEL_STATE_SUSPENDED = UInt32(9)
 # A lock that the compositor takes up again by itself each time the pointer
 # comes back to the window, rather than ending it for good the first time.
@@ -175,6 +182,7 @@ const WAYLAND_CURSOR_SHAPES = (
 const WL_REGISTRY, WL_WM_BASE, WL_XDG_SURFACE, WL_TOPLEVEL, WL_SURFACE, WL_FRACTIONAL_SCALE = 1, 2, 3, 4, 5, 6
 const WL_SEAT, WL_POINTER, WL_KEYBOARD, WL_DATA_DEVICE, WL_DATA_OFFER, WL_DATA_SOURCE = 7, 8, 9, 10, 11, 12
 const WL_DECORATION, WL_FRAME, WL_LOCKED_POINTER, WL_RELATIVE_POINTER, WL_BUFFER = 13, 14, 15, 16, 17
+const WL_TEXT_INPUT = 18
 
 # ---------------------------------------------------------------------------
 # State.
@@ -211,6 +219,10 @@ mutable struct WaylandWindow
     # zwp_locked_pointer_v1, and whether the compositor has it in effect.
     locked_pointer::Ptr{Cvoid}
     pointer_locked::Bool
+    # What the application says of entering text: whether it is being entered,
+    # and where the caret is, in pixels.
+    text_active::Bool
+    caret::NTuple{4,Float32}
 end
 
 mutable struct WaylandBackend <: Backend
@@ -263,6 +275,15 @@ mutable struct WaylandBackend <: Backend
     source::Ptr{Cvoid}                  # what we put on the clipboard, while it is there
     clipboard::String
     const text::Vector{UInt8}
+    # The input method.
+    text_input_manager::Ptr{Cvoid}
+    text_input::Ptr{Cvoid}              # the zwp_text_input_v3 of the seat, or null
+    text_window::Union{Nothing,WaylandWindow}           # the window text can be entered in
+    text_enabled::Bool                  # the input method is in use there
+    text_caret::NTuple{4,Int32}         # where it was last told the caret is, in the compositor's units
+    composing::String                   # what the application was last told is being composed
+    next_composing::String              # what the input method has said since its last `done`
+    next_text::String
 end
 
 # Events arrive with nothing but the object they are for. Platform thread only.
@@ -376,6 +397,8 @@ function _wl_event!(backend::WaylandBackend, kind::Int, proxy::Ptr{Cvoid}, opcod
             backend.pointer_window === window && _wl_show_cursor(backend)
             _set_locked!(window.inbox, false)
         end
+    elseif kind == WL_TEXT_INPUT
+        _wl_text_event!(backend, opcode, arguments)
     elseif kind == WL_DATA_DEVICE
         if opcode == 0          # data_offer: a new offer, whose kinds of data follow
             offer = _arg_object(arguments, 1)
@@ -451,6 +474,8 @@ function _wl_global!(backend::WaylandBackend, name::UInt32, interface::String, v
         backend.pointer_constraints = extension(1)
     elseif interface == "zwp_relative_pointer_manager_v1"
         backend.relative_pointer_manager = extension(1)
+    elseif interface == "zwp_text_input_manager_v3"
+        backend.text_input_manager = extension(1)
     elseif interface == "wl_shm"
         backend.shm = bind(_wl_core_interface(:wl_shm_interface), 1)
     end
@@ -775,6 +800,82 @@ function _wl_repeat_keys!(backend::WaylandBackend)
     return
 end
 
+# --- The input method. There is one text input for the seat; the compositor
+# says which window text can be entered in (the one with the keyboard), and
+# there the input method is put to use while the application enters text.
+# What the application asks takes effect with `commit`, and what the input
+# method answers with `done`.
+
+# Put the input method to use in `window`, tell it where the caret is, or let
+# it go, as the application has asked.
+function _wl_text_sync!(backend::WaylandBackend, window::WaylandWindow)
+    input = backend.text_input
+    (input == C_NULL || backend.text_window !== window) && return
+    if !window.text_active
+        _wl_text_stop!(backend)
+        return
+    end
+    units(pixels::Float32) = round(Int32, clamp(pixels * 120 / window.scale, -1.0f6, 1.0f6))
+    x, y, width, height = window.caret
+    caret = (units(x), units(y), max(units(width), Int32(1)), max(units(height), Int32(1)))
+    (backend.text_enabled && caret == backend.text_caret) && return
+    if !backend.text_enabled
+        # This starts afresh: nothing is being composed.
+        _wl_send(input, ZWP_TEXT_INPUT_ENABLE)
+        _wl_send(input, ZWP_TEXT_INPUT_SET_CONTENT_TYPE, _wl_uint(0), _wl_uint(0))    # ordinary text
+    end
+    # Where the list of candidates goes.
+    _wl_send(input, ZWP_TEXT_INPUT_SET_CURSOR_RECTANGLE, _wl_int(caret[1]), _wl_int(caret[2]),
+             _wl_int(caret[3]), _wl_int(caret[4]))
+    _wl_send(input, ZWP_TEXT_INPUT_COMMIT)
+    backend.text_enabled, backend.text_caret = true, caret
+    return
+end
+
+# Let the input method go. What was being composed is dropped.
+function _wl_text_stop!(backend::WaylandBackend)
+    if backend.text_enabled
+        _wl_send(backend.text_input, ZWP_TEXT_INPUT_DISABLE)
+        _wl_send(backend.text_input, ZWP_TEXT_INPUT_COMMIT)
+        backend.text_enabled = false
+    end
+    window = backend.text_window
+    window === nothing || isempty(backend.composing) || _post!(window.inbox, EventTags.composition)
+    backend.composing = backend.next_composing = backend.next_text = ""
+    return
+end
+
+function _wl_text_event!(backend::WaylandBackend, opcode::Int, arguments::Ptr{WlArgument})
+    if opcode == 0              # enter: text can be entered in this surface
+        window = get(backend.windows, _arg_object(arguments, 1), nothing)
+        backend.text_window = window
+        window === nothing || _wl_text_sync!(backend, window)
+    elseif opcode == 1          # leave
+        _wl_text_stop!(backend)
+        backend.text_window = nothing
+    elseif opcode == 2          # preedit_string: the text being composed, and the caret in it
+        backend.next_composing = _arg_string(arguments, 1)
+    elseif opcode == 3          # commit_string: text that is entered
+        backend.next_text = _arg_string(arguments, 1)
+    elseif opcode == 5          # done: all of the above, since the last one, takes effect
+        text, composing = backend.next_text, backend.next_composing
+        backend.next_text = backend.next_composing = ""
+        window = backend.text_window
+        (window === nothing || !backend.text_enabled) && return
+        # What was being composed goes, the text is entered, and what is
+        # being composed now comes after it.
+        text = filter(c -> !(c < ' ' || '\x7f' <= c < '\ua0'), text)
+        isempty(text) || _post!(window.inbox, EventTags.text; text)
+        if composing != backend.composing
+            backend.composing = composing
+            _post!(window.inbox, EventTags.composition; text = composing)
+        end
+    end
+    # Not handled: delete_surrounding_text (4). The input method is not told
+    # what text is around the caret, so it has nothing to ask to be deleted.
+    return
+end
+
 # ---------------------------------------------------------------------------
 # The backend interface.
 
@@ -822,6 +923,14 @@ function _wayland_interfaces()
             request("destroy" => "", "get_relative_pointer" => "no"), none),
         "zwp_relative_pointer_v1" => _wl_interface("zwp_relative_pointer_v1", 1,
             request("destroy" => ""), request("relative_motion" => "uuffff")),
+        "zwp_text_input_manager_v3" => _wl_interface("zwp_text_input_manager_v3", 1,
+            request("destroy" => "", "get_text_input" => "no"), none),
+        "zwp_text_input_v3" => _wl_interface("zwp_text_input_v3", 1,
+            request("destroy" => "", "enable" => "", "disable" => "", "set_surrounding_text" => "sii",
+                    "set_text_change_cause" => "u", "set_content_type" => "uu",
+                    "set_cursor_rectangle" => "iiii", "commit" => ""),
+            request("enter" => "o", "leave" => "o", "preedit_string" => "?sii", "commit_string" => "?s",
+                    "delete_surrounding_text" => "uu", "done" => "u")),
     )
 end
 
@@ -850,7 +959,8 @@ function _start_backend(::Type{WaylandBackend}, platform::Platform)
         C_NULL, C_NULL, nothing, 0, C_NULL, false,
         C_NULL, nothing, ccall((:xkb_context_new, libxkbcommon), Ptr{Cvoid}, (Cint,), 0), C_NULL, C_NULL,
         C_NULL, C_NULL, 0, 0, 0, "", 0, 0,
-        C_NULL, Dict{Ptr{Cvoid},Vector{String}}(), C_NULL, C_NULL, "", zeros(UInt8, 256))
+        C_NULL, Dict{Ptr{Cvoid},Vector{String}}(), C_NULL, C_NULL, "", zeros(UInt8, 256),
+        C_NULL, C_NULL, nothing, false, (Int32(0), Int32(0), Int32(0), Int32(0)), "", "", "")
     WAYLAND[] = backend
     try
         backend.registry = _wl_listen(_wl_send(display, WL_DISPLAY_GET_REGISTRY, WL_NEW;
@@ -869,6 +979,11 @@ function _start_backend(::Type{WaylandBackend}, platform::Platform)
                 interface = _wl_core_interface(:wl_data_device_interface)), WL_DATA_DEVICE)
             _wl_roundtrip(backend)
         end
+        # Without this there are no input methods, and all else works.
+        backend.text_input_manager == C_NULL || backend.seat == C_NULL ||
+            (backend.text_input = _wl_listen(_wl_send(backend.text_input_manager,
+                ZWP_TEXT_INPUT_MANAGER_GET_TEXT_INPUT, WL_NEW, _wl_object(backend.seat);
+                interface = backend.interfaces["zwp_text_input_v3"]), WL_TEXT_INPUT))
     catch
         _stop!(backend, platform)
         rethrow()
@@ -966,7 +1081,8 @@ function _create_window!(backend::WaylandBackend, platform::Platform, request::R
     inbox = request.inbox::Inbox
     window = WaylandWindow(surface, xdg_surface, toplevel, decoration, viewport, fractional_scale, inbox,
                            request.width, request.height, 120, request.width, request.height,
-                           false, false, C_NULL, WaylandFrame[], Cursors.arrow, C_NULL, false)
+                           false, false, C_NULL, WaylandFrame[], Cursors.arrow, C_NULL, false,
+                           false, (0.0f0, 0.0f0, 0.0f0, 0.0f0))
     backend.windows[surface] = window
     _wl_apply_size!(window, window.width, window.height, window.scale)
     # A first commit with nothing to show asks the compositor how it wants the
@@ -985,6 +1101,10 @@ function _destroy_window!(backend::WaylandBackend, platform::Platform, handle::P
     window === nothing && return
     backend.pointer_window === window && (backend.pointer_window = nothing)
     backend.keyboard_window === window && ((backend.keyboard_window, backend.repeat_key) = (nothing, 0))
+    if backend.text_window === window
+        _wl_text_stop!(backend)
+        backend.text_window = nothing
+    end
     window.frame_callback == C_NULL ||
         ccall((:wl_proxy_destroy, libwayland), Cvoid, (Ptr{Cvoid},), window.frame_callback)
     window.frame_callback = C_NULL
@@ -1152,9 +1272,16 @@ function _set_mouse_lock!(backend::WaylandBackend, handle::Ptr{Cvoid}, inbox::In
     return
 end
 
-# Input methods are reached through a protocol that is not spoken here yet.
-_set_text_input!(::WaylandBackend, handle::Ptr{Cvoid}, inbox::Inbox, active::Bool,
-                 caret::NTuple{4,Float32}) = nothing
+function _set_text_input!(backend::WaylandBackend, handle::Ptr{Cvoid}, inbox::Inbox, active::Bool,
+                          caret::NTuple{4,Float32})
+    window = get(backend.windows, handle, nothing)
+    window === nothing && return
+    (window.text_active == active && (!active || window.caret == caret)) && return
+    window.text_active, window.caret = active, caret
+    _wl_text_sync!(backend, window)
+    ccall((:wl_display_flush, libwayland), Cint, (Ptr{Cvoid},), backend.display)
+    return
+end
 
 const WAYLAND_TEXT_KINDS = ("text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING")
 

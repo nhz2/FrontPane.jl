@@ -156,6 +156,7 @@ Base.@kwdef mutable struct Gui
     click_x::Float32 = 0
     click_count::Int = 0
     text_offset::Float32 = 0            # how far the text is scrolled to the left
+    composing::String = ""              # what an input method is composing at the caret
     text_field_active::Bool = false     # a focused text field was drawn this frame
     started_text_input::Bool = false
 

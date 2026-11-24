@@ -468,6 +468,28 @@ end
 
     key!(window, Buttons.key_backspace)
     @test draw() == "abcdé"
+
+    # What an input method is composing is shown at the caret, which moves
+    # with it, and is not part of the text until it is entered.
+    caret = window.text_input
+    feed_composition!(window, "にほ")
+    @test draw() == "abcdé" && window.gui.composing == "にほ"
+    @test window.text_input.x > caret.x
+    feed_composition!(window, "")
+    feed_text!(window, "日")
+    @test draw() == "abcdé日" && window.gui.composing == ""
+    feed_composition!(window, "x")              # dropped with the focus, and it replaces a selection
+    key!(window, Buttons.key_escape)
+    @test draw() == "abcdé日" && window.gui.composing == ""
+    click!(window, x, y)
+    draw()
+    feed_button!(window, Buttons.key_left_shift, true)
+    key!(window, Buttons.key_left)
+    feed_button!(window, Buttons.key_left_shift, false)
+    feed_composition!(window, "か")
+    @test draw() == "abcdé"
+    feed_composition!(window, "")
+    @test draw() == "abcdé"
     key!(window, Buttons.key_backspace; repeat = 2)
     @test draw() == "ab"
     key!(window, Buttons.key_left)

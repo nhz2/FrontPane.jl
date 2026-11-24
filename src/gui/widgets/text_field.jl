@@ -101,7 +101,9 @@ all of its text. Then:
 Keys repeat while they are held. Text that is longer than the field scrolls to
 keep the caret in view. While a text field has focus,
 [`wants_keyboard`](@ref) is `true`, and the operating system is told where the
-caret is (see [`start_text_input!`](@ref)).
+caret is (see [`start_text_input!`](@ref)), for input methods. Where what an
+input method is composing is the application's to show (`EventTags.composition`,
+see [`Event`](@ref)), it is shown underlined at the caret.
 """
 function text_field!(window::Window, id::ID, rect::Rect, text::String)
     _check_drawing(window)
@@ -148,6 +150,7 @@ function _line_input!(window::Window, widget::ID, inner::Rect, text::String, hov
             gui.caret = length(characters)
             gui.text_offset = 0
             gui.dragging_text = false
+            gui.composing = ""
         end
         gui.caret = clamp(gui.caret, 0, length(characters))
         gui.anchor = clamp(gui.anchor, 0, length(characters))
@@ -190,6 +193,12 @@ function _line_input!(window::Window, widget::ID, inner::Rect, text::String, hov
                 # Some systems also report a character for Ctrl or Cmd with a letter.
                 editable && !_command_held(event.buttons) &&
                     (changed |= _insert_text!(gui, characters, event.text))
+            elseif event.tag === EventTags.composition
+                if editable
+                    # What an input method composes takes the place of what is selected.
+                    gui.composing = filter(!iscntrl, event.text)
+                    isempty(gui.composing) || (changed |= _delete_selection!(gui, characters))
+                end
             elseif event.tag === EventTags.button && event.pressed
                 key = event.button
                 shift, words = _shift_held(event.buttons), _word_held(event.buttons)
@@ -243,6 +252,7 @@ function _line_input!(window::Window, widget::ID, inner::Rect, text::String, hov
     # with everything selected again.
     if !focused && gui.caret_owner == widget
         gui.caret_owner = NO_ID
+        gui.composing = ""          # and what was being composed is dropped
         gui.click_widget = NO_ID    # and a later click is a first click
     end
     hovered && (gui.cursor = Cursors.text)
@@ -261,16 +271,26 @@ function _draw_line!(window::Window, inner::Rect, text::String, focused::Bool; e
         return
     end
     size = _font_px(window)
+    # What an input method is composing is shown where the caret is, with the
+    # caret after it; it is not part of the text yet.
+    composed = editable ? length(gui.composing) : 0
+    if composed > 0
+        split = clamp(gui.caret, 0, length(text))
+        text = string(first(text, split), gui.composing, chop(text; head = split, tail = 0))
+    end
+    # Where a caret position of the text is among those of what is shown.
+    shown(position::Int) = position > gui.caret ? position + composed : position
     stops = _pen_positions!(gui.positions, window, text, size)
     # Scroll just far enough to keep the caret inside the line.
-    caret_x = _pen_at(stops, gui.caret)
+    caret_x = _pen_at(stops, gui.caret + composed)
     offset = clamp(gui.text_offset, max(0.0f0, caret_x - inner.width), caret_x)
     offset = min(offset, max(0.0f0, last(stops) - inner.width))
     gui.text_offset = offset
     offset -= _align_shift(last(stops), inner.width, align)    # text that fits does not scroll
     metrics = font_metrics(gui.font, size)
     top = round(inner.y + (inner.height - metrics.line_height) / 2)
-    left, right = _pen_at(stops, min(gui.anchor, gui.caret)), _pen_at(stops, max(gui.anchor, gui.caret))
+    left = _pen_at(stops, shown(min(gui.anchor, gui.caret)))
+    right = _pen_at(stops, shown(max(gui.anchor, gui.caret)))
     if left != right
         push_clip!(window, inner)
         draw_rect!(window, Rect(round(inner.x + left - offset), top,
@@ -278,6 +298,15 @@ function _draw_line!(window::Window, inner::Rect, text::String, focused::Bool; e
         pop_clip!(window)
     end
     _draw_label!(window, text, inner, color; offset)
+    if composed > 0
+        # Underlined, as text that is not finished is.
+        from = _pen_at(stops, gui.caret)
+        thickness = max(1.0f0, round(_px(window, 1)))
+        push_clip!(window, inner)
+        draw_rect!(window, Rect(round(inner.x + from - offset), top + metrics.line_height - thickness,
+                                round(caret_x - from), thickness), color)
+        pop_clip!(window)
+    end
     caret = Rect(round(inner.x + caret_x - offset), top, max(1.0f0, _px(window, 1)),
                  metrics.line_height)
     draw_rect!(window, caret, color)

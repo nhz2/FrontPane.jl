@@ -212,7 +212,8 @@ end
 
 The kind of an [`Event`](@ref): `EventTags.button`, `EventTags.text`,
 `EventTags.motion`, `EventTags.scroll`, `EventTags.resize`, `EventTags.close`,
-`EventTags.visibility` or `EventTags.focus`. See [`Event`](@ref) for what each one means.
+`EventTags.visibility`, `EventTags.focus` or `EventTags.composition`. See [`Event`](@ref) for
+what each one means.
 
 More tags will be added over time, so code that handles events should ignore
 tags it does not know.
@@ -226,6 +227,7 @@ tags it does not know.
     text
     visibility
     focus
+    composition
 end
 
 """
@@ -273,8 +275,8 @@ type; `tag` says which kind it is and which other fields are meaningful.
   which conventionally moves the view toward the top of a document; positive
   `x` is toward the right. The direction already includes the user's system
   setting for "natural" scrolling.
-- `text::String`: for `EventTags.text` events, the text the user entered; empty
-  otherwise.
+- `text::String`: for `EventTags.text` events, the text the user entered; for
+  `EventTags.composition` events, the text being composed; empty otherwise.
 - `visible::Bool`: whether any of the window can be seen after this event,
   see `EventTags.visibility`.
 - `focused::Bool`: whether the window has the keyboard after this event, see
@@ -311,6 +313,14 @@ type; `tag` says which kind it is and which other fields are meaningful.
   another window took it. While the mouse is locked, losing the keyboard
   releases the mouse until it comes back, and the click that brings it back
   is not reported: this event says what happened.
+- `EventTags.composition`: an input method is composing text, and `text` is
+  all of what it has so far; it is empty when the composing ends. This is
+  not text the user has entered yet: show it at the caret, marked as
+  unfinished (underlined, usually), and forget it at the next composition
+  event. What comes of it arrives as an `EventTags.text` event. These only
+  come while text is being entered (see [`start_text_input!`](@ref)), and only
+  where the application has to show the text being composed itself, which is
+  on Wayland; elsewhere the input method shows it in a window of its own.
 - `EventTags.close`: the user asked for the window to be closed. This also makes
   [`should_close`](@ref) return `true`. Nothing else happens unless the application
   responds, typically by leaving its loop and calling `close(window)`.
@@ -342,7 +352,7 @@ function Base.show(io::IO, event::Event)
     elseif event.tag === EventTags.motion
         event.locked ? print(io, ", moved ", event.motion[1], ", ", event.motion[2]) :
                        print(io, ", ", event.mouse[1], ", ", event.mouse[2])
-    elseif event.tag === EventTags.text
+    elseif event.tag === EventTags.text || event.tag === EventTags.composition
         print(io, ", ", repr(event.text))
     elseif event.tag === EventTags.scroll
         print(io, ", ", event.scroll[1], ", ", event.scroll[2])
@@ -497,7 +507,7 @@ _unpack_size(packed::UInt64) = (Int(packed >> 32), Int(packed % UInt32))
 # Does not allocate except when `pending` grows, and never yields; safe to call
 # from the platform thread. `x` and `y` are the new mouse position for a
 # motion event, the amount moved for one that is `relative`, and the amount
-# scrolled for a scroll event; `text` is the text of a text event; `state` is
+# scrolled for a scroll event; `text` is the text of a text or composition event; `state` is
 # the new state for a visibility or focus event, which is only posted if that
 # is a change.
 #

@@ -19,7 +19,8 @@
     @test all(button -> button in everything, instances(Button)[2:end])
     @test isbitstype(Button) && isbitstype(ButtonSet) && sizeof(Button) == 1
     @test instances(EventTag) === (EventTags.button, EventTags.resize, EventTags.close, EventTags.motion,
-                                   EventTags.scroll, EventTags.text, EventTags.visibility, EventTags.focus)
+                                   EventTags.scroll, EventTags.text, EventTags.visibility, EventTags.focus,
+                                   EventTags.composition)
     @test sizeof(ButtonSet) == 32                    # a bit for every UInt8 value
     @test sprint(show, ButtonSet([Buttons.key_a])) == "ButtonSet([Buttons.key_a])"
     # Every key has a window-system code, and no two share one.
@@ -152,6 +153,16 @@ end
     @test join(event.text for event in events) == "a日本語"
     @test sprint(show, events[2]) == "Event(text, \"a\")"
     @test fieldtype(Event, :text) === String
+
+    # What an input method is composing, where that is the application's to show.
+    empty!(window.events)
+    feed_composition!(window, "にほ")
+    feed_composition!(window, "")                     # the composing ends: this is an event
+    feed_text!(window, "日本")
+    events = poll_events!(window)
+    @test [event.tag for event in events] == [EventTags.composition, EventTags.composition, EventTags.text]
+    @test [event.text for event in events] == ["にほ", "", "日本"]
+    @test sprint(show, events[1]) == "Event(composition, \"にほ\")"
 
     # Waiting returns at once when events are queued.
     @test wait_events!(window) === window.events && !isempty(window.events)

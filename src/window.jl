@@ -9,7 +9,7 @@ A window is not thread-safe: use it from one task at a time. It does not
 matter which thread that task runs on. The only functions that may be called
 from other tasks while the window is in use are [`should_close`](@ref),
 [`should_close!`](@ref), [`feed_button!`](@ref), [`feed_text!`](@ref),
-[`feed_motion!`](@ref), [`feed_scroll!`](@ref), [`feed_close!`](@ref) and
+[`feed_composition!`](@ref), [`feed_motion!`](@ref), [`feed_scroll!`](@ref), [`feed_close!`](@ref) and
 [`feed_time!`](@ref).
 
 # The clock
@@ -762,6 +762,18 @@ function feed_text!(window::Window, text::String)
 end
 
 """
+    feed_composition!(window, text)
+
+Deliver an `EventTags.composition` event to `window`, as if an input method
+were composing `text`; an empty `text` ends the composing. May be called from
+any task or thread. See also [`feed_button!`](@ref).
+"""
+function feed_composition!(window::Window, text::String)
+    _post!(window.inbox, EventTags.composition; text)
+    return nothing
+end
+
+"""
     feed_scroll!(window, scroll_x, scroll_y)
 
 Deliver an `EventTags.scroll` event to `window`, as if the user had scrolled by
@@ -963,16 +975,21 @@ is fine, nothing happens unless something changed. End with
 [`stop_text_input!`](@ref).
 
 This is for input methods, which people use to enter Chinese, Japanese,
-Korean and other languages: they show the text being composed, and a list of
-candidates, in a small window of their own that belongs next to the caret.
-The result still arrives as `EventTags.text` events.
+Korean and other languages: they show a list of candidates, and on most
+systems also the text being composed, in a small window of their own that
+belongs next to the caret. The result still arrives as `EventTags.text` events.
+On Wayland the text being composed is the application's to show: it arrives
+as `EventTags.composition` events (see [`Event`](@ref)), which
+[`text_field!`](@ref) handles.
 
 !!! note
     Text events are delivered whether or not this has been called. Whether the
     input method can be told where the caret is depends on the window system
     and on the input method: on X11, those that position their own composition
     window are told; on Windows, the system's input method is; on macOS,
-    the input method asks, and is given it.
+    the input method asks, and is given it. On Wayland the input method is
+    told, and it is only in use between this and [`stop_text_input!`](@ref):
+    otherwise keys arrive as they are pressed.
 """
 function start_text_input!(window::Window, caret::Rect)
     _check_open(window)

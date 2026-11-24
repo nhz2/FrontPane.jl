@@ -50,7 +50,7 @@ export open_window, begin_drawing!, done_drawing!, Commands, begin_commands!, be
        end_pass!, submit_commands!, append_texture!, draw_image!, push_clip!,
        pop_clip!,
        draw_tri!, poll_events!, wait_events!, should_close, should_close!, feed_button!,
-       feed_text!, feed_motion!, feed_scroll!, feed_close!, feed_visible!, feed_time!, sleep_until,
+       feed_text!, feed_composition!, feed_motion!, feed_scroll!, feed_close!, feed_visible!, feed_time!, sleep_until,
        feed_key!, feed_click!, feed_mouse_moved!, feed_focus!, lock_mouse!, mouse_moved,
        use_button!, use_checkbox!, use_slider!, use_choice!, use_text_field!, use_color_picker!, use_scroll!,
        screenshot,
