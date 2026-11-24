@@ -169,11 +169,12 @@ function _start_backend(::Type{Win32Backend}, platform::Platform)
     instance = ccall((:GetModuleHandleW, kernel32), Ptr{Cvoid}, (Ptr{Cvoid},), C_NULL)
     class = _wide("OpenWindows")
     procedure = @cfunction(_win32_procedure, Int, (HWND, UInt32, UInt, Int))
-    registered = GC.@preserve class begin
+    class_converted = Base.cconvert(Ptr{UInt16}, class)
+    registered = GC.@preserve class_converted begin
         # No background brush: Windows would paint it before every frame of
         # ours, which shows as flicker. Style 0x0003 redraws on any resize.
         info = Ref(WNDCLASSEXW(sizeof(WNDCLASSEXW), 0x0003, procedure, 0, 0, instance, C_NULL,
-                               C_NULL, C_NULL, C_NULL, pointer(class), C_NULL))
+                               C_NULL, C_NULL, C_NULL, Base.unsafe_convert(Ptr{UInt16}, class_converted), C_NULL))
         ccall((:RegisterClassExW, user32), UInt16, (Ptr{WNDCLASSEXW},), info)
     end
     registered == 0 && error(_win32_error("registering the window class"))
@@ -441,10 +442,10 @@ function _win32_key!(backend::Win32Backend, window::Win32Window, message::UInt32
         next = zeros(UInt8, 48)
         if ccall((:PeekMessageW, user32), Cint, (Ptr{UInt8}, HWND, UInt32, UInt32, UInt32),
                  next, C_NULL, 0, 0, 0) != 0
-            next_message = unsafe_load(Ptr{UInt32}(pointer(next) + 8))
-            next_wparam = unsafe_load(Ptr{UInt}(pointer(next) + 16))
-            next_lparam = unsafe_load(Ptr{Int}(pointer(next) + 24))
-            next_time = unsafe_load(Ptr{UInt32}(pointer(next) + 32))
+            next_message = _field(next, UInt32, 8)
+            next_wparam = _field(next, UInt, 16)
+            next_lparam = _field(next, Int, 24)
+            next_time = _field(next, UInt32, 32)
             if next_message in (WM_KEYDOWN, WM_SYSKEYDOWN, WM_KEYUP, WM_SYSKEYUP) &&
                next_wparam == VK_MENU && (next_lparam >> 24) & 1 != 0 &&
                next_time == ccall((:GetMessageTime, user32), Int32, ()) % UInt32
@@ -779,11 +780,8 @@ function _win32_raw_input!(backend::Win32Backend, window::Win32Window, lparam::I
                    Ptr{Cvoid}(lparam), RID_INPUT, buffer, backend.raw_size, RAWINPUTHEADER_SIZE)
     # (UINT)-1 is an error, such as a buffer too small for what came.
     (copied == typemax(UInt32) || copied < RAWMOUSE_LAST_Y + 4) && return
-    kind, flags, last_x, last_y = GC.@preserve buffer begin
-        data = pointer(buffer)
-        (unsafe_load(Ptr{UInt32}(data)), unsafe_load(Ptr{UInt16}(data + RAWMOUSE_FLAGS)),
-         unsafe_load(Ptr{Int32}(data + RAWMOUSE_LAST_X)), unsafe_load(Ptr{Int32}(data + RAWMOUSE_LAST_Y)))
-    end
+    kind, flags = _field(buffer, UInt32, 0), _field(buffer, UInt16, RAWMOUSE_FLAGS)
+    last_x, last_y = _field(buffer, Int32, RAWMOUSE_LAST_X), _field(buffer, Int32, RAWMOUSE_LAST_Y)
     (kind != RIM_TYPEMOUSE || flags & MOUSE_ATTRIBUTES_CHANGED != 0) && return
     if flags & MOUSE_MOVE_ABSOLUTE != 0
         # Some devices say where the pointer is rather than how far it moved:
@@ -832,7 +830,7 @@ function _get_clipboard(backend::Win32Backend, platform::Platform)
                 while unsafe_load(data, length + 1) != 0
                     length += 1
                 end
-                text = transcode(String, unsafe_wrap(Array, data, length))
+                text = transcode(String, _copy_from_c!(Vector{UInt16}(undef, length), data))
                 ccall((:GlobalUnlock, kernel32), Cint, (Ptr{Cvoid},), memory)
             end
         end
@@ -848,7 +846,8 @@ function _set_clipboard!(backend::Win32Backend, text::String)
     memory = ccall((:GlobalAlloc, kernel32), Ptr{Cvoid}, (UInt32, Csize_t), 2, sizeof(wide))
     memory == C_NULL && return
     data = ccall((:GlobalLock, kernel32), Ptr{UInt16}, (Ptr{Cvoid},), memory)
-    GC.@preserve wide unsafe_copyto!(data, pointer(wide), length(wide))
+    wide_converted = Base.cconvert(Ptr{UInt16}, wide)
+    GC.@preserve wide_converted unsafe_copyto!(data, Base.unsafe_convert(Ptr{UInt16}, wide_converted), length(wide))
     ccall((:GlobalUnlock, kernel32), Cint, (Ptr{Cvoid},), memory)
     if ccall((:OpenClipboard, user32), Cint, (HWND,), backend.helper) == 0
         ccall((:GlobalFree, kernel32), Ptr{Cvoid}, (Ptr{Cvoid},), memory)

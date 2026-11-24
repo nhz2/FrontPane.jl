@@ -61,22 +61,19 @@ function GPUBuffer(window::Window, bytes::Integer)
             VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
             VK_BUFFER_USAGE_INDEX_BUFFER_BIT
     info = @vkstruct VkBufferCreateInfo(size = bytes, usage = usage, sharingMode = VK_SHARING_MODE_EXCLUSIVE)
-    handle = @vkout VkBuffer vkCreateBuffer(device, Ref(info), C_NULL)
+    handle = @vkout VkBuffer vkCreateBuffer(device, info, C_NULL)
     memory = VkDeviceMemory(C_NULL)
     try
         requirements = @vkout VkMemoryRequirements vkGetBufferMemoryRequirements(device, handle)
         # Memory that the CPU can write to directly. It stays mapped.
         kind = _memory_type(g.physical_device, requirements.memoryTypeBits,
                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
-        flags = Ref(@vkstruct VkMemoryAllocateFlagsInfo(flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT))
-        memory = GC.@preserve flags begin
-            info = @vkstruct VkMemoryAllocateInfo(pNext = flags, allocationSize = requirements.size,
-                                                  memoryTypeIndex = kind)
-            @vkout VkDeviceMemory vkAllocateMemory(device, Ref(info), C_NULL)
-        end
+        info = @vkstruct VkMemoryAllocateInfo(allocationSize = requirements.size, memoryTypeIndex = kind,
+            pNext = @vkstruct(VkMemoryAllocateFlagsInfo(flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT)))
+        memory = @vkout VkDeviceMemory vkAllocateMemory(device, info, C_NULL)
         @vkcheck vkBindBufferMemory(device, handle, memory, 0)
         pointer = @vkout Ptr{Cvoid} vkMapMemory(device, memory, 0, bytes, 0)
-        address = vkGetBufferDeviceAddress(device, Ref(@vkstruct VkBufferDeviceAddressInfo(buffer = handle)))
+        address = vkGetBufferDeviceAddress(device, @vkstruct(VkBufferDeviceAddressInfo(buffer = handle)))
         buffer = GPUBuffer(handle, memory, pointer, Int(bytes), UInt64(address), device, g.buffers, true)
         push!(g.buffers, buffer)
         return buffer
@@ -105,7 +102,7 @@ function write_buffer!(buffer::GPUBuffer, data::DenseArray{T}) where {T}
     buffer.open || throw(ArgumentError("the buffer is closed"))
     sizeof(data) <= buffer.size ||
         throw(ArgumentError("$(sizeof(data)) bytes do not fit in a buffer of $(buffer.size)"))
-    GC.@preserve data unsafe_copyto!(Ptr{T}(buffer.pointer), pointer(data), length(data))
+    _copy_to_mapped!(buffer.pointer, data)
     return buffer
 end
 
@@ -342,13 +339,10 @@ function GPUPipeline(window::Window, vertex_shader::Vector{UInt32}, fragment_sha
     window.open || throw(ArgumentError("the window is closed"))
     g = window.graphics
     device = g.device
-    constants = Ref(VkPushConstantRange(PUSH_CONSTANT_STAGES, 0, PUSH_CONSTANT_BYTES))
-    textures = Ref(g.texture_layout)
-    layout = GC.@preserve constants textures begin
-        info = @vkstruct VkPipelineLayoutCreateInfo(setLayoutCount = 1, pSetLayouts = textures,
-            pushConstantRangeCount = 1, pPushConstantRanges = constants)
-        @vkout VkPipelineLayout vkCreatePipelineLayout(device, Ref(info), C_NULL)
-    end
+    info = @vkstruct VkPipelineLayoutCreateInfo(setLayoutCount = 1, pSetLayouts = Ref(g.texture_layout),
+        pushConstantRangeCount = 1,
+        pPushConstantRanges = Ref(VkPushConstantRange(PUSH_CONSTANT_STAGES, 0, PUSH_CONSTANT_BYTES)))
+    layout = @vkout VkPipelineLayout vkCreatePipelineLayout(device, info, C_NULL)
     vertex = fragment = VkShaderModule(C_NULL)
     try
         vertex = _load_shader(device, vertex_shader)
@@ -375,62 +369,50 @@ end
 function _spirv_words(bytes::Vector{UInt8})
     (length(bytes) >= 4 && length(bytes) % 4 == 0) ||
         throw(ArgumentError("a compiled shader is a whole number of 32-bit words"))
-    words = Vector{UInt32}(undef, length(bytes) ÷ 4)
-    GC.@preserve bytes words unsafe_copyto!(Ptr{UInt8}(pointer(words)), pointer(bytes), length(bytes))
-    return words
+    return copy(reinterpret(UInt32, bytes))
 end
 
 function _create_scene_pipeline(device::VkDevice, layout::VkPipelineLayout,
                                 vertex::VkShaderModule, fragment::VkShaderModule,
                                 depth::Bool, blend::Bool, color_format::VkFormat,
                                 depth_format::VkFormat, samples::VkSampleCountFlagBits)
-    entry = "main"
     stages = [
         @vkstruct(VkPipelineShaderStageCreateInfo(stage = VK_SHADER_STAGE_VERTEX_BIT,
-                                                  _module = vertex, pName = entry)),
+                                                  _module = vertex, pName = "main")),
         @vkstruct(VkPipelineShaderStageCreateInfo(stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-                                                  _module = fragment, pName = entry)),
+                                                  _module = fragment, pName = "main")),
     ]
     # Premultiplied-alpha "over" blending, when asked for.
-    blend_attachment = Ref(@vkstruct VkPipelineColorBlendAttachmentState(blendEnable = blend,
+    blend_attachment = @vkstruct VkPipelineColorBlendAttachmentState(blendEnable = blend,
         srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
         dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, colorBlendOp = VK_BLEND_OP_ADD,
         srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
         dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, alphaBlendOp = VK_BLEND_OP_ADD,
         colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                         VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT))
+                         VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT)
     # The viewport and scissor are set for every frame, so that a window of
     # another size needs no new pipeline.
     dynamic_states = [VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR]
-    color = Ref(color_format)
-    GC.@preserve entry stages blend_attachment dynamic_states color begin
-        rendering = Ref(_pipeline_rendering(color, depth_format, VK_FORMAT_UNDEFINED))
-        vertex_input = Ref(@vkstruct VkPipelineVertexInputStateCreateInfo())    # shaders fetch their own
-        input_assembly = Ref(@vkstruct VkPipelineInputAssemblyStateCreateInfo(
-            topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST))
-        viewport = Ref(@vkstruct VkPipelineViewportStateCreateInfo(viewportCount = 1, scissorCount = 1))
-        rasterization = Ref(@vkstruct VkPipelineRasterizationStateCreateInfo(
+    info = @vkstruct VkGraphicsPipelineCreateInfo(
+        pNext = _pipeline_rendering(color_format, depth_format, VK_FORMAT_UNDEFINED),
+        stageCount = length(stages), pStages = stages,
+        pVertexInputState = @vkstruct(VkPipelineVertexInputStateCreateInfo()),    # shaders fetch their own
+        pInputAssemblyState = @vkstruct(VkPipelineInputAssemblyStateCreateInfo(
+            topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST)),
+        pViewportState = @vkstruct(VkPipelineViewportStateCreateInfo(viewportCount = 1, scissorCount = 1)),
+        pRasterizationState = @vkstruct(VkPipelineRasterizationStateCreateInfo(
             polygonMode = VK_POLYGON_MODE_FILL, cullMode = VK_CULL_MODE_NONE,
-            frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE, lineWidth = 1))
-        multisample = Ref(@vkstruct VkPipelineMultisampleStateCreateInfo(
-            rasterizationSamples = samples, minSampleShading = 1))
-        depth_stencil = Ref(@vkstruct VkPipelineDepthStencilStateCreateInfo(depthTestEnable = depth,
-            depthWriteEnable = depth, depthCompareOp = VK_COMPARE_OP_LESS, maxDepthBounds = 1))
-        color_blend = Ref(@vkstruct VkPipelineColorBlendStateCreateInfo(attachmentCount = 1,
-                                                                        pAttachments = blend_attachment))
-        dynamic = Ref(@vkstruct VkPipelineDynamicStateCreateInfo(
-            dynamicStateCount = length(dynamic_states), pDynamicStates = dynamic_states))
-        GC.@preserve rendering vertex_input input_assembly viewport rasterization multisample depth_stencil color_blend dynamic begin
-            info = @vkstruct VkGraphicsPipelineCreateInfo(pNext = rendering,
-                stageCount = length(stages), pStages = stages,
-                pVertexInputState = vertex_input, pInputAssemblyState = input_assembly,
-                pViewportState = viewport, pRasterizationState = rasterization,
-                pMultisampleState = multisample, pDepthStencilState = depth_stencil,
-                pColorBlendState = color_blend, pDynamicState = dynamic,
-                layout = layout, basePipelineIndex = -1)
-            return @vkout VkPipeline vkCreateGraphicsPipelines(device, C_NULL, 1, Ref(info), C_NULL)
-        end
-    end
+            frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE, lineWidth = 1)),
+        pMultisampleState = @vkstruct(VkPipelineMultisampleStateCreateInfo(
+            rasterizationSamples = samples, minSampleShading = 1)),
+        pDepthStencilState = @vkstruct(VkPipelineDepthStencilStateCreateInfo(depthTestEnable = depth,
+            depthWriteEnable = depth, depthCompareOp = VK_COMPARE_OP_LESS, maxDepthBounds = 1)),
+        pColorBlendState = @vkstruct(VkPipelineColorBlendStateCreateInfo(attachmentCount = 1,
+                                                                         pAttachments = blend_attachment)),
+        pDynamicState = @vkstruct(VkPipelineDynamicStateCreateInfo(
+            dynamicStateCount = length(dynamic_states), pDynamicStates = dynamic_states)),
+        layout = layout, basePipelineIndex = -1)
+    return @vkout VkPipeline vkCreateGraphicsPipelines(device, C_NULL, 1, info, C_NULL)
 end
 
 """

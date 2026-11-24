@@ -107,8 +107,8 @@ const NSUTF8StringEncoding = Culong(4)
 # not UTF-8, which Cocoa refuses, so those are replaced first.
 function _nsstring(text::String)
     valid = isvalid(text) ? text : String(map(c -> isvalid(c) ? c : '\ufffd', collect(text)))
-    string = GC.@preserve valid @msg id (@msg id _objc_class("NSString") "alloc") #=
-        =# "initWithBytes:length:encoding:" Ptr{UInt8} => pointer(valid) #=
+    string = @msg id (@msg id _objc_class("NSString") "alloc") #=
+        =# "initWithBytes:length:encoding:" Ptr{UInt8} => valid #=
         =# Culong => sizeof(valid) Culong => NSUTF8StringEncoding
     string == nil && return @msg id _objc_class("NSString") "string"
     return @msg id string "autorelease"

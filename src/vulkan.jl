@@ -87,7 +87,7 @@ argument, a pointer, which is left out here. The call is checked like
 [`@vkcheck`](@ref) does.
 
 ```julia
-buffer = @vkout VkBuffer vkCreateBuffer(device, Ref(info), C_NULL)
+buffer = @vkout VkBuffer vkCreateBuffer(device, info, C_NULL)
 requirements = @vkout VkMemoryRequirements vkGetBufferMemoryRequirements(device, buffer)
 ```
 """
@@ -119,10 +119,12 @@ end
     OpenWindows.@vklist T vkFunction(arguments...) -> Vector{T}
 
 Call a Vulkan function that fills an array of `T`, leaving out its last two
-arguments, the count and the array.
+arguments, the count and the array. Functions that return a `VkResult` are
+checked like [`@vkcheck`](@ref) does; those that return nothing work too.
 
 ```julia
 devices = @vklist VkPhysicalDevice vkEnumeratePhysicalDevices(instance)
+families = @vklist VkQueueFamilyProperties vkGetPhysicalDeviceQueueFamilyProperties(physical_device)
 ```
 """
 macro vklist(T, call)
@@ -147,23 +149,119 @@ const ZEROS_16 = Tuple(zeros(UInt8, 16))
 function _vk_zero(::Type{T}) where {T}
     isbitstype(T) || throw(ArgumentError("cannot make a zeroed value of this type"))
     value = Ref{T}()
-    GC.@preserve value ccall(:memset, Ptr{Cvoid}, (Ptr{Cvoid}, Cint, Csize_t),
-                             Base.unsafe_convert(Ptr{T}, value), 0, sizeof(T))
+    ccall(:memset, Ptr{Cvoid}, (Ptr{Cvoid}, Cint, Csize_t), value, 0, sizeof(T))
     return value[]
 end
 
-# The value of a field that is given. A pointer field also takes the thing to
-# point at; whoever builds the structure keeps that alive (`GC.@preserve`)
-# until Vulkan has read it.
+# The value of a field that is given, other than a pointer.
 @inline _vk_field(::Type{T}, value::T) where {T} = value
 @inline _vk_field(::Type{T}, value) where {T} = convert(T, value)
-@inline _vk_field(::Type{T}, value::T) where {T<:Ptr} = value
-@inline _vk_field(::Type{T}, value::Ptr) where {T<:Ptr} = T(value)
-@inline _vk_field(::Type{T}, ::Nothing) where {T<:Ptr} = T(0)
-@inline _vk_field(::Type{T}, value::Vector) where {T<:Ptr} = isempty(value) ? T(0) : T(pointer(value))
-@inline _vk_field(::Type{T}, value::Base.RefValue{S}) where {T<:Ptr,S} =
-    T(Base.unsafe_convert(Ptr{S}, value))
-@inline _vk_field(::Type{T}, value::String) where {T<:Ptr} = T(pointer(value))
+
+"""
+    OpenWindows.VkStructRef{T} <: Ref{T}
+
+What [`@vkstruct`](@ref) makes: a Vulkan structure of type `T`, together with
+what its pointer fields point at. Pass it to a Vulkan function where that
+takes a pointer to a `T`, or give it to a pointer field of another
+`@vkstruct`. A vector of them is an array of `T`.
+
+Its pointer fields get their addresses when it is passed to C, the way `ccall`
+passes anything: what they point at is converted with `Base.cconvert`, that is
+kept alive until the call returns, and only then is it turned into addresses
+with `Base.unsafe_convert`. So nothing needs `GC.@preserve`.
+
+`s[]` is the structure as Vulkan last saw it, or as Vulkan filled it in, for a
+structure that a function writes to. Its pointers are not to be followed once
+the call has returned.
+"""
+struct VkStructRef{T,P<:Tuple} <: Ref{T}
+    value::Base.RefValue{T}     # where the structure is put together for C, and C writes to
+    pointees::P                 # what the pointer fields point at
+end
+VkStructRef(value::T, pointees::Tuple) where {T} = VkStructRef{T,typeof(pointees)}(Ref(value), pointees)
+Base.getindex(s::VkStructRef) = s.value[]
+
+# What field number `index` of a structure, of type `P`, points at: `P` is a
+# pointer, or a structure held by value that has pointers in it.
+struct _VkPointee{P,index,V}
+    value::V
+end
+_VkPointee{P,index}(value::V) where {P,index,V} = _VkPointee{P,index,V}(value)
+
+# Whether a field of type `T` holds an address, or a structure that does.
+_vk_has_pointers(::Type{T}) where {T} =
+    T <: Ptr || (isstructtype(T) && isconcretetype(T) && any(_vk_has_pointers, fieldtypes(T)))
+
+_vk_cconvert(pointee::_VkPointee{P,index}) where {P,index} = _VkPointee{P,index}(_vk_cconvert(P, pointee.value))
+_vk_cconvert(::Type{P}, value) where {P} = Base.cconvert(P, value)
+_vk_cconvert(::Type{P}, ::Nothing) where {P} = nothing
+
+_vk_unsafe_convert(pointee::_VkPointee{P}) where {P} = _vk_unsafe_convert(P, pointee.value)
+_vk_unsafe_convert(::Type{P}, converted) where {P} = Base.unsafe_convert(P, converted)
+_vk_unsafe_convert(::Type{P}, ::Nothing) where {P} = P(0)
+_vk_unsafe_convert(::Type{T}, value::T) where {T} = value     # given as it is, addresses and all
+
+# A structure held by value: given as a `@vkstruct`, it is converted as one,
+# and its own pointer fields are filled in.
+_vk_cconvert(::Type{T}, value::VkStructRef{T}) where {T} = Base.cconvert(Ptr{T}, value)
+
+# `value` with the address of what each pointee points at in its field:
+# `T(getfield(value, 1), <address>, getfield(value, 3), ...)`, written out.
+@generated function _vk_with_addresses(value::T, pointees::Tuple) where {T}
+    fields = Any[:(getfield(value, $i)) for i in 1:fieldcount(T)]
+    for (k, pointee) in enumerate(pointees.parameters)
+        fields[pointee.parameters[2]] = :(_vk_unsafe_convert(pointees[$k]))
+    end
+    return :($T($(fields...)))
+end
+
+# What `cconvert` makes of a `VkStructRef`, which is kept alive while C has
+# the structure: the structure, and what `cconvert` made of what each of its
+# pointer fields points at.
+struct _VkConvertedStruct{T,C<:Tuple}
+    value::Base.RefValue{T}
+    pointees::C
+end
+
+Base.cconvert(::Union{Type{Ptr{T}},Type{Ptr{Cvoid}}}, s::VkStructRef{T}) where {T} =
+    _VkConvertedStruct(s.value, map(_vk_cconvert, s.pointees))
+Base.cconvert(::Type{Ref{T}}, s::VkStructRef{T}) where {T} =
+    _VkConvertedStruct(s.value, map(_vk_cconvert, s.pointees))
+
+function Base.unsafe_convert(P::Union{Type{Ptr{T}},Type{Ptr{Cvoid}}}, converted::_VkConvertedStruct{T}) where {T}
+    _vk_fill!(converted)
+    return Base.unsafe_convert(P, converted.value)
+end
+
+# Put the addresses of what the pointer fields point at in the structure, and
+# return it.
+function _vk_fill!(converted::_VkConvertedStruct)
+    converted.value[] = _vk_with_addresses(converted.value[], converted.pointees)
+    return converted.value[]
+end
+
+_vk_unsafe_convert(::Type{T}, converted::_VkConvertedStruct{T}) where {T} = _vk_fill!(converted)
+
+# A vector of `VkStructRef`s, passed as an array of the structures: the array,
+# what `cconvert` made of it, and what it made of each structure.
+struct _VkConvertedArray{T,A,C}
+    array::Vector{T}
+    converted_array::A
+    structures::Vector{C}
+end
+
+function Base.cconvert(::Type{Ptr{T}}, structures::Vector{<:VkStructRef{T}}) where {T}
+    array = Vector{T}(undef, length(structures))
+    return _VkConvertedArray(array, Base.cconvert(Ptr{T}, array),
+                             map(structure -> Base.cconvert(Ptr{T}, structure), structures))
+end
+
+function Base.unsafe_convert(::Type{Ptr{T}}, converted::_VkConvertedArray{T}) where {T}
+    for i in eachindex(converted.array, converted.structures)
+        converted.array[i] = _vk_fill!(converted.structures[i])
+    end
+    return Base.unsafe_convert(Ptr{T}, converted.converted_array)
+end
 
 # VkBufferCreateInfo -> VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO
 function _vk_structure_type(T::DataType)
@@ -180,23 +278,47 @@ function _vk_structure_type(T::DataType)
 end
 
 """
-    OpenWindows.@vkstruct VkStructure(field = value, ...)
+    OpenWindows.@vkstruct VkStructure(field = value, ...) -> VkStructRef{VkStructure}
 
 Make a Vulkan structure from the fields that matter. Every field that is not
 given is zero (a null pointer, `VK_FALSE`, no flags), and `sType` is filled in
-from the name of the structure. Naming a field the structure does not have is
-an error when the code is compiled.
+from the name of the structure, for structures that have one; any structure of
+`LibVulkan` can be made. Naming a field the structure does not have is an error
+when the code is compiled. `LibVulkan` names the field `module` as `_module`.
 
-Values are converted to the type of their field. For a pointer field, the
-value may also be what to point at: a `Vector`, a `Ref`, or a `String` for a C
-string; `nothing` and an empty vector give a null pointer. The structure does
-not keep those alive. Wrap its use in `GC.@preserve`:
+The result is a [`VkStructRef`](@ref OpenWindows.VkStructRef), which is passed
+to Vulkan as it is, where a function takes a pointer to the structure.
+`s[]` is the structure itself.
+
+Values are converted to the type of their field. A pointer field takes what to
+point at, anything that `ccall` would pass as that pointer: a `Vector`, a
+`Ref`, a `String` for a C string, a `Vector{String}` for an array of them,
+another `@vkstruct` or a vector of them; `nothing` is a null pointer. A field
+that holds a structure with pointers in it, such as the `stage` of a
+`VkComputePipelineCreateInfo`, takes a `@vkstruct` of that structure. They are
+kept with the structure, and are kept alive whenever it is passed to C.
+A `Ptr` is used as it is, for what C owns, such as a handle or memory Vulkan
+has mapped; never give a pointer field `pointer(x)` of Julia's memory, as
+nothing would keep `x` alive.
 
 ```julia
-families = UInt32[0]
 info = @vkstruct VkBufferCreateInfo(size = 1024, usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                                    queueFamilyIndexCount = 1, pQueueFamilyIndices = families)
-buffer = GC.@preserve families @vkout VkBuffer vkCreateBuffer(device, Ref(info), C_NULL)
+                                    queueFamilyIndexCount = 1, pQueueFamilyIndices = UInt32[0])
+buffer = @vkout VkBuffer vkCreateBuffer(device, info, C_NULL)
+```
+
+What a field points at is part of the type of the result, so a field that
+points at one thing or another, such as `pNext = cond ? chain : nothing`, can
+only be dispatched on while running. Where that matters, as for `juliac --trim`,
+write two `@vkstruct`s, one in each branch.
+
+A structure that Vulkan fills in is read back with `[]`:
+
+```julia
+vulkan12 = @vkstruct VkPhysicalDeviceVulkan12Features()
+features = @vkstruct VkPhysicalDeviceFeatures2(pNext = vulkan12)
+vkGetPhysicalDeviceFeatures2(physical_device, features)
+vulkan12[].bufferDeviceAddress
 ```
 """
 macro vkstruct(call)
@@ -221,8 +343,15 @@ macro vkstruct(call)
         haskey(given, name) && error("`@vkstruct`: the field `", name, "` is given twice")
         given[name] = value
     end
+    # What pointer fields point at is kept apart, and only becomes addresses
+    # when the structure is passed to C. So is a structure held by value that
+    # has pointers, such as the `stage` of a `VkComputePipelineCreateInfo`.
+    pointees = Any[]
     values = map(fieldnames(T), fieldtypes(T)) do name, type
-        if haskey(given, name)
+        if haskey(given, name) && _vk_has_pointers(type)
+            push!(pointees, :(_VkPointee{$type,$(Base.fieldindex(T, name))}($(esc(given[name])))))
+            :(_vk_zero($type))
+        elseif haskey(given, name)
             :(_vk_field($type, $(esc(given[name]))))
         elseif name === :sType
             tag = _vk_structure_type(T)
@@ -233,7 +362,7 @@ macro vkstruct(call)
             :(_vk_zero($type))
         end
     end
-    return :($T($(values...)))
+    return :(VkStructRef($T($(values...)), ($(pointees...),)))
 end
 
 # --- Small conversions.
@@ -279,10 +408,15 @@ structure, which `VulkanCore` cannot spell out because one of them is a union.
 Fields that are not given are zero, which means: no resolve, the contents
 loaded and stored.
 
+A `Ref` to one, or a `Vector` of them, is passed where Vulkan takes a pointer
+to `VkRenderingAttachmentInfo`s:
+
 ```julia
-color = Ref(OpenWindows.RenderingAttachment(imageView = frame.view,
+color = OpenWindows.RenderingAttachment(imageView = frame.view,
     imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-    loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, clearValue = OpenWindows.clear_value(0, 0, 0)))
+    loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, clearValue = OpenWindows.clear_value(0, 0, 0))
+info = @vkstruct VkRenderingInfo(renderArea = area, layerCount = 1,
+    colorAttachmentCount = 1, pColorAttachments = Ref(color))
 ```
 """
 Base.@kwdef struct RenderingAttachment
@@ -299,43 +433,71 @@ Base.@kwdef struct RenderingAttachment
 end
 @assert sizeof(RenderingAttachment) == sizeof(VkRenderingAttachmentInfo)
 
+# The two are the same bytes. `cconvert` does for them what it does for a
+# `RenderingAttachment`; only the type of the address differs.
+struct _AsAttachmentInfo{C}
+    converted::C
+end
+Base.cconvert(::Type{Ptr{VkRenderingAttachmentInfo}}, attachment::Base.RefValue{RenderingAttachment}) =
+    _AsAttachmentInfo(Base.cconvert(Ptr{RenderingAttachment}, attachment))
+Base.cconvert(::Type{Ptr{VkRenderingAttachmentInfo}}, attachments::Vector{RenderingAttachment}) =
+    _AsAttachmentInfo(Base.cconvert(Ptr{RenderingAttachment}, attachments))
+Base.unsafe_convert(::Type{Ptr{VkRenderingAttachmentInfo}}, attachments::_AsAttachmentInfo) =
+    Ptr{VkRenderingAttachmentInfo}(Base.unsafe_convert(Ptr{RenderingAttachment}, attachments.converted))
+
 # --- Chains of structures.
 #
 # Features of a device are asked for with a chain of structures, each pointing
 # at the next. Applications give theirs by value; here they are copied into
-# memory that stays put, one block each, so that they can be changed (to turn
-# on what OpenWindows itself needs) and linked.
+# blocks of bytes, one each, so that they can be changed (to turn on what
+# OpenWindows itself needs) without knowing their types.
 
 function _chain_block(structure::T) where {T}
     (isbitstype(T) && fieldcount(T) >= 2 && fieldname(T, 1) === :sType && fieldname(T, 2) === :pNext) ||
         throw(ArgumentError("device features are Vulkan structures such as " *
             "`VkPhysicalDeviceVulkan12Features` or a `VkPhysicalDeviceFeatures`, not a `$T`"))
     block = Vector{UInt8}(undef, sizeof(T))
-    GC.@preserve block unsafe_store!(Ptr{T}(pointer(block)), structure)
+    ccall(:memcpy, Ptr{Cvoid}, (Ptr{Cvoid}, Ref{T}, Csize_t), block, structure, sizeof(T))
     return block
 end
 
-_chain_tag(block::Vector{UInt8}) = GC.@preserve block unsafe_load(Ptr{UInt32}(pointer(block)))
+# The number of type `T` at `offset` bytes into `block`.
+_chain_view(block::Vector{UInt8}, ::Type{T}, offset::Integer) where {T} =
+    reinterpret(T, view(block, offset + 1:offset + sizeof(T)))
+
+_chain_tag(block::Vector{UInt8}) = _chain_view(block, UInt32, 0)[1]
 
 # Set the feature `field` of the structure `T`, whose `sType` is `tag`, if the
 # chain has one. Returns whether it has.
 function _chain_enable!(chain::Vector{Vector{UInt8}}, tag::VkStructureType, ::Type{T}, field::Symbol) where {T}
     for block in chain
         _chain_tag(block) == UInt32(tag) || continue
-        offset = fieldoffset(T, Base.fieldindex(T, field))
-        GC.@preserve block unsafe_store!(Ptr{VkBool32}(pointer(block) + offset), VkBool32(VK_TRUE))
+        _chain_view(block, VkBool32, fieldoffset(T, Base.fieldindex(T, field)))[1] = VkBool32(VK_TRUE)
         return true
     end
     return false
 end
 
-# Point each block at the next. Returns the address of the first, for a
-# `pNext`; the chain must be kept alive while that is in use.
-function _chain_link!(chain::Vector{Vector{UInt8}})
-    next = fieldoffset(VkPhysicalDeviceFeatures2, 2)
-    for (i, block) in enumerate(chain)
-        after = i == length(chain) ? Ptr{Cvoid}(0) : Ptr{Cvoid}(pointer(chain[i + 1]))
-        GC.@preserve block unsafe_store!(Ptr{Ptr{Cvoid}}(pointer(block) + next), after)
+# The blocks, for the `pNext` of a structure: passed to C, each points at the
+# next, and the first is pointed at.
+struct _FeatureChain
+    blocks::Vector{Vector{UInt8}}
+end
+
+struct _ConvertedChain{C}
+    blocks::Vector{Vector{UInt8}}
+    converted::Vector{C}            # what `cconvert` made of each block
+end
+
+Base.cconvert(::Type{Ptr{Cvoid}}, chain::_FeatureChain) =
+    _ConvertedChain(chain.blocks, map(block -> Base.cconvert(Ptr{UInt8}, block), chain.blocks))
+
+function Base.unsafe_convert(::Type{Ptr{Cvoid}}, chain::_ConvertedChain)
+    next = fieldoffset(VkPhysicalDeviceFeatures2, 2)       # where `pNext` is in every one
+    after = Ptr{Cvoid}(0)
+    for i in reverse(eachindex(chain.blocks, chain.converted))
+        _chain_view(chain.blocks[i], Ptr{Cvoid}, next)[1] = after
+        after = Ptr{Cvoid}(Base.unsafe_convert(Ptr{UInt8}, chain.converted[i]))
     end
-    return isempty(chain) ? Ptr{Cvoid}(0) : Ptr{Cvoid}(pointer(chain[1]))
+    return after
 end

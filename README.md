@@ -566,15 +566,15 @@ the formats and the samples per pixel of the pass they are to draw in:
 using OpenWindows: @vkstruct, RenderingAttachment, clear_value
 
 # Four samples per pixel, resolved into the frame's image.
-color = Ref(RenderingAttachment(imageView = my_multisampled_view,
+color = RenderingAttachment(imageView = my_multisampled_view,
     imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
     resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT, resolveImageView = commands.view,
     resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
     loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-    clearValue = clear_value(0, 0, 0)))
-GC.@preserve color begin_pass!(commands, @vkstruct VkRenderingInfo(
+    clearValue = clear_value(0, 0, 0))
+begin_pass!(commands, @vkstruct VkRenderingInfo(
     renderArea = VkRect2D(VkOffset2D(0, 0), VkExtent2D(commands.width, commands.height)),
-    layerCount = 1, colorAttachmentCount = 1, pColorAttachments = color))
+    layerCount = 1, colorAttachmentCount = 1, pColorAttachments = Ref(color)))
 # ... your draws, with pipelines made for these formats and samples ...
 draw_gui!(commands; depth_format = VK_FORMAT_UNDEFINED, samples = VK_SAMPLE_COUNT_4_BIT)
 end_pass!(commands)
@@ -631,7 +631,7 @@ They are not exported; write `using OpenWindows: @vkcheck, @vkout, @vkstruct`.
 info = @vkstruct VkBufferCreateInfo(size = 1024, usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
 
 # A function that returns what it makes through its last argument.
-buffer = @vkout VkBuffer vkCreateBuffer(window.device, Ref(info), C_NULL)
+buffer = @vkout VkBuffer vkCreateBuffer(window.device, info, C_NULL)
 
 # A function that can fail: throws an error naming the function and the code.
 @vkcheck vkDeviceWaitIdle(window.device)
@@ -640,10 +640,40 @@ buffer = @vkout VkBuffer vkCreateBuffer(window.device, Ref(info), C_NULL)
 devices = OpenWindows.@vklist VkPhysicalDevice vkEnumeratePhysicalDevices(window.instance)
 ```
 
-A pointer field of `@vkstruct` also takes a `Vector`, a `Ref` or a `String` to
-point at. The structure only holds the address, so keep those alive with
-`GC.@preserve` until Vulkan has read them.
-[`examples/TriangleDemo`](../examples/TriangleDemo) is a complete application.
+`@vkstruct` gives a `Ref` to the structure, which is passed to Vulkan as it
+is; `info[]` is the structure. A pointer field takes what to point at, as
+`ccall` would: a `Vector`, a `Ref`, a `String`, a `Vector{String}`, or another
+`@vkstruct`. These stay with the structure, and become addresses only when it
+is passed to C, kept alive for the call, so no `GC.@preserve` is needed.
+`@vkstruct` works for any structure of `LibVulkan`, with or without an
+`sType`, such as a `VkSpecializationInfo`. The field `module` is named
+`_module` there, as `module` is a word of Julia's.
+
+The `vk...` functions are `ccall`s, and take the same: a `Ref`, a `Vector` or a
+`@vkstruct` goes straight where the function takes a pointer.
+
+```julia
+vkCmdPushConstants(commands.command_buffer, layout, VK_SHADER_STAGE_VERTEX_BIT,
+                   0, sizeof(constants), Ref(constants))
+vkUpdateDescriptorSets(window.device, length(writes), writes, 0, C_NULL)   # writes::Vector{<:VkStructRef}
+```
+
+Julia's memory is never given to C as a raw address, as from `pointer(x)`:
+nothing keeps `x` alive while C uses it. A `Ptr` is given as it is, which is
+right for what C owns: handles, function pointers, memory Vulkan has mapped.
+Copying to or from such memory is done the way `ccall` does it: `cconvert`
+the Julia side, and keep the result alive with `GC.@preserve` while its
+address is used.
+
+```julia
+mapped = @vkout Ptr{Cvoid} vkMapMemory(window.device, memory, 0, sizeof(data), 0)
+converted = Base.cconvert(Ptr{Float32}, data)                 # data::Vector{Float32}
+GC.@preserve converted unsafe_copyto!(Ptr{Float32}(mapped),
+    Base.unsafe_convert(Ptr{Float32}, converted), length(data))
+```
+
+`GPUBuffer` and `write_buffer!` do this for you.
+[`examples/TriangleDemo`](examples/TriangleDemo) is a complete application.
 
 ## Testing and precompiling
 

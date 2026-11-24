@@ -343,7 +343,7 @@ end
         extent = VkExtent3D(40, 20, 1), mipLevels = 1, arrayLayers = 1, samples = samples,
         tiling = VK_IMAGE_TILING_OPTIMAL, usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
         sharingMode = VK_SHARING_MODE_EXCLUSIVE, initialLayout = VK_IMAGE_LAYOUT_UNDEFINED)
-    image = @vkout VkImage vkCreateImage(device, Ref(info), C_NULL)
+    image = @vkout VkImage vkCreateImage(device, info, C_NULL)
     requirements = @vkout VkMemoryRequirements vkGetImageMemoryRequirements(device, image)
     memory = OpenWindows._allocate(g, requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
     @vkcheck vkBindImageMemory(device, image, memory, 0)
@@ -355,15 +355,16 @@ end
         OpenWindows._transition!(commands.command_buffer, image, 0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
-        color = Ref(RenderingAttachment(imageView = view,
+        color = RenderingAttachment(imageView = view,
             imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT, resolveImageView = commands.view,
             resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-            clearValue = clear_value(0, 0, 1)))
-        GC.@preserve color begin_pass!(commands, @vkstruct VkRenderingInfo(
+            clearValue = clear_value(0, 0, 1))
+        # A vector of attachments the first time, a `Ref` to one the second.
+        begin_pass!(commands, @vkstruct VkRenderingInfo(
             renderArea = VkRect2D(VkOffset2D(0, 0), VkExtent2D(commands.width, commands.height)),
-            layerCount = 1, colorAttachmentCount = 1, pColorAttachments = color))
+            layerCount = 1, colorAttachmentCount = 1, pColorAttachments = round == 1 ? [color] : Ref(color)))
         draw_gui!(commands; depth_format = VK_FORMAT_UNDEFINED, samples)
         end_pass!(commands)
         submit_commands!(commands)
@@ -378,6 +379,39 @@ end
     vkDestroyImageView(device, view, C_NULL)
     vkDestroyImage(device, image, C_NULL)
     vkFreeMemory(device, memory, C_NULL)
+    close(window)
+end
+
+@testset "@vkstruct: a structure held by value that has pointers" begin
+    # The `stage` of a compute pipeline is a whole `VkPipelineShaderStageCreateInfo`,
+    # whose own pointers must be filled in when the pipeline's structure is passed.
+    window = headless(size = (8, 8))
+    device = window.device
+    code = glsl"""
+        #version 450
+        layout(local_size_x = 1) in;
+        layout(constant_id = 0) const uint N = 1;
+        void main() {}
+        """comp
+    shader = @vkout VkShaderModule vkCreateShaderModule(device,
+        @vkstruct(VkShaderModuleCreateInfo(codeSize = sizeof(code), pCode = code)), C_NULL)
+    layout = @vkout VkPipelineLayout vkCreatePipelineLayout(device, @vkstruct(VkPipelineLayoutCreateInfo()), C_NULL)
+    info = @vkstruct VkComputePipelineCreateInfo(layout = layout,
+        stage = @vkstruct(VkPipelineShaderStageCreateInfo(stage = VK_SHADER_STAGE_COMPUTE_BIT,
+            _module = shader, pName = "main",
+            pSpecializationInfo = @vkstruct(VkSpecializationInfo(mapEntryCount = 1,
+                pMapEntries = Ref(VkSpecializationMapEntry(0, 0, 4)), dataSize = 4, pData = Ref(UInt32(7)))))))
+    converted = Base.cconvert(Ptr{VkComputePipelineCreateInfo}, info)
+    GC.@preserve converted begin
+        stage = unsafe_load(Base.unsafe_convert(Ptr{VkComputePipelineCreateInfo}, converted)).stage
+        @test unsafe_string(stage.pName) == "main"
+        @test unsafe_load(Ptr{UInt32}(unsafe_load(stage.pSpecializationInfo).pData)) == 7
+    end
+    pipeline = @vkout VkPipeline vkCreateComputePipelines(device, C_NULL, 1, info, C_NULL)
+    @test pipeline != C_NULL
+    vkDestroyPipeline(device, pipeline, C_NULL)
+    vkDestroyPipelineLayout(device, layout, C_NULL)
+    vkDestroyShaderModule(device, shader, C_NULL)
     close(window)
 end
 

@@ -65,7 +65,7 @@ export open_window, begin_drawing!, done_drawing!, Commands, begin_commands!, be
        pixel_rect, relative_rect, fit_text,
        Rows, row!, inset, cut_top, cut_bottom, cut_left, cut_right, split_columns, split_rows
 
-public @vkcheck, @vkout, @vklist, @vkstruct, vulkan_result_name, RenderingAttachment, clear_value,
+public @vkcheck, @vkout, @vklist, @vkstruct, VkStructRef, vulkan_result_name, RenderingAttachment, clear_value,
        device_extension_names, PlatformError, HEADLESS, SOFTWARE, FRAME_LIMIT
 
 include("namespaced_enum.jl")

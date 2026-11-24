@@ -226,13 +226,13 @@ end
 function _allocate(g::Graphics, requirements::VkMemoryRequirements, flags)
     info = @vkstruct VkMemoryAllocateInfo(allocationSize = requirements.size,
         memoryTypeIndex = _memory_type(g.physical_device, requirements.memoryTypeBits, flags))
-    return @vkout VkDeviceMemory vkAllocateMemory(g.device, Ref(info), C_NULL)
+    return @vkout VkDeviceMemory vkAllocateMemory(g.device, info, C_NULL)
 end
 
 function HostBuffer(g::Graphics, size::Integer, usage)
     device = g.device
     info = @vkstruct VkBufferCreateInfo(size = size, usage = usage, sharingMode = VK_SHARING_MODE_EXCLUSIVE)
-    buffer = @vkout VkBuffer vkCreateBuffer(device, Ref(info), C_NULL)
+    buffer = @vkout VkBuffer vkCreateBuffer(device, info, C_NULL)
     memory = C_NULL
     try
         requirements = @vkout VkMemoryRequirements vkGetBufferMemoryRequirements(device, buffer)
@@ -247,6 +247,7 @@ function HostBuffer(g::Graphics, size::Integer, usage)
     end
 end
 
+# Copy the elements of `source` to mapped memory, starting at `destination`.
 function _destroy(buffer::GPUBuffer)
     buffer.open || return nothing
     buffer.open = false
@@ -279,7 +280,7 @@ end
 function _create_view(g::Graphics, image::VkImage, format::VkFormat, aspect; levels::Integer = 1)
     info = @vkstruct VkImageViewCreateInfo(image = image, viewType = VK_IMAGE_VIEW_TYPE_2D,
         format = format, subresourceRange = VkImageSubresourceRange(aspect, 0, levels, 0, 1))
-    return @vkout VkImageView vkCreateImageView(g.device, Ref(info), C_NULL)
+    return @vkout VkImageView vkCreateImageView(g.device, info, C_NULL)
 end
 
 # Returns (image, memory, view).
@@ -290,7 +291,7 @@ function _create_image(g::Graphics, format::VkFormat, width::Integer, height::In
         extent = VkExtent3D(width, height, 1), mipLevels = levels, arrayLayers = 1,
         samples = VK_SAMPLE_COUNT_1_BIT, tiling = VK_IMAGE_TILING_OPTIMAL, usage = usage,
         sharingMode = VK_SHARING_MODE_EXCLUSIVE, initialLayout = VK_IMAGE_LAYOUT_UNDEFINED)
-    image = @vkout VkImage vkCreateImage(device, Ref(info), C_NULL)
+    image = @vkout VkImage vkCreateImage(device, info, C_NULL)
     memory = C_NULL
     try
         requirements = @vkout VkMemoryRequirements vkGetImageMemoryRequirements(device, image)
@@ -364,27 +365,21 @@ function _create_instance!(g::Graphics, title::String, extensions::Vector{String
     entry, exclusive = _bundled_driver(software)
     direct = entry != C_NULL && "VK_LUNARG_direct_driver_loading" in offered
     direct && push!(extensions, "VK_LUNARG_direct_driver_loading")
-    driver = Ref(@vkstruct VkDirectDriverLoadingInfoLUNARG(pfnGetInstanceProcAddr = entry))
+    drivers = @vkstruct VkDirectDriverLoadingListLUNARG(driverCount = 1,
+        pDrivers = @vkstruct(VkDirectDriverLoadingInfoLUNARG(pfnGetInstanceProcAddr = entry)),
+        mode = exclusive ? VK_DIRECT_DRIVER_LOADING_MODE_EXCLUSIVE_LUNARG :
+                           VK_DIRECT_DRIVER_LOADING_MODE_INCLUSIVE_LUNARG)
     loader_version = @vkout UInt32 vkEnumerateInstanceVersion()
     loader_version >= BASELINE_VERSION || error("OpenWindows needs Vulkan 1.3; the Vulkan loader " *
         "on this system is of version " * _vk_version_text(loader_version) * ".")
     g.api_version = min(loader_version, version)
-    engine = "OpenWindows"
-    layer_names = map(pointer, layers)
-    extension_names = map(pointer, extensions)
-    application = Ref(@vkstruct VkApplicationInfo(pApplicationName = title,
-        applicationVersion = _vk_version(0, 1), pEngineName = engine,
-        engineVersion = _vk_version(0, 1), apiVersion = g.api_version))
-    GC.@preserve title engine layers extensions layer_names extension_names application driver begin
-        drivers = Ref(@vkstruct VkDirectDriverLoadingListLUNARG(driverCount = 1, pDrivers = driver,
-            mode = exclusive ? VK_DIRECT_DRIVER_LOADING_MODE_EXCLUSIVE_LUNARG :
-                               VK_DIRECT_DRIVER_LOADING_MODE_INCLUSIVE_LUNARG))
-        info = @vkstruct VkInstanceCreateInfo(flags = flags, pApplicationInfo = application,
-            pNext = direct ? drivers : nothing,
-            enabledLayerCount = length(layers), ppEnabledLayerNames = layer_names,
-            enabledExtensionCount = length(extensions), ppEnabledExtensionNames = extension_names)
-        g.instance = GC.@preserve drivers @vkout VkInstance vkCreateInstance(Ref(info), C_NULL)
-    end
+    application = @vkstruct VkApplicationInfo(pApplicationName = title,
+        applicationVersion = _vk_version(0, 1), pEngineName = "OpenWindows",
+        engineVersion = _vk_version(0, 1), apiVersion = g.api_version)
+    # Two calls rather than `pNext = direct ? drivers : nothing`, which would
+    # leave the type of the structure to be found out while running.
+    g.instance = direct ? _vk_create_instance(drivers, flags, application, layers, extensions) :
+                          _vk_create_instance(nothing, flags, application, layers, extensions)
     if debug
         # Functions of extensions are looked up; the loader does not export them.
         create = vkGetInstanceProcAddr(g.instance, "vkCreateDebugUtilsMessengerEXT")
@@ -397,11 +392,19 @@ function _create_instance!(g::Graphics, title::String, extensions::Vector{String
                 (UInt32, UInt32, Ptr{VkDebugUtilsMessengerCallbackDataEXT}, Ptr{Cvoid})))
         messenger = Ref{VkDebugUtilsMessengerEXT}(C_NULL)
         create == C_NULL || _vk_checked(
-            vkCreateDebugUtilsMessengerEXT(g.instance, Ref(info), C_NULL, messenger, create),
+            vkCreateDebugUtilsMessengerEXT(g.instance, info, C_NULL, messenger, create),
             "vkCreateDebugUtilsMessengerEXT")
         g.messenger = messenger[]
     end
     return
+end
+
+function _vk_create_instance(next, flags::Integer, application::VkStructRef{VkApplicationInfo},
+                             layers::Vector{String}, extensions::Vector{String})
+    info = @vkstruct VkInstanceCreateInfo(flags = flags, pApplicationInfo = application, pNext = next,
+        enabledLayerCount = length(layers), ppEnabledLayerNames = layers,
+        enabledExtensionCount = length(extensions), ppEnabledExtensionNames = extensions)
+    return @vkout VkInstance vkCreateInstance(info, C_NULL)
 end
 
 # Which of several usable devices is used: the highest.
@@ -478,14 +481,14 @@ const SINGLE_FEATURE_STRUCTURES = (
 )
 
 # Whether the feature `name` is set in a feature structure.
-_has_feature(features::Base.RefValue{T}, name::Symbol) where {T} = GC.@preserve features unsafe_load(
-    Ptr{VkBool32}(Base.unsafe_convert(Ptr{T}, features)) + fieldoffset(T, Base.fieldindex(T, name))) != 0
+_has_feature(features::T, name::Symbol) where {T} = getfield(features, Base.fieldindex(T, name))::VkBool32 != 0
 
 # The same structure with the feature `name` set.
 function _with_feature(features::T, name::Symbol) where {T}
     changed = Ref(features)
-    GC.@preserve changed unsafe_store!(
-        Ptr{VkBool32}(Base.unsafe_convert(Ptr{T}, changed)) + fieldoffset(T, Base.fieldindex(T, name)),
+    converted = Base.cconvert(Ptr{T}, changed)
+    GC.@preserve converted unsafe_store!(
+        Ptr{VkBool32}(Base.unsafe_convert(Ptr{T}, converted) + fieldoffset(T, Base.fieldindex(T, name))),
         VkBool32(VK_TRUE))
     return changed[]
 end
@@ -496,23 +499,18 @@ function _baseline_missing(physical_device::VkPhysicalDevice)
     properties.apiVersion >= BASELINE_VERSION ||
         return ["Vulkan 1.3 (it has " * _vk_version_text(properties.apiVersion) * ")"]
     missing_features = String[]
-    features13 = Ref(@vkstruct VkPhysicalDeviceVulkan13Features())
-    GC.@preserve features13 begin
-        features12 = Ref(@vkstruct VkPhysicalDeviceVulkan12Features(pNext = features13))
-        GC.@preserve features12 begin
-            features = Ref(@vkstruct VkPhysicalDeviceFeatures2(pNext = features12))
-            vkGetPhysicalDeviceFeatures2(physical_device, features)
-            basic = Ref(features[].features)
-            for name in BASELINE_10
-                _has_feature(basic, name) || push!(missing_features, String(name))
-            end
-            for name in BASELINE_12
-                _has_feature(features12, name) || push!(missing_features, String(name))
-            end
-            for name in BASELINE_13
-                _has_feature(features13, name) || push!(missing_features, String(name))
-            end
-        end
+    features13 = @vkstruct VkPhysicalDeviceVulkan13Features()
+    features12 = @vkstruct VkPhysicalDeviceVulkan12Features(pNext = features13)
+    features = @vkstruct VkPhysicalDeviceFeatures2(pNext = features12)
+    vkGetPhysicalDeviceFeatures2(physical_device, features)
+    for name in BASELINE_10
+        _has_feature(features[].features, name) || push!(missing_features, String(name))
+    end
+    for name in BASELINE_12
+        _has_feature(features12[], name) || push!(missing_features, String(name))
+    end
+    for name in BASELINE_13
+        _has_feature(features13[], name) || push!(missing_features, String(name))
     end
     return missing_features
 end
@@ -603,9 +601,9 @@ function _create_device(physical_device::VkPhysicalDevice, family::Integer,
         features = _with_feature(features, name)
     end
     UInt32(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) in tags ||
-        push!(chain, _chain_block(@vkstruct VkPhysicalDeviceVulkan12Features()))
+        push!(chain, _chain_block((@vkstruct VkPhysicalDeviceVulkan12Features())[]))
     UInt32(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES) in tags ||
-        push!(chain, _chain_block(@vkstruct VkPhysicalDeviceVulkan13Features()))
+        push!(chain, _chain_block((@vkstruct VkPhysicalDeviceVulkan13Features())[]))
     for name in BASELINE_12
         _chain_enable!(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
                        VkPhysicalDeviceVulkan12Features, name)
@@ -614,25 +612,17 @@ function _create_device(physical_device::VkPhysicalDevice, family::Integer,
         _chain_enable!(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
                        VkPhysicalDeviceVulkan13Features, name)
     end
-    priorities = Float32[1]
-    extension_names = map(pointer, extensions)
-    enabled = Ref(features)
-    GC.@preserve priorities extensions extension_names enabled chain begin
-        queue = Ref(@vkstruct VkDeviceQueueCreateInfo(queueFamilyIndex = family, queueCount = 1,
-                                                      pQueuePriorities = priorities))
-        GC.@preserve queue begin
-            info = @vkstruct VkDeviceCreateInfo(queueCreateInfoCount = 1, pQueueCreateInfos = queue,
-                enabledExtensionCount = length(extensions), ppEnabledExtensionNames = extension_names,
-                pEnabledFeatures = enabled, pNext = _chain_link!(chain))
-            return @vkout VkDevice vkCreateDevice(physical_device, Ref(info), C_NULL)
-        end
-    end
+    queue = @vkstruct VkDeviceQueueCreateInfo(queueFamilyIndex = family, queueCount = 1,
+                                              pQueuePriorities = Float32[1])
+    info = @vkstruct VkDeviceCreateInfo(queueCreateInfoCount = 1, pQueueCreateInfos = queue,
+        enabledExtensionCount = length(extensions), ppEnabledExtensionNames = extensions,
+        pEnabledFeatures = Ref(features), pNext = _FeatureChain(chain))
+    return @vkout VkDevice vkCreateDevice(physical_device, info, C_NULL)
 end
 
 # What a pipeline is told instead of a render pass: the formats it draws to.
-# The result points at `color_format`.
-_pipeline_rendering(color_format::Base.RefValue{VkFormat}, depth_format::VkFormat, stencil_format::VkFormat) =
-    @vkstruct VkPipelineRenderingCreateInfo(colorAttachmentCount = 1, pColorAttachmentFormats = color_format,
+_pipeline_rendering(color_format::VkFormat, depth_format::VkFormat, stencil_format::VkFormat) =
+    @vkstruct VkPipelineRenderingCreateInfo(colorAttachmentCount = 1, pColorAttachmentFormats = Ref(color_format),
         depthAttachmentFormat = depth_format, stencilAttachmentFormat = stencil_format)
 
 # ---------------------------------------------------------------------------
@@ -643,22 +633,21 @@ const GUI_FRAGMENT_SHADER = @glsl_file "shaders/gui.frag"
 
 function _load_shader(device::VkDevice, code::Vector{UInt32})
     info = @vkstruct VkShaderModuleCreateInfo(codeSize = sizeof(code), pCode = code)
-    return GC.@preserve code @vkout VkShaderModule vkCreateShaderModule(device, Ref(info), C_NULL)
+    return @vkout VkShaderModule vkCreateShaderModule(device, info, C_NULL)
 end
 
 function _create_gui_pipeline(device::VkDevice, layout::VkPipelineLayout, color_format::VkFormat,
                               depth_format::VkFormat, stencil_format::VkFormat,
                               samples::VkSampleCountFlagBits)
     vertex = _load_shader(device, GUI_VERTEX_SHADER)
-    fragment = C_NULL
+    fragment = VkShaderModule(C_NULL)
     try
         fragment = _load_shader(device, GUI_FRAGMENT_SHADER)
-        entry = "main"
         stages = [
             @vkstruct(VkPipelineShaderStageCreateInfo(stage = VK_SHADER_STAGE_VERTEX_BIT,
-                                                      _module = vertex, pName = entry)),
+                                                      _module = vertex, pName = "main")),
             @vkstruct(VkPipelineShaderStageCreateInfo(stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-                                                      _module = fragment, pName = entry)),
+                                                      _module = fragment, pName = "main")),
         ]
         bindings = [VkVertexInputBindingDescription(0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX)]
         attributes = [
@@ -667,47 +656,38 @@ function _create_gui_pipeline(device::VkDevice, layout::VkPipelineLayout, color_
             VkVertexInputAttributeDescription(2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, fieldoffset(Vertex, 5)),
         ]
         # Premultiplied-alpha "over" blending.
-        blend_attachment = Ref(@vkstruct VkPipelineColorBlendAttachmentState(blendEnable = true,
+        blend_attachment = @vkstruct VkPipelineColorBlendAttachmentState(blendEnable = true,
             srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
             dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, colorBlendOp = VK_BLEND_OP_ADD,
             srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
             dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, alphaBlendOp = VK_BLEND_OP_ADD,
             colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                             VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT))
+                             VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT)
         dynamic_states = [VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR]
-        color = Ref(color_format)
-        GC.@preserve entry stages bindings attributes blend_attachment dynamic_states color begin
-            rendering = Ref(_pipeline_rendering(color, depth_format, stencil_format))
-            vertex_input = Ref(@vkstruct VkPipelineVertexInputStateCreateInfo(
+        info = @vkstruct VkGraphicsPipelineCreateInfo(
+            pNext = _pipeline_rendering(color_format, depth_format, stencil_format),
+            stageCount = length(stages), pStages = stages,
+            pVertexInputState = @vkstruct(VkPipelineVertexInputStateCreateInfo(
                 vertexBindingDescriptionCount = length(bindings), pVertexBindingDescriptions = bindings,
                 vertexAttributeDescriptionCount = length(attributes),
-                pVertexAttributeDescriptions = attributes))
-            input_assembly = Ref(@vkstruct VkPipelineInputAssemblyStateCreateInfo(
-                topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST))
+                pVertexAttributeDescriptions = attributes)),
+            pInputAssemblyState = @vkstruct(VkPipelineInputAssemblyStateCreateInfo(
+                topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST)),
             # Viewport and scissor are dynamic; only their counts are fixed here.
-            viewport = Ref(@vkstruct VkPipelineViewportStateCreateInfo(viewportCount = 1, scissorCount = 1))
-            rasterization = Ref(@vkstruct VkPipelineRasterizationStateCreateInfo(
+            pViewportState = @vkstruct(VkPipelineViewportStateCreateInfo(viewportCount = 1, scissorCount = 1)),
+            pRasterizationState = @vkstruct(VkPipelineRasterizationStateCreateInfo(
                 polygonMode = VK_POLYGON_MODE_FILL, cullMode = VK_CULL_MODE_NONE,
-                frontFace = VK_FRONT_FACE_CLOCKWISE, lineWidth = 1))
-            multisample = Ref(@vkstruct VkPipelineMultisampleStateCreateInfo(
-                rasterizationSamples = samples, minSampleShading = 1))
-            depth_stencil = Ref(@vkstruct VkPipelineDepthStencilStateCreateInfo(
-                depthCompareOp = VK_COMPARE_OP_ALWAYS, maxDepthBounds = 1))
-            blend = Ref(@vkstruct VkPipelineColorBlendStateCreateInfo(logicOp = VK_LOGIC_OP_COPY,
-                attachmentCount = 1, pAttachments = blend_attachment))
-            dynamic = Ref(@vkstruct VkPipelineDynamicStateCreateInfo(
-                dynamicStateCount = length(dynamic_states), pDynamicStates = dynamic_states))
-            GC.@preserve rendering vertex_input input_assembly viewport rasterization multisample depth_stencil blend dynamic begin
-                info = @vkstruct VkGraphicsPipelineCreateInfo(pNext = rendering,
-                    stageCount = length(stages), pStages = stages,
-                    pVertexInputState = vertex_input, pInputAssemblyState = input_assembly,
-                    pViewportState = viewport, pRasterizationState = rasterization,
-                    pMultisampleState = multisample, pDepthStencilState = depth_stencil,
-                    pColorBlendState = blend, pDynamicState = dynamic,
-                    layout = layout, basePipelineIndex = -1)
-                return @vkout VkPipeline vkCreateGraphicsPipelines(device, C_NULL, 1, Ref(info), C_NULL)
-            end
-        end
+                frontFace = VK_FRONT_FACE_CLOCKWISE, lineWidth = 1)),
+            pMultisampleState = @vkstruct(VkPipelineMultisampleStateCreateInfo(
+                rasterizationSamples = samples, minSampleShading = 1)),
+            pDepthStencilState = @vkstruct(VkPipelineDepthStencilStateCreateInfo(
+                depthCompareOp = VK_COMPARE_OP_ALWAYS, maxDepthBounds = 1)),
+            pColorBlendState = @vkstruct(VkPipelineColorBlendStateCreateInfo(logicOp = VK_LOGIC_OP_COPY,
+                attachmentCount = 1, pAttachments = blend_attachment)),
+            pDynamicState = @vkstruct(VkPipelineDynamicStateCreateInfo(
+                dynamicStateCount = length(dynamic_states), pDynamicStates = dynamic_states)),
+            layout = layout, basePipelineIndex = -1)
+        return @vkout VkPipeline vkCreateGraphicsPipelines(device, C_NULL, 1, info, C_NULL)
     finally
         vkDestroyShaderModule(device, vertex, C_NULL)
         vkDestroyShaderModule(device, fragment, C_NULL)
@@ -733,17 +713,15 @@ function _create_gui_objects!(g::Graphics, family::Integer, color_format::VkForm
     device = g.device
     info = @vkstruct VkCommandPoolCreateInfo(queueFamilyIndex = family,
         flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT)
-    g.command_pool = @vkout VkCommandPool vkCreateCommandPool(device, Ref(info), C_NULL)
+    g.command_pool = @vkout VkCommandPool vkCreateCommandPool(device, info, C_NULL)
     _create_frame_slots!(g)
     _create_texture_set!(g)
 
     # The interface draws from the same array of textures as the scene.
-    layouts = Ref(g.texture_layout)
-    constants = Ref(VkPushConstantRange(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 24))
-    info = @vkstruct VkPipelineLayoutCreateInfo(setLayoutCount = 1, pSetLayouts = layouts,
-        pushConstantRangeCount = 1, pPushConstantRanges = constants)
-    g.gui_layout = GC.@preserve layouts constants @vkout VkPipelineLayout vkCreatePipelineLayout(
-        device, Ref(info), C_NULL)
+    info = @vkstruct VkPipelineLayoutCreateInfo(setLayoutCount = 1, pSetLayouts = Ref(g.texture_layout),
+        pushConstantRangeCount = 1, pPushConstantRanges =
+            Ref(VkPushConstantRange(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 24)))
+    g.gui_layout = @vkout VkPipelineLayout vkCreatePipelineLayout(device, info, C_NULL)
     # For the window's own pass.
     _gui_pipeline!(g, color_format, depth_format, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT)
     return
@@ -761,44 +739,36 @@ const MAX_TEXTURES = 4096
 # uses may be empty or stale.
 function _create_texture_set!(g::Graphics)
     device = g.device
-    limits = Ref(@vkstruct VkPhysicalDeviceVulkan12Properties())
-    GC.@preserve limits begin
-        properties = Ref(@vkstruct VkPhysicalDeviceProperties2(pNext = limits))
-        vkGetPhysicalDeviceProperties2(g.physical_device, properties)
-        g.max_anisotropy = properties[].properties.limits.maxSamplerAnisotropy
-    end
+    limits = @vkstruct VkPhysicalDeviceVulkan12Properties()
+    properties = @vkstruct VkPhysicalDeviceProperties2(pNext = limits)
+    vkGetPhysicalDeviceProperties2(g.physical_device, properties)
+    g.max_anisotropy = properties[].properties.limits.maxSamplerAnisotropy
     g.texture_capacity = Int(min(MAX_TEXTURES,
         limits[].maxPerStageDescriptorUpdateAfterBindSamplers,
         limits[].maxPerStageDescriptorUpdateAfterBindSampledImages,
         limits[].maxDescriptorSetUpdateAfterBindSamplers,
         limits[].maxDescriptorSetUpdateAfterBindSampledImages))
-    binding = Ref(@vkstruct VkDescriptorSetLayoutBinding(binding = 0,
+    binding = @vkstruct VkDescriptorSetLayoutBinding(binding = 0,
         descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-        descriptorCount = g.texture_capacity, stageFlags = VK_SHADER_STAGE_ALL))
+        descriptorCount = g.texture_capacity, stageFlags = VK_SHADER_STAGE_ALL)
     flags = Ref(_flags(VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT) |
                 _flags(VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT) |
                 _flags(VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT))
-    GC.@preserve binding flags begin
-        binding_flags = Ref(@vkstruct VkDescriptorSetLayoutBindingFlagsCreateInfo(
-            bindingCount = 1, pBindingFlags = flags))
-        GC.@preserve binding_flags begin
-            info = @vkstruct VkDescriptorSetLayoutCreateInfo(pNext = binding_flags,
-                flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT,
-                bindingCount = 1, pBindings = binding)
-            g.texture_layout = @vkout VkDescriptorSetLayout vkCreateDescriptorSetLayout(device, Ref(info), C_NULL)
-        end
-    end
-    sizes = Ref(VkDescriptorPoolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, g.texture_capacity))
+    info = @vkstruct VkDescriptorSetLayoutCreateInfo(
+        pNext = @vkstruct(VkDescriptorSetLayoutBindingFlagsCreateInfo(bindingCount = 1, pBindingFlags = flags)),
+        flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT,
+        bindingCount = 1, pBindings = binding)
+    g.texture_layout = @vkout VkDescriptorSetLayout vkCreateDescriptorSetLayout(device, info, C_NULL)
     info = @vkstruct VkDescriptorPoolCreateInfo(flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT,
-        maxSets = 1, poolSizeCount = 1, pPoolSizes = sizes)
-    g.texture_pool = GC.@preserve sizes @vkout VkDescriptorPool vkCreateDescriptorPool(device, Ref(info), C_NULL)
-    layouts = Ref(g.texture_layout)
+        maxSets = 1, poolSizeCount = 1,
+        pPoolSizes = Ref(VkDescriptorPoolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, g.texture_capacity)))
+    g.texture_pool = @vkout VkDescriptorPool vkCreateDescriptorPool(device, info, C_NULL)
     info = @vkstruct VkDescriptorSetAllocateInfo(descriptorPool = g.texture_pool,
-        descriptorSetCount = 1, pSetLayouts = layouts)
-    g.texture_set = GC.@preserve layouts @vkout VkDescriptorSet vkAllocateDescriptorSets(device, Ref(info))
+        descriptorSetCount = 1, pSetLayouts = Ref(g.texture_layout))
+    g.texture_set = @vkout VkDescriptorSet vkAllocateDescriptorSets(device, info)
     info = @vkstruct VkCommandBufferAllocateInfo(commandPool = g.command_pool,
         level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, commandBufferCount = 1)
-    g.upload_commands = @vkout VkCommandBuffer vkAllocateCommandBuffers(device, Ref(info))
+    g.upload_commands = @vkout VkCommandBuffer vkAllocateCommandBuffers(device, info)
     return
 end
 
@@ -817,7 +787,7 @@ function _texture_sampler!(g::Graphics, linear::Bool, repeat::Bool, mipmaps::Boo
         anisotropyEnable = anisotropy > 1, maxAnisotropy = anisotropy,
         compareOp = VK_COMPARE_OP_ALWAYS, maxLod = mipmaps ? 1000.0f0 : 0.0f0,
         borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE)
-    sampler = @vkout VkSampler vkCreateSampler(g.device, Ref(info), C_NULL)
+    sampler = @vkout VkSampler vkCreateSampler(g.device, info, C_NULL)
     g.texture_samplers[key] = sampler
     return sampler
 end
@@ -831,11 +801,8 @@ function _run_commands(record::F, g::Graphics) where {F}
         _begin_commands(cmd)
         record(cmd)
         @vkcheck vkEndCommandBuffer(cmd)
-        commands = Ref(cmd)
-        GC.@preserve commands begin
-            info = @vkstruct VkSubmitInfo(commandBufferCount = 1, pCommandBuffers = commands)
-            @vkcheck vkQueueSubmit(g.queue, 1, Ref(info), C_NULL)
-        end
+        info = @vkstruct VkSubmitInfo(commandBufferCount = 1, pCommandBuffers = Ref(cmd))
+        @vkcheck vkQueueSubmit(g.queue, 1, info, C_NULL)
         done = true
     finally
         # Also after a failure: nothing the commands use is let go of while
@@ -854,7 +821,7 @@ function _fill_texture!(g::Graphics, image::VkImage, width::Int, height::Int, le
     _append_rgba!(bytes, pixels)
     staging = HostBuffer(g, length(bytes), VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
     try
-        GC.@preserve bytes unsafe_copyto!(Ptr{UInt8}(staging.pointer), pointer(bytes), length(bytes))
+        _copy_to_mapped!(staging.pointer, bytes)
         _run_commands(g) do cmd
             transfer = VK_PIPELINE_STAGE_TRANSFER_BIT
             _transition!(cmd, image, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -911,13 +878,10 @@ end
 
 # Make the image what shaders see at `index` in the array of textures.
 function _write_texture!(g::Graphics, index::Integer, view::VkImageView, sampler::VkSampler)
-    image_info = Ref(VkDescriptorImageInfo(sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL))
-    GC.@preserve image_info begin
-        write = @vkstruct VkWriteDescriptorSet(dstSet = g.texture_set, dstBinding = 0,
-            dstArrayElement = index, descriptorCount = 1,
-            descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, pImageInfo = image_info)
-        vkUpdateDescriptorSets(g.device, 1, Ref(write), 0, C_NULL)
-    end
+    write = @vkstruct VkWriteDescriptorSet(dstSet = g.texture_set, dstBinding = 0,
+        dstArrayElement = index, descriptorCount = 1, descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo = Ref(VkDescriptorImageInfo(sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)))
+    vkUpdateDescriptorSets(g.device, 1, write, 0, C_NULL)
     return
 end
 
@@ -1033,17 +997,17 @@ function _create_swapchain(w, width::Int, height::Int, old::VkSwapchainKHR)
         imageExtent = extent, imageArrayLayers = 1, imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
         imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, preTransform = capabilities.currentTransform,
         compositeAlpha = alpha, presentMode = present_mode, clipped = true, oldSwapchain = old)
-    return @vkout VkSwapchainKHR vkCreateSwapchainKHR(g.device, Ref(info), C_NULL)
+    return @vkout VkSwapchainKHR vkCreateSwapchainKHR(g.device, info, C_NULL)
 end
 
 function _create_semaphore(device::VkDevice)
     info = @vkstruct VkSemaphoreCreateInfo()
-    return @vkout VkSemaphore vkCreateSemaphore(device, Ref(info), C_NULL)
+    return @vkout VkSemaphore vkCreateSemaphore(device, info, C_NULL)
 end
 
 function _create_fence(device::VkDevice)
     info = @vkstruct VkFenceCreateInfo(flags = VK_FENCE_CREATE_SIGNALED_BIT)
-    return @vkout VkFence vkCreateFence(device, Ref(info), C_NULL)
+    return @vkout VkFence vkCreateFence(device, info, C_NULL)
 end
 
 # Build a target of exactly `width` x `height`, or return `nothing` when the
@@ -1162,7 +1126,7 @@ function _transition!(cmd::VkCommandBuffer, image::VkImage, from_access, to_acce
         oldLayout = from_layout, newLayout = to_layout,
         srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         image = image, subresourceRange = VkImageSubresourceRange(aspect, level, levels, 0, 1))
-    vkCmdPipelineBarrier(cmd, from_stage, to_stage, 0, 0, C_NULL, 0, C_NULL, 1, Ref(barrier))
+    vkCmdPipelineBarrier(cmd, from_stage, to_stage, 0, 0, C_NULL, 0, C_NULL, 1, barrier)
     return
 end
 
@@ -1211,12 +1175,13 @@ function _upload_images!(w, slot::FrameSlot)
         staging = slot.image_staging = HostBuffer(g, max(4 * width * height, 4096),
                                                   VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
     end
-    bytes = w.image_bytes
     destination = Ptr{UInt8}(staging.pointer)
-    GC.@preserve bytes for (image, (x, y)) in zip(w.frame_images, w.image_places)
-        for row in 0:image.height - 1
+    bytes = Base.cconvert(Ptr{UInt8}, w.image_bytes)
+    GC.@preserve bytes begin
+        source = Base.unsafe_convert(Ptr{UInt8}, bytes)
+        for (image, (x, y)) in zip(w.frame_images, w.image_places), row in 0:image.height - 1
             unsafe_copyto!(destination + 4 * ((y + row) * width + x),
-                           pointer(bytes, image.bytes + 4 * row * image.width + 1), 4 * image.width)
+                           source + image.bytes + 4 * row * image.width, 4 * image.width)
         end
     end
     _record_upload!(slot.command_buffer, staging, texture, width, height)
@@ -1247,7 +1212,7 @@ function _upload_texture!(w, slot::FrameSlot)
         slot.staging = nothing
         staging = slot.staging = HostBuffer(g, max(length(pixels), 4096), VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
     end
-    GC.@preserve pixels unsafe_copyto!(Ptr{UInt8}(staging.pointer), pointer(pixels), length(pixels))
+    _copy_to_mapped!(staging.pointer, pixels)
     _record_upload!(cmd, staging, texture, width, height)
     w.texture_dirty = false
     return nothing
@@ -1279,15 +1244,11 @@ end
 
 # Returns the result code, which may be an error.
 function _queue_present(w, target::Target, image_index::Int)
-    semaphore = Ref(target.render_finished[image_index + 1])
-    swapchain = Ref(target.swapchain)
-    index = Ref(UInt32(image_index))
-    GC.@preserve semaphore swapchain index begin
-        info = Ref(@vkstruct VkPresentInfoKHR(waitSemaphoreCount = 1, pWaitSemaphores = semaphore,
-            swapchainCount = 1, pSwapchains = swapchain, pImageIndices = index))
-        return @ccall gc_safe = true libvulkan.vkQueuePresentKHR(w.queue::VkQueue,
-            info::Ptr{VkPresentInfoKHR})::VkResult
-    end
+    info = @vkstruct VkPresentInfoKHR(
+        waitSemaphoreCount = 1, pWaitSemaphores = Ref(target.render_finished[image_index + 1]),
+        swapchainCount = 1, pSwapchains = Ref(target.swapchain), pImageIndices = Ref(UInt32(image_index)))
+    return @ccall gc_safe = true libvulkan.vkQueuePresentKHR(w.queue::VkQueue,
+        info::Ptr{VkPresentInfoKHR})::VkResult
 end
 
 # ---------------------------------------------------------------------------
@@ -1355,8 +1316,7 @@ function _upload_vertices!(w, slot::FrameSlot)
         buffer = slot.vertex_buffer = HostBuffer(w.graphics, max(2 * bytes, 1 << 16),
                                                  VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
     end
-    GC.@preserve vertices unsafe_copyto!(Ptr{Vertex}(buffer.pointer), pointer(vertices),
-                                         length(vertices))
+    _copy_to_mapped!(buffer.pointer, vertices)
     return
 end
 
@@ -1365,7 +1325,7 @@ function _create_frame_slots!(g::Graphics)
     buffers = Vector{VkCommandBuffer}(undef, FRAMES_IN_FLIGHT)
     info = @vkstruct VkCommandBufferAllocateInfo(commandPool = g.command_pool,
         level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, commandBufferCount = FRAMES_IN_FLIGHT)
-    @vkcheck vkAllocateCommandBuffers(device, Ref(info), buffers)
+    @vkcheck vkAllocateCommandBuffers(device, info, buffers)
     for buffer in buffers
         slot = FrameSlot(buffer, C_NULL, C_NULL, nothing, nothing, nothing)
         push!(g.frames, slot)       # first, so that a failure below still releases it
@@ -1388,7 +1348,7 @@ end
 
 function _begin_commands(cmd::VkCommandBuffer)
     info = @vkstruct VkCommandBufferBeginInfo(flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)
-    @vkcheck vkBeginCommandBuffer(cmd, Ref(info))
+    @vkcheck vkBeginCommandBuffer(cmd, info)
     return
 end
 
@@ -1396,18 +1356,15 @@ end
 # wait for the first semaphore before drawing and signal the second when done.
 function _submit(w, slot::FrameSlot, wait::VkSemaphore = VkSemaphore(C_NULL),
                  signal::VkSemaphore = VkSemaphore(C_NULL))
-    commands, fences = Ref(slot.command_buffer), Ref(slot.fence)
-    waits, signals = Ref(wait), Ref(signal)
-    stage = Ref(_flags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT))
-    @vkcheck vkResetFences(w.device, 1, fences)
-    GC.@preserve commands waits signals stage begin
-        info = wait == C_NULL ?
-            @vkstruct(VkSubmitInfo(commandBufferCount = 1, pCommandBuffers = commands)) :
-            @vkstruct(VkSubmitInfo(waitSemaphoreCount = 1, pWaitSemaphores = waits,
-                pWaitDstStageMask = stage, commandBufferCount = 1, pCommandBuffers = commands,
-                signalSemaphoreCount = 1, pSignalSemaphores = signals))
-        @vkcheck vkQueueSubmit(w.queue, 1, Ref(info), slot.fence)
-    end
+    @vkcheck vkResetFences(w.device, 1, Ref(slot.fence))
+    commands = Ref(slot.command_buffer)
+    info = wait == C_NULL ?
+        @vkstruct(VkSubmitInfo(commandBufferCount = 1, pCommandBuffers = commands)) :
+        @vkstruct(VkSubmitInfo(waitSemaphoreCount = 1, pWaitSemaphores = Ref(wait),
+            pWaitDstStageMask = Ref(_flags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)),
+            commandBufferCount = 1, pCommandBuffers = commands,
+            signalSemaphoreCount = 1, pSignalSemaphores = Ref(signal)))
+    @vkcheck vkQueueSubmit(w.queue, 1, info, slot.fence)
     return
 end
 
@@ -1462,18 +1419,16 @@ end
 # Begin the window's own render pass, cleared, drawing to the whole window.
 function _begin_pass!(w, cmd::VkCommandBuffer, image_index::Int)
     target = w.target::Target
-    color = Ref(RenderingAttachment(imageView = target.color_views[image_index + 1],
+    color = RenderingAttachment(imageView = target.color_views[image_index + 1],
         imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-        clearValue = _vk_clear_color(_linear_premultiplied(w.background))))
-    depth = Ref(RenderingAttachment(imageView = target.depth_view,
+        clearValue = _vk_clear_color(_linear_premultiplied(w.background)))
+    depth = RenderingAttachment(imageView = target.depth_view,
         imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-        storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE, clearValue = _vk_clear_depth(1.0f0)))
-    GC.@preserve color depth begin
-        info = @vkstruct VkRenderingInfo(
-            renderArea = VkRect2D(VkOffset2D(0, 0), VkExtent2D(target.width, target.height)),
-            layerCount = 1, colorAttachmentCount = 1, pColorAttachments = color, pDepthAttachment = depth)
-        vkCmdBeginRendering(cmd, Ref(info))
-    end
+        storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE, clearValue = _vk_clear_depth(1.0f0))
+    info = @vkstruct VkRenderingInfo(
+        renderArea = VkRect2D(VkOffset2D(0, 0), VkExtent2D(target.width, target.height)),
+        layerCount = 1, colorAttachmentCount = 1, pColorAttachments = Ref(color), pDepthAttachment = Ref(depth))
+    vkCmdBeginRendering(cmd, info)
     vkCmdSetViewport(cmd, 0, 1, Ref(VkViewport(0, 0, target.width, target.height, 0, 1)))
     vkCmdSetScissor(cmd, 0, 1, Ref(VkRect2D(VkOffset2D(0, 0), VkExtent2D(target.width, target.height))))
     return
@@ -1503,8 +1458,8 @@ function _end_frame!(w, image_index::Int)
                 vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer, 1,
                                        Ref(_whole_image(target.width, target.height)))
                 # For the CPU to read once the frame's fence has been signaled.
-                barrier = Ref(@vkstruct VkMemoryBarrier(srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-                                                        dstAccessMask = VK_ACCESS_HOST_READ_BIT))
+                barrier = @vkstruct VkMemoryBarrier(srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                                                    dstAccessMask = VK_ACCESS_HOST_READ_BIT)
                 vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
                                      1, barrier, 0, C_NULL, 0, C_NULL)
             end
@@ -1656,7 +1611,7 @@ function _read_pixels(w)
         end
         _wait_fence(w, slot)
         # The GPU image is row-major RGBA; Julia images are indexed [row, column].
-        rows = unsafe_wrap(Array, Ptr{RGBA{N0f8}}(readback.pointer), (width, height))
+        rows = _copy_from_c!(Matrix{RGBA{N0f8}}(undef, width, height), readback.pointer)
         return permutedims(rows)
     finally
         _destroy(g, readback)

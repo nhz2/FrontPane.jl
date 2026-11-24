@@ -180,14 +180,17 @@ end
                 push!(values, value)
             end
             data = zeros(UInt8, 256)
-            GC.@preserve mask values begin
-                X._set_field!(data, 48, device); X._set_field!(data, 56, Cint(detail))
-                X._set_field!(data, 72, id)
-                X._set_field!(data, 104, Float64(x)); X._set_field!(data, 112, Float64(y))
-                X._set_field!(data, 120, Cint(flags))
-                X._set_field!(data, 144, Cint(length(mask))); X._set_field!(data, 152, pointer(mask))
-                X._set_field!(data, 160, pointer(values))
-                GC.@preserve data X._x11_xinput_event!(backend, Cint(type), Ptr{Cvoid}(pointer(data)))
+            X._set_field!(data, 48, device); X._set_field!(data, 56, Cint(detail))
+            X._set_field!(data, 72, id)
+            X._set_field!(data, 104, Float64(x)); X._set_field!(data, 112, Float64(y))
+            X._set_field!(data, 120, Cint(flags))
+            X._set_field!(data, 144, Cint(length(mask)))
+            with_pointer(Ptr{UInt8}, mask) do mask_address
+                with_pointer(Ptr{Float64}, values) do values_address
+                    X._set_field!(data, 152, mask_address)
+                    X._set_field!(data, 160, values_address)
+                    with_pointer(event -> X._x11_xinput_event!(backend, Cint(type), event), Ptr{Cvoid}, data)
+                end
             end
         end
         empty!(poll_events!(window))
@@ -305,8 +308,8 @@ end
 
         # The mouse: arriving, moving, buttons, the wheel, leaving. Positions are
         # in the compositor's units and come out in pixels.
-        mouse(opcode, values...) = (list = arguments(values...);
-            GC.@preserve list W._wl_pointer_event!(backend, opcode, pointer(list)))
+        mouse(opcode, values...) =
+            with_pointer(list -> W._wl_pointer_event!(backend, opcode, list), Ptr{W.WlArgument}, arguments(values...))
         surface = W._wl_object(window.handle)
         events, _ = events_after(() -> mouse(0, W._wl_uint(7), surface, fixed(10), fixed(20)))
         @test [(e.tag, e.mouse) for e in events] == [(EventTags.motion, (10 * scale, 20 * scale))]
@@ -332,8 +335,8 @@ end
         # The keyboard, with the layout the compositor sent. Keys are Linux key
         # codes: 30 is A, 42 left Shift, 28 Enter, 105 the Left arrow.
         if backend.xkb_state != C_NULL
-            keyboard(opcode, values...) = (list = arguments(values...);
-                GC.@preserve list W._wl_keyboard_event!(backend, opcode, pointer(list)))
+            keyboard(opcode, values...) = with_pointer(list -> W._wl_keyboard_event!(backend, opcode, list),
+                                                       Ptr{W.WlArgument}, arguments(values...))
             wl_key(code, pressed) = keyboard(3, W._wl_uint(20), W._wl_uint(0), W._wl_uint(code), W._wl_uint(pressed))
             keyboard(1, W._wl_uint(13), surface, W._wl_uint(0))     # the window gets the keyboard
             events, _ = events_after(() -> (wl_key(30, 1); wl_key(30, 0)))
@@ -384,9 +387,8 @@ end
         end
 
         # What the compositor says about the window.
-        function toplevel(opcode, values...)
-            list = arguments(values...)
-            GC.@preserve list W._wl_event!(backend, W.WL_TOPLEVEL, entry.toplevel, opcode, pointer(list))
+        toplevel(opcode, values...) = with_pointer(Ptr{W.WlArgument}, arguments(values...)) do list
+            W._wl_event!(backend, W.WL_TOPLEVEL, entry.toplevel, opcode, list)
         end
         @test !should_close(window)
         events, _ = events_after(() -> toplevel(1))

@@ -434,21 +434,24 @@ function _platform_thread_entry(arg::Ptr{Cvoid})::Ptr{Cvoid}
     return C_NULL
 end
 
-function _spawn_native_thread(entry::Ptr{Cvoid}, arg::Ptr{Cvoid})
+# Start a thread that runs `entry(platform)`. `platform` is handed over as the
+# Julia object it is (C's `jl_value_t*`), which the new thread holds on to
+# after this returns; it stays rooted through the PLATFORM global.
+function _spawn_native_thread(entry::Ptr{Cvoid}, platform::Platform)
     @static if Sys.iswindows()
         # Windows gives a thread 1 MB of stack unless asked, which the Julia
         # compiler can exceed when it compiles something on this thread. Ask
         # for 8 MB, what Linux gives; the flag says the size is the room to
         # reserve, not memory to commit at once.
         handle = ccall((:CreateThread, "kernel32"), Ptr{Cvoid},
-                       (Ptr{Cvoid}, Csize_t, Ptr{Cvoid}, Ptr{Cvoid}, UInt32, Ptr{UInt32}),
-                       C_NULL, 8 << 20, entry, arg, 0x00010000, C_NULL)
+                       (Ptr{Cvoid}, Csize_t, Ptr{Cvoid}, Any, UInt32, Ptr{UInt32}),
+                       C_NULL, 8 << 20, entry, platform, 0x00010000, C_NULL)
         handle == C_NULL && error("could not start the OpenWindows platform thread")
         ccall((:CloseHandle, "kernel32"), Cint, (Ptr{Cvoid},), handle)
     else
         thread = Ref{UInt}(0)
-        ret = ccall(:pthread_create, Cint, (Ptr{UInt}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
-                    thread, C_NULL, entry, arg)
+        ret = ccall(:pthread_create, Cint, (Ptr{UInt}, Ptr{Cvoid}, Ptr{Cvoid}, Any),
+                    thread, C_NULL, entry, platform)
         ret == 0 || throw(SystemError("pthread_create", ret))
         ccall(:pthread_detach, Cint, (UInt,), thread[])
     end
@@ -697,8 +700,7 @@ function _platform()
                 _request(platform, :init)
             else
                 entry = @cfunction(_platform_thread_entry, Ptr{Cvoid}, (Ptr{Cvoid},))
-                # `platform` stays rooted through the PLATFORM global.
-                _spawn_native_thread(entry, pointer_from_objref(platform))
+                _spawn_native_thread(entry, platform)
                 while (@atomic platform.state) === :starting
                     _wait!(platform.started)
                 end
@@ -772,4 +774,36 @@ function _stop_platform()
         sleep(0.005)
     end
     return
+end
+
+# ---------------------------------------------------------------------------
+# For the backends: C structures that are kept as bytes, such as events.
+
+# Read the number of type `T` at `offset` bytes into `buffer`.
+function _field(buffer::Vector{UInt8}, ::Type{T}, offset::Int) where {T}
+    converted = Base.cconvert(Ptr{UInt8}, buffer)
+    GC.@preserve converted unsafe_load(Ptr{T}(Base.unsafe_convert(Ptr{UInt8}, converted) + offset))
+end
+
+# Write `value` at `offset` bytes into `buffer`.
+function _set_field!(buffer::Vector{UInt8}, offset::Int, value::T) where {T}
+    converted = Base.cconvert(Ptr{UInt8}, buffer)
+    GC.@preserve converted unsafe_store!(Ptr{T}(Base.unsafe_convert(Ptr{UInt8}, converted) + offset), value)
+    return
+end
+
+# Copy `source` to memory that C owns, such as memory Vulkan has mapped.
+function _copy_to_mapped!(destination::Ptr{Cvoid}, source::DenseArray{T}) where {T}
+    converted = Base.cconvert(Ptr{T}, source)
+    GC.@preserve converted unsafe_copyto!(Ptr{T}(destination), Base.unsafe_convert(Ptr{T}, converted),
+                                          length(source))
+    return
+end
+
+# Fill `destination` from memory that C owns, starting at `source`.
+function _copy_from_c!(destination::DenseArray{T}, source::Ptr) where {T}
+    converted = Base.cconvert(Ptr{T}, destination)
+    GC.@preserve converted unsafe_copyto!(Base.unsafe_convert(Ptr{T}, converted), Ptr{T}(source),
+                                          length(destination))
+    return destination
 end

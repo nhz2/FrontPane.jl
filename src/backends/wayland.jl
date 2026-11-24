@@ -41,21 +41,50 @@ const WlArgument = UInt64
 _wl_uint(value::Integer) = WlArgument(value % UInt32)
 _wl_int(value::Integer) = WlArgument(reinterpret(UInt32, Int32(value)))
 _wl_object(proxy::Ptr{Cvoid}) = WlArgument(UInt(proxy))
-_wl_string(text::String) = WlArgument(UInt(pointer(text)))    # keep `text` alive across the call
 _wl_fixed(value::Real) = _wl_int(round(Int32, clamp(value * 256, -2.0^31, 2.0^31 - 1)))  # 24.8 fixed point
 const WL_NEW = WlArgument(0)                                    # where a request names the object it creates
 
 _wl_version(proxy::Ptr{Cvoid}) = ccall((:wl_proxy_get_version, libwayland), UInt32, (Ptr{Cvoid},), proxy)
 
+# The arguments of a request, which C takes as an array of them: numbers made
+# above, and strings, which are passed by their address. Passed to C, the
+# strings are kept alive until libwayland has read them.
+struct WlArguments{T<:Tuple}
+    values::T
+end
+
+# What `cconvert` makes of the arguments: the array for C, and what it made of
+# each argument.
+struct _WlConvertedArguments{N,T<:Tuple}
+    array::Base.RefValue{NTuple{N,WlArgument}}
+    converted::T
+end
+struct _WlConvertedString{C}
+    converted::C
+end
+
+_wl_cconvert(value::WlArgument) = value
+_wl_cconvert(text::String) = _WlConvertedString(Base.cconvert(Cstring, text))
+_wl_unsafe_convert(value::WlArgument) = value
+_wl_unsafe_convert(text::_WlConvertedString) =
+    WlArgument(UInt(Ptr{UInt8}(Base.unsafe_convert(Cstring, text.converted))))
+
+Base.cconvert(::Type{Ptr{WlArgument}}, arguments::WlArguments{<:NTuple{N,Any}}) where {N} =
+    _WlConvertedArguments(Ref{NTuple{N,WlArgument}}(), map(_wl_cconvert, arguments.values))
+
+function Base.unsafe_convert(::Type{Ptr{WlArgument}}, arguments::_WlConvertedArguments)
+    arguments.array[] = map(_wl_unsafe_convert, arguments.converted)
+    return Base.unsafe_convert(Ptr{WlArgument}, arguments.array)
+end
+
 # Send request number `opcode` to `proxy`. A request that creates an object
 # names its interface, and the new object is returned.
-function _wl_send(proxy::Ptr{Cvoid}, opcode::Integer, arguments::Vararg{WlArgument,N};
+function _wl_send(proxy::Ptr{Cvoid}, opcode::Integer, arguments::Vararg{Union{WlArgument,String},N};
                   interface::Ptr{Cvoid} = C_NULL, version::Integer = 0, destroy::Bool = false) where {N}
-    list = Ref(arguments)
-    return GC.@preserve list ccall((:wl_proxy_marshal_array_flags, libwayland), Ptr{Cvoid},
-        (Ptr{Cvoid}, UInt32, Ptr{Cvoid}, UInt32, UInt32, Ptr{Cvoid}),
+    return ccall((:wl_proxy_marshal_array_flags, libwayland), Ptr{Cvoid},
+        (Ptr{Cvoid}, UInt32, Ptr{Cvoid}, UInt32, UInt32, Ptr{WlArgument}),
         proxy, opcode, interface, version == 0 ? _wl_version(proxy) : version, destroy ? 1 : 0,
-        N == 0 ? C_NULL : Base.unsafe_convert(Ptr{Cvoid}, list))
+        WlArguments(arguments))
 end
 
 _wl_destroy(proxy::Ptr{Cvoid}, opcode::Integer) =
@@ -97,12 +126,8 @@ struct WlInterface
     events::Ptr{WlMessage}
 end
 
-function _wl_c_string(text::String)
-    memory = Ptr{UInt8}(Libc.malloc(sizeof(text) + 1))
-    GC.@preserve text unsafe_copyto!(memory, pointer(text), sizeof(text))
-    unsafe_store!(memory, 0x00, sizeof(text) + 1)
-    return memory
-end
+# A copy of `text` that is never freed, for interfaces that live as long as the process.
+_wl_c_string(text::String) = ccall(:strdup, Ptr{UInt8}, (Cstring,), text)
 
 function _wl_messages(messages::Vector{Pair{String,String}})
     isempty(messages) && return Ptr{WlMessage}(C_NULL)
@@ -420,12 +445,16 @@ function _wl_event!(backend::WaylandBackend, kind::Int, proxy::Ptr{Cvoid}, opcod
         if opcode == 1          # send: another program wants what we put on the clipboard
             descriptor = _arg_int(arguments, 2)
             text = backend.clipboard
-            written = 0
-            while written < sizeof(text)
-                count = GC.@preserve text ccall(:write, Cssize_t, (Cint, Ptr{UInt8}, Csize_t),
-                                                descriptor, pointer(text) + written, sizeof(text) - written)
-                count <= 0 && break
-                written += count
+            converted = Base.cconvert(Ptr{UInt8}, text)
+            GC.@preserve converted begin
+                start = Base.unsafe_convert(Ptr{UInt8}, converted)
+                written = 0
+                while written < sizeof(text)
+                    count = ccall(:write, Cssize_t, (Cint, Ptr{UInt8}, Csize_t),
+                                  descriptor, start + written, sizeof(text) - written)
+                    count <= 0 && break
+                    written += count
+                end
             end
             ccall(:close, Cint, (Cint,), descriptor)
         elseif opcode == 2      # cancelled: something else is on the clipboard now
@@ -448,8 +477,8 @@ end
 
 # The compositor announced one of its services.
 function _wl_global!(backend::WaylandBackend, name::UInt32, interface::String, version::UInt32)
-    bind(description::Ptr{Cvoid}, wanted::Integer) = GC.@preserve interface _wl_send(backend.registry,
-        WL_REGISTRY_BIND, _wl_uint(name), _wl_string(interface), _wl_uint(min(version, wanted)), WL_NEW;
+    bind(description::Ptr{Cvoid}, wanted::Integer) = _wl_send(backend.registry,
+        WL_REGISTRY_BIND, _wl_uint(name), interface, _wl_uint(min(version, wanted)), WL_NEW;
         interface = description, version = min(version, wanted))
     extension(wanted::Integer) = bind(backend.interfaces[interface], wanted)
     if interface == "wl_compositor"
@@ -1074,10 +1103,8 @@ function _create_window!(backend::WaylandBackend, platform::Platform, request::R
 
     title, name = request.title, "openwindows"
     '\0' in title && (title = String(first(split(title, '\0'))))      # a C string ends at a NUL
-    GC.@preserve title name begin
-        _wl_send(toplevel, XDG_TOPLEVEL_SET_TITLE, _wl_string(title))
-        _wl_send(toplevel, XDG_TOPLEVEL_SET_APP_ID, _wl_string(name))
-    end
+    _wl_send(toplevel, XDG_TOPLEVEL_SET_TITLE, title)
+    _wl_send(toplevel, XDG_TOPLEVEL_SET_APP_ID, name)
     inbox = request.inbox::Inbox
     window = WaylandWindow(surface, xdg_surface, toplevel, decoration, viewport, fractional_scale, inbox,
                            request.width, request.height, 120, request.width, request.height,
@@ -1300,7 +1327,7 @@ function _get_clipboard(backend::WaylandBackend, platform::Platform)
     pipe = Ref((Cint(-1), Cint(-1)))
     ccall(:pipe2, Cint, (Ptr{Cvoid}, Cint), pipe, 0o2000000) == 0 || return ""
     reading, writing = pipe[]
-    GC.@preserve kind _wl_send(offer, WL_DATA_OFFER_RECEIVE, _wl_string(kind), _wl_int(writing))
+    _wl_send(offer, WL_DATA_OFFER_RECEIVE, kind, _wl_int(writing))
     ccall(:close, Cint, (Cint,), writing)
     ccall((:wl_display_flush, libwayland), Cint, (Ptr{Cvoid},), backend.display)
     bytes = UInt8[]
@@ -1324,7 +1351,7 @@ function _set_clipboard!(backend::WaylandBackend, text::String)
     source = _wl_listen(_wl_send(backend.data_device_manager, WL_DATA_DEVICE_MANAGER_CREATE_DATA_SOURCE, WL_NEW;
         interface = _wl_core_interface(:wl_data_source_interface)), WL_DATA_SOURCE)
     for kind in WAYLAND_TEXT_KINDS
-        GC.@preserve kind _wl_send(source, WL_DATA_SOURCE_OFFER, _wl_string(kind))
+        _wl_send(source, WL_DATA_SOURCE_OFFER, kind)
     end
     backend.source, backend.clipboard = source, text
     # The compositor only accepts this from the program the user last typed or clicked in.

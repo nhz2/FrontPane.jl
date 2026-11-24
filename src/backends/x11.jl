@@ -63,6 +63,16 @@ const XIMPreeditPosition, XIMPreeditNothing = Culong(0x0004), Culong(0x0008)
 const XIMStatusNothing = Culong(0x0400)
 const XBufferOverflow, XLookupChars, XLookupBoth = Cint(-1), Cint(2), Cint(4)
 
+# The names of input method values. A list made by `XVaCreateNestedList`
+# keeps the addresses of the names in it; as globals, they stay put.
+const XNQueryInputStyle = "queryInputStyle"
+const XNInputStyle = "inputStyle"
+const XNClientWindow = "clientWindow"
+const XNFocusWindow = "focusWindow"
+const XNPreeditAttributes = "preeditAttributes"
+const XNSpotLocation = "spotLocation"
+const XNFontSet = "fontSet"
+
 # Linux key codes ("evdev" codes) for the keys OpenWindows knows. X servers on
 # Linux, Xwayland included, number their keys with these plus 8.
 const EVDEV_KEYS = Pair{Int,Button}[
@@ -166,12 +176,6 @@ end
 
 _x11_atom(display::Ptr{Cvoid}, name::String) =
     ccall((:XInternAtom, libX11), XAtom, (Ptr{Cvoid}, Cstring, Cint), display, name, 0)
-
-# Read a field of the event in `buffer`.
-_field(buffer::Vector{UInt8}, ::Type{T}, offset::Int) where {T} =
-    GC.@preserve buffer unsafe_load(Ptr{T}(pointer(buffer) + offset))
-_set_field!(buffer::Vector{UInt8}, offset::Int, value::T) where {T} =
-    GC.@preserve buffer unsafe_store!(Ptr{T}(pointer(buffer) + offset), value)
 
 _handle(id::XID) = Ptr{Cvoid}(UInt(id))
 _window_id(handle::Ptr{Cvoid}) = XID(UInt(handle))
@@ -304,8 +308,8 @@ function _x11_open_input_method(display::Ptr{Cvoid})
     # Ask which styles it offers. XIMStyles: unsigned short count; XIMStyle *styles.
     positions = false
     styles = Ref{Ptr{Cvoid}}(C_NULL)
-    ccall((:XGetIMValues, libX11), Cstring, (Ptr{Cvoid}, Ptr{Cvoid}...),
-          method, pointer("queryInputStyle"), Base.unsafe_convert(Ptr{Cvoid}, styles), C_NULL)
+    @ccall libX11.XGetIMValues(method::Ptr{Cvoid};
+        XNQueryInputStyle::Cstring, styles::Ptr{Ptr{Cvoid}}, C_NULL::Ptr{Cvoid})::Cstring
     if styles[] != C_NULL
         count = unsafe_load(Ptr{UInt16}(styles[]))
         list = unsafe_load(Ptr{Ptr{Culong}}(styles[] + 8))
@@ -333,25 +337,41 @@ function _x11_create_input_context(backend::X11Backend, id::XID)
     backend.input_method == C_NULL && return C_NULL, false
     display = backend.display
     if backend.input_style & XIMPreeditPosition != 0
-        spot = Ref((Int16(0), Int16(0)))            # XPoint
-        attributes = GC.@preserve spot ccall((:XVaCreateNestedList, libX11), Ptr{Cvoid},
-            (Cint, Ptr{Cvoid}...), 0,
-            pointer("spotLocation"), Base.unsafe_convert(Ptr{Cvoid}, spot),
-            pointer("fontSet"), backend.font_set, C_NULL)
-        context = ccall((:XCreateIC, libX11), Ptr{Cvoid}, (Ptr{Cvoid}, Ptr{Cvoid}...),
-            backend.input_method,
-            pointer("inputStyle"), Ptr{Cvoid}(backend.input_style),
-            pointer("clientWindow"), Ptr{Cvoid}(id), pointer("focusWindow"), Ptr{Cvoid}(id),
-            pointer("preeditAttributes"), attributes, C_NULL)
-        ccall((:XFree, libX11), Cint, (Ptr{Cvoid},), attributes)
+        context = _x11_with_spot((Int16(0), Int16(0)), backend.font_set) do attributes
+            @ccall libX11.XCreateIC(backend.input_method::Ptr{Cvoid};
+                XNInputStyle::Cstring, backend.input_style::Culong,
+                XNClientWindow::Cstring, id::XID, XNFocusWindow::Cstring, id::XID,
+                XNPreeditAttributes::Cstring, attributes::Ptr{Cvoid}, C_NULL::Ptr{Cvoid})::Ptr{Cvoid}
+        end
         context == C_NULL || return context, true
     end
     # The style every input method has: it shows what is composed where it likes.
-    context = ccall((:XCreateIC, libX11), Ptr{Cvoid}, (Ptr{Cvoid}, Ptr{Cvoid}...),
-        backend.input_method,
-        pointer("inputStyle"), Ptr{Cvoid}(XIMPreeditNothing | XIMStatusNothing),
-        pointer("clientWindow"), Ptr{Cvoid}(id), pointer("focusWindow"), Ptr{Cvoid}(id), C_NULL)
+    context = @ccall libX11.XCreateIC(backend.input_method::Ptr{Cvoid};
+        XNInputStyle::Cstring, (XIMPreeditNothing | XIMStatusNothing)::Culong,
+        XNClientWindow::Cstring, id::XID, XNFocusWindow::Cstring, id::XID, C_NULL::Ptr{Cvoid})::Ptr{Cvoid}
     return context, false
+end
+
+# Call `f` with a list of preedit attributes that puts the text being composed
+# at `spot`, an XPoint, and gives the font set unless it is null. The list
+# holds the address of the point, which is only read when `f` hands the list
+# on, so the point is kept alive until `f` returns.
+function _x11_with_spot(f::F, spot::NTuple{2,Int16}, font_set::Ptr{Cvoid} = C_NULL) where {F}
+    point = Ref(spot)
+    converted = Base.cconvert(Ptr{NTuple{2,Int16}}, point)
+    return GC.@preserve converted begin
+        address = Base.unsafe_convert(Ptr{NTuple{2,Int16}}, converted)
+        attributes = font_set == C_NULL ?
+            @ccall(libX11.XVaCreateNestedList(0::Cint; XNSpotLocation::Cstring, address::Ptr{NTuple{2,Int16}},
+                                              C_NULL::Ptr{Cvoid})::Ptr{Cvoid}) :
+            @ccall(libX11.XVaCreateNestedList(0::Cint; XNSpotLocation::Cstring, address::Ptr{NTuple{2,Int16}},
+                                              XNFontSet::Cstring, font_set::Ptr{Cvoid}, C_NULL::Ptr{Cvoid})::Ptr{Cvoid})
+        try
+            f(attributes)
+        finally
+            ccall((:XFree, libX11), Cint, (Ptr{Cvoid},), attributes)
+        end
+    end
 end
 
 function _set_text_input!(backend::X11Backend, handle::Ptr{Cvoid}, inbox::Inbox, active::Bool,
@@ -362,13 +382,10 @@ function _set_text_input!(backend::X11Backend, handle::Ptr{Cvoid}, inbox::Inbox,
     window.caret = caret
     # The spot is where the text being composed starts: the caret, on the baseline.
     clamp16(value) = Int16(clamp(round(value), -32768, 32767))
-    spot = Ref((clamp16(caret[1]), clamp16(caret[2] + caret[4])))
-    attributes = GC.@preserve spot ccall((:XVaCreateNestedList, libX11), Ptr{Cvoid},
-        (Cint, Ptr{Cvoid}...), 0,
-        pointer("spotLocation"), Base.unsafe_convert(Ptr{Cvoid}, spot), C_NULL)
-    ccall((:XSetICValues, libX11), Cstring, (Ptr{Cvoid}, Ptr{Cvoid}...),
-          window.input_context, pointer("preeditAttributes"), attributes, C_NULL)
-    ccall((:XFree, libX11), Cint, (Ptr{Cvoid},), attributes)
+    _x11_with_spot((clamp16(caret[1]), clamp16(caret[2] + caret[4]))) do attributes
+        @ccall libX11.XSetICValues(window.input_context::Ptr{Cvoid};
+            XNPreeditAttributes::Cstring, attributes::Ptr{Cvoid}, C_NULL::Ptr{Cvoid})::Cstring
+    end
     ccall((:XFlush, libX11), Cint, (Ptr{Cvoid},), backend.display)
     return
 end
@@ -390,12 +407,8 @@ function _create_window!(backend::X11Backend, platform::Platform, request::Reque
     ccall((:XSetWindowBackgroundPixmap, libX11), Cint, (Ptr{Cvoid}, XID, XID), display, id, 0)
     if backend.xinput != 0
         # Buttons and motion from the XInput extension, for every pointer.
-        # XIEventMask: device (1 is "all master devices"), mask length, mask.
-        bits = Ref(UInt8(1 << XI_DeviceChanged | 1 << XI_ButtonPress | 1 << XI_ButtonRelease | 1 << XI_Motion))
-        GC.@preserve bits begin
-            mask = Ref((Cint(1), Cint(1), Base.unsafe_convert(Ptr{UInt8}, bits)))
-            ccall((:XISelectEvents, libXi), Cint, (Ptr{Cvoid}, XID, Ptr{Cvoid}, Cint), display, id, mask, 1)
-        end
+        _x11_select_events(display, id,
+            UInt8[1 << XI_DeviceChanged | 1 << XI_ButtonPress | 1 << XI_ButtonRelease | 1 << XI_Motion])
     end
     ccall((:XSelectInput, libX11), Cint, (Ptr{Cvoid}, XID, Clong), display, id,
           backend.xinput != 0 ? X_EVENT_MASK : X_EVENT_MASK | X_POINTER_MASK)
@@ -1189,19 +1202,22 @@ function _x11_retry_locks!(backend::X11Backend)
     return
 end
 
-# Start or stop taking raw motion, for all pointers together (the "master"
-# devices; each physical device reports through one, and selecting both would
-# report everything twice). XIEventMask: device, mask length, mask; event 17
-# is bit 1 of the third byte.
-function _x11_select_raw_motion(backend::X11Backend, on::Bool)
-    bits = UInt8[0x00, 0x00, on ? UInt8(1 << (XI_RawMotion - 16)) : 0x00]
-    GC.@preserve bits begin
-        mask = Ref((XIAllMasterDevices, Cint(length(bits)), pointer(bits)))
-        ccall((:XISelectEvents, libXi), Cint, (Ptr{Cvoid}, XID, Ptr{Cvoid}, Cint),
-              backend.display, backend.root, mask, 1)
+# Select the XInput events of `window` whose bits are set in `mask`, for all
+# pointers together (the "master" devices; each physical device reports
+# through one, and selecting both would report everything twice).
+function _x11_select_events(display::Ptr{Cvoid}, window::XID, mask::Vector{UInt8})
+    converted = Base.cconvert(Ptr{UInt8}, mask)
+    GC.@preserve converted begin
+        # XIEventMask: device, mask length, mask.
+        event_mask = Ref((XIAllMasterDevices, Cint(length(mask)), Base.unsafe_convert(Ptr{UInt8}, converted)))
+        ccall((:XISelectEvents, libXi), Cint, (Ptr{Cvoid}, XID, Ptr{Cvoid}, Cint), display, window, event_mask, 1)
     end
     return
 end
+
+# Start or stop taking raw motion. Event 17 is bit 1 of the third byte.
+_x11_select_raw_motion(backend::X11Backend, on::Bool) = _x11_select_events(backend.display, backend.root,
+    UInt8[0x00, 0x00, on ? UInt8(1 << (XI_RawMotion - 16)) : 0x00])
 
 # An invisible pointer: one pixel, transparent, as the mask that says which
 # pixels are drawn is empty. XColor, for its two colors, is 16 bytes.
@@ -1327,7 +1343,7 @@ function _x11_take_property!(backend::X11Backend)
           backend.display, backend.helper, backend.transfer, 0, typemax(Clong) ÷ 4, 1, 0,
           type, format, count, remaining, data)
     bytes = data[] == C_NULL || format[] != 8 ? UInt8[] :
-            unsafe_wrap(Array, data[], Int(count[])) |> copy
+            _copy_from_c!(Vector{UInt8}(undef, count[]), data[])
     data[] == C_NULL || ccall((:XFree, libX11), Cint, (Ptr{Cvoid},), data[])
     return bytes, type[]
 end

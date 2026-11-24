@@ -330,6 +330,11 @@ end
 _add_features!(basic, chain, features::Tuple) = foreach(feature -> _add_features!(basic, chain, feature), features)
 _add_features!(basic, chain, feature::VkPhysicalDeviceFeatures) = (basic[] = feature; nothing)
 _add_features!(basic, chain, feature) = (push!(chain, _chain_block(feature)); nothing)
+function _add_features!(basic, chain, feature::VkStructRef)
+    isempty(feature.pointees) || throw(ArgumentError(
+        "the device features are given without `pNext`: OpenWindows links them"))
+    return _add_features!(basic, chain, feature[])
+end
 
 # What `configure_device` returned.
 _add_request!(extensions, basic, chain, ::Nothing) = nothing
@@ -1275,9 +1280,11 @@ function _append_rgba!(bytes::Vector{UInt8}, image::Matrix{RGBA{N0f8}})
     # A pixel is four bytes, moved as one number. Written as a loop rather than
     # with `permutedims!` on a reshaped view, which is no faster and which the
     # compiler cannot work out ahead of time.
-    GC.@preserve bytes image begin
-        from = Ptr{UInt32}(pointer(image))
-        to = Ptr{UInt32}(pointer(bytes, index + 1))
+    image_converted = Base.cconvert(Ptr{RGBA{N0f8}}, image)
+    bytes_converted = Base.cconvert(Ptr{UInt8}, bytes)
+    GC.@preserve image_converted bytes_converted begin
+        from = Ptr{UInt32}(Base.unsafe_convert(Ptr{RGBA{N0f8}}, image_converted))
+        to = Ptr{UInt32}(Base.unsafe_convert(Ptr{UInt8}, bytes_converted) + index)
         for row in 1:height, column in 1:width
             unsafe_store!(to, unsafe_load(from, (column - 1) * height + row), (row - 1) * width + column)
         end
@@ -1562,7 +1569,7 @@ end
 """
     begin_pass!(commands)
     begin_pass!(commands, texture::GPUTexture; background = window.background)
-    begin_pass!(commands, info::VkRenderingInfo)
+    begin_pass!(commands, info::Ref{VkRenderingInfo})
 
 Begin a render pass on the frame's command buffer. [`end_pass!`](@ref) ends
 it, and so does [`submit_commands!`](@ref) if it is still in progress then.
@@ -1597,19 +1604,20 @@ if commands !== nothing
 end
 ```
 
-The third form begins a render pass of your own, which `info` describes: the
-images it draws to, how they start, and how they end. This is Vulkan's
-`vkCmdBeginRendering`; there are no render pass or framebuffer objects.
+The third form begins a render pass of your own, which `info`, made with
+`@vkstruct`, describes: the images it draws to, how they start, and how they
+end. This is Vulkan's `vkCmdBeginRendering`; there are no render pass or
+framebuffer objects.
 The attachments are [`OpenWindows.RenderingAttachment`](@ref)s:
 
 ```julia
 using OpenWindows: @vkstruct, RenderingAttachment, clear_value
-color = Ref(RenderingAttachment(imageView = commands.view,
+color = RenderingAttachment(imageView = commands.view,
     imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-    loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, clearValue = clear_value(0, 0, 0)))
-GC.@preserve color begin_pass!(commands, @vkstruct VkRenderingInfo(
+    loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, clearValue = clear_value(0, 0, 0))
+begin_pass!(commands, @vkstruct VkRenderingInfo(
     renderArea = VkRect2D(VkOffset2D(0, 0), VkExtent2D(commands.width, commands.height)),
-    layerCount = 1, colorAttachmentCount = 1, pColorAttachments = color))
+    layerCount = 1, colorAttachmentCount = 1, pColorAttachments = Ref(color)))
 ```
 
 The viewport and the scissor are not set for you in the third form. Pipelines that
@@ -1624,12 +1632,14 @@ function begin_pass!(commands::Commands)
     return nothing
 end
 
-function begin_pass!(commands::Commands, info::VkRenderingInfo)
+function begin_pass!(commands::Commands, info::Ref{VkRenderingInfo})
     _check_no_pass(commands)
-    vkCmdBeginRendering(commands.command_buffer, Ref(info))
+    vkCmdBeginRendering(commands.command_buffer, info)
     commands.window.in_pass = true
     return nothing
 end
+
+begin_pass!(commands::Commands, info::VkRenderingInfo) = begin_pass!(commands, Ref(info))
 
 function begin_pass!(commands::Commands, texture::GPUTexture;
                      background::Union{Nothing,Colorant} = commands.window.background)
@@ -1655,22 +1665,22 @@ function begin_pass!(commands::Commands, texture::GPUTexture;
             depth_stages, depth_stages; aspect = VK_IMAGE_ASPECT_DEPTH_BIT)
     end
     clear = keep ? (0.0f0, 0.0f0, 0.0f0, 0.0f0) : _linear_premultiplied(convert(RGBA{Float32}, background))
-    color = Ref(RenderingAttachment(imageView = texture.view,
+    color = RenderingAttachment(imageView = texture.view,
         imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         loadOp = keep ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR,
-        clearValue = _vk_clear_color(clear)))
-    depth = Ref(RenderingAttachment(imageView = texture.depth_view,
+        clearValue = _vk_clear_color(clear))
+    depth = RenderingAttachment(imageView = texture.depth_view,
         imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-        storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE, clearValue = _vk_clear_depth(1.0f0)))
+        storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE, clearValue = _vk_clear_depth(1.0f0))
     area = VkRect2D(VkOffset2D(0, 0), VkExtent2D(texture.width, texture.height))
-    GC.@preserve color depth begin
-        info = has_depth ?
-            @vkstruct(VkRenderingInfo(renderArea = area, layerCount = 1, colorAttachmentCount = 1,
-                                      pColorAttachments = color, pDepthAttachment = depth)) :
-            @vkstruct(VkRenderingInfo(renderArea = area, layerCount = 1, colorAttachmentCount = 1,
-                                      pColorAttachments = color))
-        vkCmdBeginRendering(cmd, Ref(info))
-    end
+    # Two structures rather than `pDepthAttachment = has_depth ? Ref(depth) : nothing`,
+    # whose type would only be known while running.
+    info = has_depth ?
+        @vkstruct(VkRenderingInfo(renderArea = area, layerCount = 1, colorAttachmentCount = 1,
+                                  pColorAttachments = Ref(color), pDepthAttachment = Ref(depth))) :
+        @vkstruct(VkRenderingInfo(renderArea = area, layerCount = 1, colorAttachmentCount = 1,
+                                  pColorAttachments = Ref(color)))
+    vkCmdBeginRendering(cmd, info)
     vkCmdSetViewport(cmd, 0, 1, Ref(VkViewport(0, 0, texture.width, texture.height, 0, 1)))
     vkCmdSetScissor(cmd, 0, 1, Ref(area))
     window.pass_target = texture

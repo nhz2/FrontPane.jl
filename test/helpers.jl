@@ -12,6 +12,13 @@ function rect!(window, x, y, w, h, color; u = 0, v = 0)
     draw_tri!(window, a, c, d)
 end
 
+# Call `f` with the address of what `x` holds, as `ccall` would pass it as a
+# `P`: converted with `cconvert`, which is kept alive while `f` runs.
+function with_pointer(f, ::Type{P}, x) where {P<:Ptr}
+    converted = Base.cconvert(P, x)
+    return GC.@preserve converted f(Base.unsafe_convert(P, converted))
+end
+
 close_to(pixel, color; tolerance = 2 / 255) =
     all(abs(Float64(getfield(pixel, f)) - Float64(getfield(convert(RGBA{Float64}, color), f))) <= tolerance
         for f in (:r, :g, :b, :alpha))
