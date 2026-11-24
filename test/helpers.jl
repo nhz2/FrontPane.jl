@@ -25,3 +25,8 @@ module Fruits
         plum; fig
     end
 end
+
+# The keys held for shortcuts (select all, copy, ...) and for moving by words,
+# which macOS has on other keys than the rest.
+const COMMAND = Sys.isapple() ? Buttons.key_left_super : Buttons.key_left_control
+const WORDS = Sys.isapple() ? Buttons.key_left_alt : Buttons.key_left_control

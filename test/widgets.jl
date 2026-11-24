@@ -561,8 +561,7 @@ end
     text = Ref("hello brave world")
     draw() = gui_frame(() -> (text[] = text_field!(window, ID(1), rect, text[])), window)
     x, y = 210, 33
-    command = Sys.isapple() ? Buttons.key_left_super : Buttons.key_left_control
-    words = Sys.isapple() ? Buttons.key_left_alt : Buttons.key_left_control
+    command, words = COMMAND, WORDS
     # Press `button` while `modifier` is held.
     function chord!(modifier, button; repeat = 0)
         feed_button!(window, modifier, true)
@@ -1071,11 +1070,11 @@ end
     # Keys, with others held down around them.
     feed_click!(window, ID(2))
     frame()
-    feed_key!(window, Buttons.key_a; holding = Buttons.key_left_control)    # select everything
+    feed_key!(window, Buttons.key_a; holding = COMMAND)    # select everything
     feed_text!(window, "xyz")
     frame()
     @test name == "xyz"
-    feed_key!(window, Buttons.key_left; holding = (Buttons.key_left_shift, Buttons.key_left_control))
+    feed_key!(window, Buttons.key_left; holding = (Buttons.key_left_shift, WORDS))
     feed_key!(window, Buttons.key_backspace)
     frame()
     @test name == "" && isempty(window.buttons)
@@ -1261,7 +1260,7 @@ end
 
     # A hex code can be typed; the color follows once it is whole.
     feed_click!(window, _PICKER_HEX); frame()
-    feed_key!(window, Buttons.key_a; holding = Buttons.key_left_control)
+    feed_key!(window, Buttons.key_a; holding = COMMAND)
     feed_text!(window, "#00"); frame()
     @test color == RGB{Float32}(1, 0, 0)
     feed_text!(window, "f"); frame()
