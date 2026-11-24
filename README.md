@@ -478,7 +478,7 @@ the corners.
   that uses it, and a package is precompiled again when the file changes.
   Nothing is compiled, or read from a file, when the program runs.
 - `GPUBuffer(window, data)` holds a copy of an array of plain data;
-  `copyto!(buffer, data)` replaces it, which can be done every frame.
+  `write_buffer!(buffer, data)` replaces it, which can be done every frame.
 - `GPUPipeline(window, vertex, fragment; depth = true, blend = false)` takes
   the two shaders as SPIR-V.
 - `draw_pipeline!` passes up to 128 bytes of constants to the shaders and
@@ -510,7 +510,7 @@ draw_pipeline!(commands.command_buffer, pipeline, Constants(transform, wood.inde
   `:nearest` shows the pixels, `repeat` tiles the picture, `mipmaps` keeps it
   from flickering where it is drawn small, and `srgb = false` is for pictures
   that hold numbers rather than colors.
-- `copyto!(texture, image)` replaces the picture with one of the same size.
+- `write_texture!(texture, image)` replaces the picture with one of the same size.
 
 A texture can also be drawn to. `GPUTexture(window, width, height)` makes an
 empty one, and `begin_pass!(commands, texture)` begins a render pass that

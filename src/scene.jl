@@ -19,7 +19,7 @@ const PUSH_CONSTANT_STAGES = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGME
 
 Memory on the GPU that shaders can read: a copy of `data`, or `bytes` bytes
 whose contents are not defined yet. Replace the contents with
-`copyto!(buffer, data)`.
+`write_buffer!(buffer, data)`.
 
 A shader gets at the memory through its address, `buffer.address`, which is
 passed along with a draw call ([`draw_pipeline!`](@ref)). In GLSL the address
@@ -89,18 +89,18 @@ end
 
 function GPUBuffer(window::Window, data::DenseArray{T}) where {T}
     buffer = GPUBuffer(window, sizeof(data))
-    copyto!(buffer, data)
+    write_buffer!(buffer, data)
     return buffer
 end
 
 """
-    copyto!(buffer::GPUBuffer, data::Array) -> buffer
+    write_buffer!(buffer::GPUBuffer, data::Array) -> buffer
 
 Copy `data` to the start of the buffer. It can be called every frame, between
 frames: when [`submit_commands!`](@ref) returns, the GPU has finished with what
 was there.
 """
-function Base.copyto!(buffer::GPUBuffer, data::DenseArray{T}) where {T}
+function write_buffer!(buffer::GPUBuffer, data::DenseArray{T}) where {T}
     isbitstype(T) || throw(ArgumentError("only plain data can be copied to the GPU, not $T"))
     buffer.open || throw(ArgumentError("the buffer is closed"))
     sizeof(data) <= buffer.size ||
@@ -117,7 +117,7 @@ end
 
 A picture on the GPU that shaders can look colors up in. The first form makes
 a copy of `image`, `image[1, 1]` being its top-left pixel; replace the picture
-with `copyto!(texture, image)`. The second makes a picture of a size, in
+with `write_texture!(texture, image)`. The second makes a picture of a size, in
 pixels, that is drawn to: see below.
 
 A shader gets at the texture through its number, `texture.index`, which is
@@ -251,13 +251,13 @@ function GPUTexture(window::Window, width::Integer, height::Integer; filter::Sym
 end
 
 """
-    copyto!(texture::GPUTexture, image::AbstractMatrix{<:Colorant}) -> texture
+    write_texture!(texture::GPUTexture, image::AbstractMatrix{<:Colorant}) -> texture
 
 Replace the picture with `image`, which must have its size. Like making a
 texture, this waits for the GPU, so it is for a picture that changes now and
 then; one that changes every frame is costly this way.
 """
-function Base.copyto!(texture::GPUTexture, image::AbstractMatrix{<:Colorant})
+function write_texture!(texture::GPUTexture, image::AbstractMatrix{<:Colorant})
     texture.open || throw(ArgumentError("the texture is closed"))
     size(image) == (texture.height, texture.width) || throw(ArgumentError(
         "the image is $(size(image, 2))×$(size(image, 1)) but the texture is $(texture.width)×$(texture.height)"))

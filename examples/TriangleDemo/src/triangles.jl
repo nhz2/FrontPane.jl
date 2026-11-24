@@ -134,7 +134,7 @@ function draw_scene(scene::Scene, window::Window, command_buffer, angle, distanc
     # Written every frame, so that a color just picked shows. The GPU has
     # finished with the last frame's by now.
     shown = triangles(color)
-    copyto!(scene.triangles, shown)
+    write_buffer!(scene.triangles, shown)
     constants = Constants(scene_transform(window.size..., angle, distance, yaw, pitch), scene.triangles.address)
     draw_pipeline!(command_buffer, scene.pipeline, constants; vertices = 3 * length(shown))
     return

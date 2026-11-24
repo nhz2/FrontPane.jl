@@ -57,7 +57,7 @@ export open_window, begin_drawing!, done_drawing!, Commands, begin_commands!, be
        set_cursor!, start_text_input!, stop_text_input!, get_clipboard, set_clipboard!,
        Cursor, Cursors, Gui,
        Window, Event, EventTag, EventTags, Button, Buttons, ButtonSet, Vertex, Rect,
-       GPUBuffer, GPUPipeline, GPUTexture, draw_pipeline!, @glsl_str, @glsl_file,
+       GPUBuffer, GPUPipeline, GPUTexture, write_buffer!, write_texture!, draw_pipeline!, @glsl_str, @glsl_file,
        Font, default_font, font_metrics, draw_text!, measure_text, draw_rect!,
        ID, Style, label!, button!, checkbox!, slider!, choice!, text_field!, selectable_label!,
        color_picker!, begin_scroll!, end_scroll!, scroll!, push_overlay!, pop_overlay!,

@@ -592,9 +592,9 @@ end
     @test shot(smooth; level = 0)[1, 1] == red
 
     # New contents, which the smaller copy follows.
-    @test copyto!(smooth, fill(green, 2, 2)) === smooth
+    @test write_texture!(smooth, fill(green, 2, 2)) === smooth
     @test all(==(green), shot(smooth; level = 1)) && all(==(green), shot(smooth))
-    @test_throws ArgumentError copyto!(smooth, fill(green, 3, 2))
+    @test_throws ArgumentError write_texture!(smooth, fill(green, 3, 2))
 
     # Numbers that are not colors reach the shader as they are.
     data = GPUTexture(window, fill(RGBA{N0f8}(0.5, 0.5, 0.5, 1), 1, 1); srgb = false)
@@ -614,7 +614,7 @@ end
     close(other)
     close(other)
     @test !isopen(other)
-    @test_throws ArgumentError copyto!(other, RGB{Float32}[0 1; 1 0])
+    @test_throws ArgumentError write_texture!(other, RGB{Float32}[0 1; 1 0])
     again = GPUTexture(window, fill(red, 4, 4))
     @test again.index == 3
     @test all(==(red), shot(again)) && quartered(shot(plain), red, green, blue, white)
@@ -769,10 +769,10 @@ end
     @test all(==(RGBA{N0f8}(0, 1, 0, 1)), frame(c -> draw(c, pipeline, buffer, 0.5)))
 
     # New contents for the same buffer.
-    @test copyto!(buffer, covering(red)) === buffer
+    @test write_buffer!(buffer, covering(red)) === buffer
     @test all(==(RGBA{N0f8}(1, 0, 0, 1)), frame(c -> draw(c, pipeline, buffer, 0.5)))
-    @test_throws ArgumentError copyto!(buffer, vcat(covering(red), covering(red)))
-    @test_throws ArgumentError copyto!(buffer, Any[1, 2])
+    @test_throws ArgumentError write_buffer!(buffer, vcat(covering(red), covering(red)))
+    @test_throws ArgumentError write_buffer!(buffer, Any[1, 2])
 
     # With depth, what is nearer stays; without it, what is drawn last does.
     farther = GPUBuffer(window, covering(blue))
@@ -786,7 +786,7 @@ end
 
     # Blending lays a half transparent color over the background.
     blended = GPUPipeline(window, SCENE_VERTEX, SCENE_FRAGMENT; blend = true)
-    copyto!(farther, covering((0, 0, 0.5, 0.5)))
+    write_buffer!(farther, covering((0, 0, 0.5, 0.5)))
     window.background = RGBA(1, 0, 0, 1)
     image = frame(c -> draw(c, blended, farther, 0.5))
     @test all(pixel -> pixel.r > 0.6 && pixel.b > 0.6 && pixel.g == 0, image)
@@ -811,7 +811,7 @@ end
     close(farther)
     close(farther)
     @test !isopen(farther)
-    @test_throws ArgumentError copyto!(farther, covering(red))
+    @test_throws ArgumentError write_buffer!(farther, covering(red))
     close(flat)
     @test_throws ArgumentError frame(c -> draw(c, flat, buffer, 0.5))
     @test_throws ArgumentError GPUBuffer(window, 0)
