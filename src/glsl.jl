@@ -8,7 +8,8 @@ const SHADER_STAGES = ("vert", "frag", "comp", "geom", "tesc", "tese")
 """
     glsl"..."stage
 
-GLSL source, compiled to SPIR-V where it is written, for [`GPUPipeline`](@ref).
+GLSL source, compiled to SPIR-V where it is written, for [`GPUPipeline`](@ref),
+or for the `pCode` of a `VkShaderModuleCreateInfo`.
 `stage` is the kind of shader: `vert`, `frag`, `comp`, `geom`, `tesc` or `tese`.
 The result is a `Vector{UInt32}`, the same one each time the code runs. The
 source is taken as it is written, with no escapes or interpolation, so it is

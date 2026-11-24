@@ -89,6 +89,10 @@ Call a Vulkan function that returns something of type `T` through its last
 argument, a pointer, which is left out here. The call is checked like
 [`@vkcheck`](@ref) does.
 
+For several, such as command buffers, pass the array to fill yourself:
+`buffers = Vector{VkCommandBuffer}(undef, n)`, then
+`@vkcheck vkAllocateCommandBuffers(window, device, info, buffers)`.
+
 For a structure that `@vkstruct` lays out, such as `VkPhysicalDeviceProperties2`,
 the result is a [`VkChain`](@ref) with `sType` set and nothing chained to it.
 To have structures chained to it filled in too, make it with `@vkstruct` and

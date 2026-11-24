@@ -69,7 +69,8 @@ for applications that draw their own 3D scene (see [`done_drawing!`](@ref)).
 They are valid until the window is closed.
 - `instance::VkInstance`, `physical_device::VkPhysicalDevice`, `device::VkDevice`
 - `queue::VkQueue`, `queue_family_index`: the graphics queue OpenWindows itself
-  submits to. Use it only from the task that owns the window.
+  submits to. Use it only from the task that owns the window; OpenWindows
+  submits to it only in its own functions, such as `done_drawing!`.
 - `color_format::VkFormat`: the format of the image a frame is drawn to and
   the display shows. It is an sRGB format, so shaders write linear light.
 - `depth_format::VkFormat`: the format of the depth image of the window's own
@@ -232,7 +233,8 @@ closes it for you.
 - `font = default_font()`: the [`Font`](@ref) that [`draw_text!`](@ref) uses
   when it is not given one.
 - `validation = false`: enable the Vulkan validation layers, if installed,
-  and log their messages.
+  and log their messages: errors with `@error "Vulkan validation"`, the rest
+  with `@warn`.
 - `device_extensions = String[]`: extra Vulkan device extensions to enable.
   Only a graphics device that has them all is used.
 - `device_features = ()`: the Vulkan device features to enable: a feature

@@ -226,6 +226,25 @@ function _memory_type(vk, physical_device::VkPhysicalDevice, type_bits::Integer,
     error("the graphics device has no suitable memory type")
 end
 
+"""
+    OpenWindows.memory_type(window, type_bits, properties) -> Int
+
+The index of a memory type of the window's graphics device that is one of
+`type_bits` (the `memoryTypeBits` of a `VkMemoryRequirements`) and has all of
+`properties`, for the `memoryTypeIndex` of a `VkMemoryAllocateInfo`:
+
+```julia
+requirements = @vkout VkMemoryRequirements vkGetBufferMemoryRequirements(window, device, buffer)
+info = @vkstruct VkMemoryAllocateInfo(allocationSize = requirements.size,
+    memoryTypeIndex = OpenWindows.memory_type(window, requirements.memoryTypeBits,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
+```
+
+An error if there is none.
+"""
+memory_type(window, type_bits::Integer, properties) =
+    _memory_type(window, window.physical_device, type_bits, properties)
+
 function _allocate(g::Graphics, requirements::VkMemoryRequirements, flags)
     info = @vkstruct VkMemoryAllocateInfo(allocationSize = requirements.size,
         memoryTypeIndex = _memory_type(g, g.physical_device, requirements.memoryTypeBits, flags))

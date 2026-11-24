@@ -66,7 +66,7 @@ export open_window, begin_drawing!, done_drawing!, Commands, begin_commands!, be
        Rows, row!, inset, cut_top, cut_bottom, cut_left, cut_right, split_columns, split_rows
 
 public LibVulkan, @vkcheck, @vkout, @vklist, @vkstruct, VkChain, VkView, VkCView, VulkanFunctions, vulkan_result_name, clear_value,
-       copy_to_mapped!, copy_from_mapped!,
+       copy_to_mapped!, copy_from_mapped!, memory_type,
        device_extension_names, PlatformError, HEADLESS, SOFTWARE, FRAME_LIMIT
 
 include("namespaced_enum.jl")

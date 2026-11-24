@@ -53,6 +53,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - `OpenWindows.copy_to_mapped!` and `OpenWindows.copy_from_mapped!` copy arrays
   to and from memory Vulkan has mapped, keeping Julia's side alive as `ccall`
   would.
+- `OpenWindows.memory_type` finds the index of a memory type for memory of an
+  application's own.
 
 ### Removed
 

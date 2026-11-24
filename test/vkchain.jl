@@ -195,6 +195,11 @@ end
           OpenWindows._flags(VK_QUEUE_GRAPHICS_BIT) != 0
     # A chain made for several of a kind.
     @test length(VkChain{VkQueueFamilyProperties2}(3)) == 3
+    # A memory type for memory of one's own.
+    index = OpenWindows.memory_type(window, typemax(UInt32), VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
+    memory = @vkout VkPhysicalDeviceMemoryProperties vkGetPhysicalDeviceMemoryProperties(window, window.physical_device)
+    @test memory.memoryTypes[index + 1].propertyFlags & OpenWindows._flags(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0
+    @test_throws ErrorException OpenWindows.memory_type(window, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
     close(window)
 end
 

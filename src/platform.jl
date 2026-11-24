@@ -851,7 +851,8 @@ end
 
 Fill `data`, an array of plain data, from memory that Vulkan has mapped,
 `offset` bytes from `mapped`: what the GPU wrote, once it is done (after its
-fence).
+fence or semaphore) and made visible to the host (a barrier to
+`VK_ACCESS_2_HOST_READ_BIT` at `VK_PIPELINE_STAGE_2_HOST_BIT`).
 """
 function copy_from_mapped!(data::DenseArray{T}, mapped::Ptr; offset::Integer = 0) where {T}
     isbitstype(T) || throw(ArgumentError("only arrays of plain data can be copied from C's memory, not of `$T`"))

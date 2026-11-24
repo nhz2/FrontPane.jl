@@ -547,7 +547,9 @@ through its C API, as `OpenWindows.LibVulkan` declares it (`using
 OpenWindows.LibVulkan`): the `vk...` functions, `Vk...` structures and `VK_...`
 constants, with the names and arguments of the Vulkan specification, so its
 documentation and any C tutorial apply as they are. Each function takes one
-more argument, first: the window, whose driver the call goes to.
+more argument, first: the window, whose driver the call goes to. A
+`Commands` (inside a frame) or the Vulkan functions given to
+`configure_device` do as well.
 
 ```julia
 vkCmdDraw(window, commands.command_buffer, 3, 1, 0, 0)
@@ -668,7 +670,8 @@ devices = @vklist VkPhysicalDevice vkEnumeratePhysicalDevices(window, window.ins
   `VkViewport`, `VkPhysicalDeviceFeatures`): ordinary Julia structs. Pass one
   where Vulkan takes a pointer to it as `Ref(x)`, as for any value. Names that
   Vulkan writes into them, such as `deviceName` and `extensionName`, read as
-  `String`s, and bit fields read by their names; `@vkstruct` sets both.
+  `String`s, and bit fields read by their names; `@vkstruct` sets both. Other
+  fixed-size arrays are tuples, indexed from 1: `memoryTypes[index + 1]`.
 - **Every other structure** (`VkBufferCreateInfo`, `VkGraphicsPipelineCreateInfo`):
   an abstract type with no Julia values, which `@vkstruct` lays out in memory
   as C would, together with everything it points at. The result is a
@@ -765,7 +768,9 @@ copy_to_mapped!(mapped, data)                                 # data::Vector{Flo
 result = copy_from_mapped!(Vector{Float32}(undef, length(data)), mapped)
 ```
 
-`GPUBuffer` and `write_buffer!` do this for you.
+`GPUBuffer` and `write_buffer!` do this for you. To allocate memory of your
+own, `OpenWindows.memory_type(window, requirements.memoryTypeBits, properties)`
+finds the index of a memory type.
 [`examples/TriangleDemo`](examples/TriangleDemo) is a complete application.
 
 ## Testing and precompiling
