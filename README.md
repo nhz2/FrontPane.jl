@@ -1,5 +1,10 @@
 # OpenWindows
 
+> [!NOTE]
+> This package was vibe coded with [Claude Code](https://claude.com/claude-code).
+>
+> It has not been released yet, so the API may still change a lot.
+
 A small hardware and platform layer for Julia desktop applications that put a
 2D user interface on top of their own Vulkan 3D scene.
 
