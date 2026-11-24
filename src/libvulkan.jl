@@ -93,6 +93,21 @@ The members of the [`VkStructure`](@ref LibVulkan.VkStructure) `T`, in order.
 members(::Type{T}) where {T<:VkStructure} = MEMBERS[T]
 const MEMBERS = IdDict{Type,Tuple{Vararg{VkMember}}}()
 
+# The bit fields of plain structures: (name, the field they are stored in,
+# shift, width) for each.
+const BIT_FIELDS = IdDict{Type,Tuple{Vararg{Tuple{Symbol,Symbol,Int,Int}}}}()
+
+"""
+    LibVulkan.fixed_string(characters::NTuple{N,Cchar}) -> String
+
+The text in a fixed-size array of `char`, such as the `deviceName` Vulkan
+writes, up to its NUL. Fields of such arrays read as this already.
+"""
+function fixed_string(characters::NTuple{N,Cchar}) where {N}
+    n = something(findfirst(==(Cchar(0)), characters), N + 1) - 1
+    return String(UInt8[characters[i] % UInt8 for i in 1:n])
+end
+
 """
     LibVulkan.layout(T) -> (size, alignment)
 

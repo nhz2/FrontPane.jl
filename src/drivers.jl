@@ -171,7 +171,7 @@ _vk_global(entry::Ptr{Cvoid}, name::String) =
 
 function _instance_extension_names(vk::VulkanFunctions)
     _vk_function_or_null(vk, :vkEnumerateInstanceExtensionProperties) == C_NULL && return Set{String}()
-    return Set{String}(_vk_string(extension.extensionName) for extension in
+    return Set{String}(extension.extensionName for extension in
         @vklist VkExtensionProperties vkEnumerateInstanceExtensionProperties(vk, C_NULL))
 end
 

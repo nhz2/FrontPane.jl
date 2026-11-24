@@ -440,9 +440,11 @@ function _define_struct!(g::Generator, name::String)
         unit, used, unit_names = nothing, 0, String[]
     end
     stype = nothing
+    texts = Symbol[]        # fixed-size arrays of `char`: names that Vulkan writes
     for m in _members(g.r, name)
         T = _julia_type(g, CDecl(m.name, m.type, m.pointers, String[], 0, nothing))
         T === nothing && return false
+        m.type == "char" && m.pointers == 0 && !isempty(m.dims) && push!(texts, _field_name(m.name))
         if m.bits > 0
             if unit === nothing || used + m.bits > 8 * sizeof(unit)
                 close_unit!()
@@ -461,15 +463,19 @@ function _define_struct!(g::Generator, name::String)
     end
     close_unit!()
     _define!(g, name, :(struct $S; $(fields...); end))
-    if !isempty(bitfields)
+    # Bit fields read by their names; text read as a `String`, up to its NUL.
+    if !isempty(bitfields) || !isempty(texts)
         branches = [:(f === $(QuoteNode(b[1])) &&
                       return (getfield(x, $(QuoteNode(b[2]))) >> $(b[3])) & $((one(UInt64) << b[4]) - 1))
                     for b in bitfields]
+        append!(branches, [:(f === $(QuoteNode(t)) && return fixed_string(getfield(x, $(QuoteNode(t)))))
+                           for t in texts])
         Core.eval(g.mod, :(function Base.getproperty(x::$S, f::Symbol)
             $(branches...)
             return getfield(x, f)
         end))
     end
+    isempty(bitfields) || (getglobal(g.mod, :BIT_FIELDS)[Base.invokelatest(getglobal, g.mod, S)] = Tuple(bitfields))
     stype === nothing || Core.eval(g.mod, :(structure_type(::Type{$S}) = $(Symbol(stype))))
     return true
 end
@@ -644,8 +650,10 @@ function _commands(g::Generator)
         result = _julia_type(g, CDecl(first_element(c, "proto")))
         parameters = _parameters(c)
         # An array parameter is a pointer to its first element, as in C.
-        types = Any[_julia_type(g, isempty(p.dims) ? p :
-                     CDecl(p.name, p.type, p.pointers + 1, String[], 0, nothing)) for p in parameters]
+        # `const char*` is a C string: `ccall` checks a `String` for NULs.
+        types = Any[p.type == "char" && p.pointers == 1 && isempty(p.dims) ? Cstring :
+                    _julia_type(g, isempty(p.dims) ? p : CDecl(p.name, p.type, p.pointers + 1, String[], 0, nothing))
+                    for p in parameters]
         (result === nothing && CDecl(first_element(c, "proto")).type != "void") && continue
         any(isnothing, types) && continue
         # A `VkStructure` has no Julia value to pass by value.

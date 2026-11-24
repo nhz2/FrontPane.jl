@@ -197,3 +197,34 @@ end
     @test length(VkChain{VkQueueFamilyProperties2}(3)) == 3
     close(window)
 end
+
+@testset "text, bit fields and C strings" begin
+    window = headless(size = (8, 8))
+    # Names Vulkan writes into fixed arrays of `char` read as strings,
+    # in plain structures and in chains.
+    properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(window, window.physical_device)
+    @test properties.deviceName isa String && !isempty(properties.deviceName)
+    driver = @vkstruct VkPhysicalDeviceProperties2(pNext = VkPhysicalDeviceDriverProperties())
+    vkGetPhysicalDeviceProperties2(window, window.physical_device, driver)
+    @test driver.properties.deviceName == properties.deviceName
+    @test driver[VkPhysicalDeviceDriverProperties].driverName isa String
+    extensions = @vklist VkExtensionProperties vkEnumerateDeviceExtensionProperties(window,
+                                                                                   window.physical_device, C_NULL)
+    @test all(e -> startswith(e.extensionName, "VK_"), extensions)
+    # A string for one: it must fit with its NUL.
+    label = @vkstruct VkPhysicalDeviceDriverProperties(driverName = "mine")
+    @test label.driverName == "mine"
+    @test_throws ArgumentError @vkstruct VkPhysicalDeviceDriverProperties(driverName = "x"^300)
+    # String parameters are C strings: a NUL in one is an error, not a cut.
+    @test vkGetDeviceProcAddr(window, window.device, "vkCmdDraw") != C_NULL
+    @test_throws ArgumentError vkGetDeviceProcAddr(window, window.device, "vkCmdDraw\0")
+    close(window)
+    # Bit fields of plain structures, set and read by name.
+    instance = @vkstruct VkAccelerationStructureInstanceKHR(instanceCustomIndex = 5, mask = 0xff,
+        instanceShaderBindingTableRecordOffset = 3, flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR,
+        accelerationStructureReference = 0x1000)
+    @test instance.instanceCustomIndex == 5 && instance.mask == 0xff
+    @test instance.instanceShaderBindingTableRecordOffset == 3 && instance.flags == 1
+    @test instance.accelerationStructureReference == 0x1000
+    @test_throws ArgumentError @vkstruct VkAccelerationStructureInstanceKHR(mask = 0x100)
+end

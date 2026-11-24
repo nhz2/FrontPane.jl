@@ -331,7 +331,7 @@ the function given to [`open_window`](@ref) as `configure_device`, to ask for
 an extension only where there is one.
 """
 device_extension_names(vk, physical_device::VkPhysicalDevice) =
-    Set{String}(_vk_string(extension.extensionName) for extension in
+    Set{String}(extension.extensionName for extension in
         @vklist VkExtensionProperties vkEnumerateDeviceExtensionProperties(vk, physical_device, C_NULL))
 
 # Sets `g.instance`, `g.vk` and, with validation, `g.messenger`. Leaves the
@@ -355,7 +355,7 @@ function _create_instance!(g::Graphics, title::String, extensions::Vector{String
         # Layers are a part of the loader; a driver on its own has none.
         available = _vk_function_or_null(vk, :vkEnumerateInstanceLayerProperties) == C_NULL ?
             VkLayerProperties[] : @vklist VkLayerProperties vkEnumerateInstanceLayerProperties(vk)
-        if any(layer -> _vk_string(layer.layerName) == "VK_LAYER_KHRONOS_validation", available)
+        if any(layer -> layer.layerName == "VK_LAYER_KHRONOS_validation", available)
             push!(layers, "VK_LAYER_KHRONOS_validation")
         elseif !driver.loader
             @warn "OpenWindows: `validation = true` was requested, but the Vulkan validation layers " *
@@ -534,7 +534,7 @@ function _find_device(g::Graphics, software::Bool, extensions::Vector{String})
     seen = String[]         # every device, with why it will not do
     for physical_device in @vklist VkPhysicalDevice vkEnumeratePhysicalDevices(g, instance)
         properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(g, physical_device)
-        name = _vk_string(properties.deviceName)
+        name = properties.deviceName
         if software && properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU
             push!(seen, name * " (not a software renderer)")
             continue
@@ -1214,23 +1214,18 @@ end
 # Calls that block.
 #
 # Waiting for the GPU or for the display's next refresh can take a whole frame
-# time. These three calls are marked GC-safe, so that a task on another thread
-# that needs to collect garbage does not have to wait for them.
+# time. Such functions are called GC-safe (see `VK_GC_SAFE_COMMANDS`), so that
+# a task on another thread that needs to collect garbage does not wait for them.
 
 function _wait_fence(w, slot::FrameSlot)
-    fence = Ref(slot.fence)
-    code = @ccall gc_safe = true $(_vk_function(w, :vkWaitForFences))(w.device::VkDevice, 1::UInt32,
-        fence::Ptr{VkFence}, VK_TRUE::VkBool32, typemax(UInt64)::UInt64)::VkResult
-    _vk_checked(code, "vkWaitForFences")
+    @vkcheck vkWaitForFences(w, w.device, 1, Ref(slot.fence), VK_TRUE, typemax(UInt64))
     return
 end
 
 # Returns (image index, result code); the code may be an error.
 function _acquire_next_image(w, target::Target, semaphore::VkSemaphore, timeout_ns::Integer)
     index = Ref{UInt32}(0)
-    code = @ccall gc_safe = true $(_vk_function(w, :vkAcquireNextImageKHR))(
-        w.device::VkDevice, target.swapchain::VkSwapchainKHR, timeout_ns::UInt64,
-        semaphore::VkSemaphore, C_NULL::VkFence, index::Ptr{UInt32})::VkResult
+    code = vkAcquireNextImageKHR(w, w.device, target.swapchain, timeout_ns, semaphore, C_NULL, index)
     return Int(index[]), code
 end
 
@@ -1238,8 +1233,7 @@ end
 function _queue_present(w, target::Target, image_index::Int)
     info = @vkstruct VkPresentInfoKHR(pWaitSemaphores = target.render_finished[image_index + 1],
         pSwapchains = target.swapchain, pImageIndices = UInt32(image_index))
-    return @ccall gc_safe = true $(_vk_function(w, :vkQueuePresentKHR))(w.queue::VkQueue,
-        info::Ptr{VkPresentInfoKHR})::VkResult
+    return vkQueuePresentKHR(w, w.queue, info)
 end
 
 # ---------------------------------------------------------------------------

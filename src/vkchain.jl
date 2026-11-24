@@ -311,6 +311,17 @@ end
 @inline _vk_field(::Type{T}, value::T) where {T} = value
 @inline _vk_field(::Type{T}, value) where {T} = convert(T, value)
 @inline _vk_field(::Type{T}, value::Bool) where {T<:Integer} = T(value)
+# Text for a fixed-size array of `char`, with a NUL after it.
+function _vk_field(::Type{NTuple{N,Cchar}}, text::AbstractString) where {N}
+    bytes = codeunits(String(text))
+    (length(bytes) < N && !(0x00 in bytes)) ||
+        throw(ArgumentError("$(repr(text)) does not fit in $N C characters with a NUL"))
+    return ntuple(i -> i <= length(bytes) ? bytes[i] % Cchar : Cchar(0), Val(N))
+end
+
+# Fixed-size arrays of `char` hold text, read as a `String` up to the NUL.
+_vk_is_text(@nospecialize(T)) = T isa DataType && T <: Tuple && T !== Tuple{} &&
+                                 all(==(Cchar), fieldtypes(T))
 
 # A structure held by value, such as the `stage` of a compute pipeline.
 _vk_put_value!(b, ::Type{T}, at::Int, d::_VkDescription{T,names}) where {T,names} =
@@ -630,6 +641,7 @@ end
     at = :(getfield(v, :offset) + $(m.offset))
     if m.pointers == 0
         m.type <: VkStructure && return :(VkView{$(m.type)}(getfield(v, :data), getfield(v, :size), $at))
+        _vk_is_text(m.type) && return :(LibVulkan.fixed_string(_vk_load(v, $at, $(m.type))))
         return :(_vk_load(v, $at, $(m.type)))
     end
     name === :pNext && return :(throw(ArgumentError(
@@ -751,6 +763,7 @@ Base.show(io::IO, v::VkCView{T}) where {T} = print(io, "VkCView{", nameof(T), "}
     at = :(getfield(v, :pointer) + $(m.offset))
     if m.pointers == 0
         m.type <: VkStructure && return :(VkCView{$(m.type)}($at))
+        _vk_is_text(m.type) && return :(LibVulkan.fixed_string(unsafe_load(Ptr{$(m.type)}($at))))
         return :(unsafe_load(Ptr{$(m.type)}($at)))
     end
     count = m.count === Symbol() ? :(nothing) :
@@ -818,7 +831,8 @@ function _vk_fields(@nospecialize(T), @nospecialize(call))
         else
             error("`@vkstruct`: expected `field = value`, got `", argument, "`")
         end
-        names = T <: VkStructure ? map(m -> m.name, LibVulkan.members(T)) : fieldnames(T)
+        names = T <: VkStructure ? map(m -> m.name, LibVulkan.members(T)) :
+            (fieldnames(T)..., map(first, get(LibVulkan.BIT_FIELDS, T, ()))...)
         name in names || error("`@vkstruct`: `", nameof(T), "` has no field `", name, "`; it has ",
                                join(names, ", "))
         any(p -> p.first === name, given) && error("`@vkstruct`: the field `", name, "` is given twice")
@@ -868,11 +882,26 @@ end
 
 function _vk_plain(mod::Module, @nospecialize(T), @nospecialize(call))
     given = Dict(_vk_fields(T, call))
+    bits = get(LibVulkan.BIT_FIELDS, T, ())
     values = map(fieldnames(T), fieldtypes(T)) do name, type
+        # Bit fields are packed into the field that stores them.
+        packed = [:(_vk_bits($type, $(QuoteNode(b[1])), $(_vk_value(mod, given[b[1]], nothing, b[1])), $(b[3]), $(b[4])))
+                  for b in bits if b[2] === name && haskey(given, b[1])]
+        if !isempty(packed)
+            haskey(given, name) && error("`@vkstruct`: `", name, "` is given as a whole and by its bits")
+            return Expr(:call, :|, :(zero($type)), packed...)
+        end
         haskey(given, name) ? :(_vk_field($type, $(_vk_value(mod, given[name], nothing, name)))) :
             :(_vk_zero($type))
     end
     return :($T($(values...)))
+end
+
+# A bit field's value, shifted into place in the integer of type `T` that stores it.
+function _vk_bits(::Type{T}, name::Symbol, value, shift::Int, width::Int) where {T<:Integer}
+    v = convert(UInt64, value isa VkEnum ? Integer(value) : value)
+    v < (UInt64(1) << width) || throw(ArgumentError("`$name` is $width bits; $value does not fit"))
+    return T(v) << shift
 end
 
 """

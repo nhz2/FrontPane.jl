@@ -228,14 +228,36 @@ end
 _vk_function_or_null(x, name::Symbol) = _vk_table(x).pointers[VK_COMMAND_INDEX[name]]
 _vk_function(x, name::Symbol) = _vk_pointer(x, VK_COMMAND_INDEX[name], name)
 
+# The functions that can wait: for the GPU, for the display, or for a
+# shader compiler. They are called GC-safe, so that a task on another thread
+# that needs to collect garbage does not have to wait for them too. What they
+# are passed stays rooted by `ccall`, and Julia's collector moves nothing, so
+# their pointers stay good.
+const VK_GC_SAFE_COMMANDS = Set{Symbol}([
+    :vkWaitForFences, :vkWaitSemaphores, :vkWaitSemaphoresKHR, :vkQueueWaitIdle, :vkDeviceWaitIdle,
+    :vkAcquireNextImageKHR, :vkAcquireNextImage2KHR, :vkQueuePresentKHR,
+    :vkWaitForPresentKHR, :vkWaitForPresent2KHR,
+    :vkQueueSubmit, :vkQueueSubmit2, :vkQueueSubmit2KHR, :vkQueueBindSparse,
+    :vkGetQueryPoolResults, :vkGetSemaphoreCounterValue,
+    :vkCreateGraphicsPipelines, :vkCreateComputePipelines, :vkCreateRayTracingPipelinesKHR,
+    :vkCreateShadersEXT, :vkDeferredOperationJoinKHR, :vkBuildAccelerationStructuresKHR,
+])
+
 # For each function `vkF(a, b, ...)` of `LibVulkan`, the method
 # `vkF(x::T, a, b, ...)` that calls it through `x`'s table. Defined once the
 # types that have a table are.
 function _define_vulkan_methods(@nospecialize(T))
     for (i, c) in enumerate(LibVulkan.COMMANDS)
         name = c.name
-        @eval @inline LibVulkan.$name(x::$T, $(c.parameters...)) =
-            ccall(_vk_pointer(x, $i, $(QuoteNode(name))), $(c.result), ($(c.types...),), $(c.parameters...))
+        pointer = :(_vk_pointer(x, $i, $(QuoteNode(name))))
+        call = if name in VK_GC_SAFE_COMMANDS
+            arguments = (Expr(:(::), p, t) for (p, t) in zip(c.parameters, c.types))
+            Expr(:macrocall, Symbol("@ccall"), LineNumberNode(@__LINE__, Symbol(@__FILE__)),
+                 Expr(:(=), :gc_safe, true), Expr(:(::), Expr(:call, Expr(:$, pointer), arguments...), c.result))
+        else
+            :(ccall($pointer, $(c.result), ($(c.types...),), $(c.parameters...)))
+        end
+        @eval @inline LibVulkan.$name(x::$T, $(c.parameters...)) = $call
     end
 end
 
@@ -260,11 +282,6 @@ end
 
 # --- Small conversions.
 
-# The text in a fixed-size character array of a Vulkan structure.
-function _vk_string(characters::NTuple{N,Cchar}) where {N}
-    length = something(findfirst(==(0), characters), N + 1) - 1
-    return String(UInt8[characters[i] % UInt8 for i in 1:length])
-end
 
 # Vulkan packs versions into 32 bits.
 _vk_version(major::Integer, minor::Integer, patch::Integer = 0) =
