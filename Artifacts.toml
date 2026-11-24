@@ -145,17 +145,17 @@ os = "linux"
 # the MoltenVK_jll package is built from.
 [[MoltenVK]]
 arch = "aarch64"
-git-tree-sha1 = "2369e98b5260a6fd61c7fb5df9e6527539573ec6"
+git-tree-sha1 = "62e84126c98b9c08cb8fa4f6d6cddca71e35e7c6"
 os = "macos"
 
     [[MoltenVK.download]]
-    sha256 = "f9809e48d825aa301ab069ae0ed92d90f7aedf5a4230d5140eb2d876856db747"
+    sha256 = "451fbd3674c02093098c289cf84d7ba5f03522f9347cb0c3eeb660d500247b37"
     url = "https://github.com/nhz2/MoltenVK_jll.jl/releases/download/MoltenVK-v1.4.1+0/MoltenVK.v1.4.1.aarch64-apple-darwin.tar.gz"
 [[MoltenVK]]
 arch = "x86_64"
-git-tree-sha1 = "eaf744a6132c05441c77172a2f984efda9ddd08f"
+git-tree-sha1 = "861ea61e8d3ac70975b52a7160edc5e116ae7814"
 os = "macos"
 
     [[MoltenVK.download]]
-    sha256 = "260c6a9d883d7a0b59a948b53a092dbe978752e315340d00bf8a33c13e32faba"
+    sha256 = "7a825f7360618a01cbcf864043ed6a39944753defcbb752526b73b522b428374"
     url = "https://github.com/nhz2/MoltenVK_jll.jl/releases/download/MoltenVK-v1.4.1+0/MoltenVK.v1.4.1.x86_64-apple-darwin.tar.gz"
