@@ -571,7 +571,7 @@ function _define_tag_layout!(g::Generator, name::String)
     size, alignment, offsets = layout
     members = _members(g.r, name)
     names = Set(m.name for m in members)
-    entries = Expr[]
+    entries = VkMember[]
     stype = nothing
     for (m, offset) in zip(members, offsets)
         if m.pointers == 0
@@ -581,11 +581,11 @@ function _define_tag_layout!(g::Generator, name::String)
             (T === nothing || (m.type in keys(g.r.types) && !(m.type in g.defined) && _named(m.type))) && (T = Cvoid)
         end
         count, bytes = m.pointers > 0 ? _count(g, name, m, names) : (Symbol(), false)
-        push!(entries, :(VkMember($(QuoteNode(_field_name(m.name))), $offset, $T, $(m.pointers),
-                                  $(QuoteNode(count)), $bytes, $(m.optional))))
+        push!(entries, VkMember(_field_name(m.name), offset, T, m.pointers, count, bytes, m.optional))
         m.stype === nothing || (stype = m.stype)
     end
-    Core.eval(g.mod, :(members(::Type{$S}) = ($(entries...),)))
+    # A table, not a method each: they are read while compiling, not running.
+    getglobal(g.mod, :MEMBERS)[Base.invokelatest(getglobal, g.mod, S)] = Tuple(entries)
     Core.eval(g.mod, :(layout(::Type{$S}) = ($size, $alignment)))
     _category(g.r, name) == "union" && Core.eval(g.mod, :(is_union(::Type{$S}) = true))
     stype === nothing || Core.eval(g.mod, :(structure_type(::Type{$S}) = $(Symbol(stype))))

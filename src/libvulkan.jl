@@ -90,7 +90,8 @@ end
 
 The members of the [`VkStructure`](@ref LibVulkan.VkStructure) `T`, in order.
 """
-function members end
+members(::Type{T}) where {T<:VkStructure} = MEMBERS[T]
+const MEMBERS = IdDict{Type,Tuple{Vararg{VkMember}}}()
 
 """
     LibVulkan.layout(T) -> (size, alignment)

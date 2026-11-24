@@ -795,7 +795,7 @@ end
 # --- @vkstruct.
 
 # Whether `name` is, in `mod`, a type that `@vkstruct` lays out.
-function _vk_structure_type(mod::Module, name)
+function _vk_structure_type(mod::Module, @nospecialize(name))
     (name isa Symbol || Meta.isexpr(name, :.)) || return nothing
     T = try
         Core.eval(mod, name)
@@ -807,7 +807,7 @@ function _vk_structure_type(mod::Module, name)
 end
 
 # The fields of a `Vk...(field = value, ...)` written in `@vkstruct`.
-function _vk_fields(T, call)
+function _vk_fields(@nospecialize(T), @nospecialize(call))
     given = Pair{Symbol,Any}[]
     for argument in call.args[2:end]
         Meta.isexpr(argument, :parameters) && error("`@vkstruct`: write the fields without a `;`")
@@ -831,7 +831,7 @@ end
 
 # The code for a value given in `@vkstruct`: structures written in it, as
 # `VkFoo(...)`, in tuples and vectors too, are laid out in place.
-function _vk_value(mod::Module, value, parent, member::Symbol)
+function _vk_value(mod::Module, @nospecialize(value), @nospecialize(parent), member::Symbol)
     if Meta.isexpr(value, :call)
         T = _vk_structure_type(mod, value.args[1])
         T === nothing && return esc(value)
@@ -859,14 +859,14 @@ function _vk_value(mod::Module, value, parent, member::Symbol)
     return esc(value)
 end
 
-function _vk_description(mod::Module, T, call)
+function _vk_description(mod::Module, @nospecialize(T), @nospecialize(call))
     given = _vk_fields(T, call)
     names = Tuple(p.first for p in given)
     values = [_vk_value(mod, p.second, T, p.first) for p in given]
     return :(_vk_describe($T, Val($names), $(values...)))
 end
 
-function _vk_plain(mod::Module, T, call)
+function _vk_plain(mod::Module, @nospecialize(T), @nospecialize(call))
     given = Dict(_vk_fields(T, call))
     values = map(fieldnames(T), fieldtypes(T)) do name, type
         haskey(given, name) ? :(_vk_field($type, $(_vk_value(mod, given[name], nothing, name)))) :
