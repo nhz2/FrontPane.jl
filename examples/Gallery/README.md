@@ -17,11 +17,11 @@ Escape or closing the window quits.
 | **Input** | The mouse position, held buttons, scroll amounts and typed text as the window reports them, the newest events, the pointer shapes, and the clipboard. |
 | **Window** | Size, scale and frame rate; the background color; turning the 3D scene off; opening a second window; `window.visible` when you minimize it. |
 
-Like [CubeDemo](../CubeDemo), it is a package that precompiles `main`, with
+Like [TriangleDemo](../TriangleDemo), it is a package that precompiles `main`, with
 tests that run without a display:
 
 ```
 julia --project=examples/Gallery -e 'using Pkg; Pkg.test()'
 ```
 
-The 3D scene is CubeDemo's; this package depends on it.
+The 3D scene, the cube, is in `src/cube.jl`.

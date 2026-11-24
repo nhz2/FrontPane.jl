@@ -643,7 +643,7 @@ devices = OpenWindows.@vklist VkPhysicalDevice vkEnumeratePhysicalDevices(window
 A pointer field of `@vkstruct` also takes a `Vector`, a `Ref` or a `String` to
 point at. The structure only holds the address, so keep those alive with
 `GC.@preserve` until Vulkan has read them.
-[`examples/CubeDemo`](../examples/CubeDemo) is a complete application.
+[`examples/TriangleDemo`](../examples/TriangleDemo) is a complete application.
 
 ## Testing and precompiling
 

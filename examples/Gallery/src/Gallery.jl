@@ -3,12 +3,12 @@
 
 One window that shows everything OpenWindows does, a page at a time: every
 widget, the drawing functions, what the window reports about input, and the
-window itself. A cube drawn with Vulkan turns behind it all.
+window itself. A cube drawn with Vulkan (`src/cube.jl`) turns behind it all.
 
 Run it with `Gallery.main()`, or `julia --project=examples/Gallery -m Gallery`.
 The pages are picked at the top; Escape or closing the window quits.
 
-It is a package for the same reasons as [`CubeDemo`](../CubeDemo): it
+It is a package for the same reasons as [`TriangleDemo`](../TriangleDemo): it
 precompiles, and it has tests, which drive a headless window.
 """
 module Gallery
@@ -18,7 +18,10 @@ using Colors: N0f8
 using OpenWindows
 using OpenWindows: @vkout
 using VulkanCore.LibVulkan
-import CubeDemo                 # for its 3D scene
+using Rotations: RotX, RotY
+using StaticArrays: SA, SA_F32, SMatrix, SVector, @SMatrix, push
+
+include("cube.jl")
 
 const PAGES = (:widgets, :drawing, :input, :window)
 const FRUITS = (:apple, :pear, :plum)
@@ -75,7 +78,7 @@ freed with it; the second window, while it is open, is closed with
 """
 mutable struct App
     const window::Window
-    const scene::CubeDemo.Scene
+    const scene::Scene                      # the cube
     const state::State
     const texture::Rect                     # where the checkerboard is in the window's atlas
     const plasma::Matrix{RGBA{N0f8}}        # an image that is made anew every frame
@@ -90,7 +93,7 @@ function App(window::Window)
     # Vulkan's C API, with the handles the window exposes.
     properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(window.physical_device)
     name = String(UInt8[c % UInt8 for c in properties.deviceName if c != 0])
-    return App(window, CubeDemo.Scene(window), State(), texture,
+    return App(window, Scene(window), State(), texture,
                fill(RGBA{N0f8}(0, 0, 0, 1), 96, 96), name, nothing)
 end
 
@@ -424,7 +427,7 @@ function step!(app::App)
     if commands !== nothing
         begin_pass!(commands)
         state.show_scene &&
-            CubeDemo.draw_scene(app.scene, window, commands.command_buffer, state.angle, 5.0)
+            draw_scene(app.scene, window, commands.command_buffer, state.angle)
         draw_gui!(commands)
         submit_commands!(commands)
     end

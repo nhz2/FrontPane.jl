@@ -1,5 +1,5 @@
-name = "CubeDemo"
-uuid = "37be1f6f-89c2-4ba5-9cac-3cf9aaa80b1a"
+name = "TriangleDemo"
+uuid = "2e36a3a0-85cf-4ff0-9ee4-c7cdd675e412"
 version = "0.1.0"
 
 [deps]

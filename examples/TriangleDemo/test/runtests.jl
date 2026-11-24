@@ -5,9 +5,9 @@
 # do what a user would do, then look at the application's state and at the
 # picture it drew.
 
-using CubeDemo
-using CubeDemo: App, State, PANEL, step!, cube_transform, perspective,
-                SPEED, TITLE, PAUSED, RESET, COLOR
+using TriangleDemo
+using TriangleDemo: App, State, PANEL, step!, scene_transform, perspective,
+                    SPEED, TITLE, PAUSED, RESET, COLOR
 using StaticArrays: SVector
 using OpenWindows
 using Colors
@@ -18,7 +18,17 @@ using Base.ScopedValues: @with
 # -1..1 (y down) and depth in 0..1.
 clip(m, x, y, z) = (p = m * SVector(x, y, z, 1); p[1:3] / p[4])
 
-@testset "CubeDemo" begin
+# The pixel of an 800 × 600 picture where a transform puts a point, as (row, column).
+function pixel(m, x, y, z)
+    p = clip(m, x, y, z)
+    return round(Int, (p[2] + 1) / 2 * 600), round(Int, (p[1] + 1) / 2 * 800)
+end
+
+# Whether a color is mostly red, or mostly blue.
+reddish(c) = red(c) > 2 * max(green(c), blue(c))
+bluish(c) = blue(c) > max(red(c), green(c))
+
+@testset "TriangleDemo" begin
     window = open_window(; headless = true, software = true, size = (800, 600))
     app = App(window)
     state = app.state
@@ -31,10 +41,9 @@ clip(m, x, y, z) = (p = m * SVector(x, y, z, 1); p[1:3] / p[4])
         @test step!(app)
         image = screenshot(window)
         @test size(image) == (600, 800)
-        # The cube is in the middle of the picture, in its color, and the
-        # corners show the background.
-        middle = image[300, 400]
-        @test max(red(middle), green(middle), blue(middle)) > 0.3
+        # The first triangle faces the camera, in its color, and the corners
+        # show the background.
+        @test reddish(image[pixel(scene_transform(800, 600, 0, 5), 0.3, 0, 0)...])
         @test all(pixel -> max(red(pixel), green(pixel), blue(pixel)) < 0.1,
                   (image[590, 10], image[590, 790], image[10, 790]))
         # The controls are drawn over the scene, on a panel.
@@ -46,13 +55,24 @@ clip(m, x, y, z) = (p = m * SVector(x, y, z, 1); p[1:3] / p[4])
         projection = perspective(deg2rad(50), 4 / 3, 0.1, 100)
         @test clip(projection, 0, 0, -0.1)[3] ≈ 0 atol = 1e-5
         @test clip(projection, 0, 0, -100)[3] ≈ 1
-        # The middle of the cube is in the middle of the window, in front of the camera.
-        middle = clip(cube_transform(800, 600, 1.0, 5.0), 0, 0, 0)
+        # The middle of the triangles is in the middle of the window, in front of the camera.
+        middle = clip(scene_transform(800, 600, 1.0, 5.0), 0, 0, 0)
         @test middle[1:2] ≈ [0, 0] atol = 1e-5
         @test 0 < middle[3] < 1
     end
 
-    @testset "the cube turns with time" begin
+    @testset "the nearer triangle hides the farther" begin
+        # Turned an eighth, the first triangle's left half comes toward the
+        # camera and its right half goes away, and the second's the other way.
+        state.angle = π / 4
+        step!(app)
+        image = screenshot(window)
+        straight = scene_transform(800, 600, 0, 5)      # for places in the picture
+        @test reddish(image[pixel(straight, -0.2, 0, 0)...])
+        @test bluish(image[pixel(straight, 0.2, 0, 0)...])
+    end
+
+    @testset "the triangles turn with time" begin
         # A headless window's clock only moves when time is fed.
         state.angle = 0
         step!(app)
@@ -72,7 +92,7 @@ clip(m, x, y, z) = (p = m * SVector(x, y, z, 1); p[1:3] / p[4])
 
     @testset "the controls" begin
         step!(app)
-        # The checkbox pauses, and a paused cube stays where it is.
+        # The checkbox pauses, and paused triangles stay where they are.
         use_checkbox!(window, PAUSED, true); step!(app)
         @test state.paused
         angle = state.angle
@@ -88,11 +108,12 @@ clip(m, x, y, z) = (p = m * SVector(x, y, z, 1); p[1:3] / p[4])
         use_text_field!(window, TITLE, "Hello"); step!(app)
         @test state.title == "Hello"
 
-        # The color picker colors the cube.
-        use_color_picker!(window, COLOR, RGB(0.2, 0.6, 0.8)); step!(app)
-        @test state.color == RGB{Float32}(0.2, 0.6, 0.8)
-        middle = screenshot(window)[300, 400]
-        @test blue(middle) > green(middle) > red(middle)
+        # The color picker colors the first triangle.
+        state.angle = 0                                 # facing the camera
+        use_color_picker!(window, COLOR, RGB(0.3, 0.8, 0.2)); step!(app)
+        @test state.color == RGB{Float32}(0.3, 0.8, 0.2)
+        first = screenshot(window)[pixel(scene_transform(800, 600, 0, state.distance), 0.3, 0, 0)...]
+        @test green(first) > max(red(first), blue(first))
         # Escape while the picker is open closes it, and does not quit.
         feed_click!(window, COLOR); step!(app)
         feed_key!(window, Buttons.key_escape); step!(app)
@@ -115,7 +136,7 @@ clip(m, x, y, z) = (p = m * SVector(x, y, z, 1); p[1:3] / p[4])
         feed_scroll!(window, 0, 1)
         step!(app)
         @test state.distance ≈ 4.05
-        # Dragging the scene turns the cube, a hundredth of a radian a pixel;
+        # Dragging the scene turns the triangles, a hundredth of a radian a pixel;
         # dragging on the panel does not.
         angle = state.angle
         feed_motion!(window, 600, 400)
@@ -139,8 +160,8 @@ clip(m, x, y, z) = (p = m * SVector(x, y, z, 1); p[1:3] / p[4])
         step!(app)
         @test state.clicks == 1
         @test state.yaw ≈ 0.3 && state.pitch ≈ -0.15
-        middle = clip(cube_transform(800, 600, state.angle, state.distance, state.yaw, state.pitch), 0, 0, 0)
-        @test middle[1] < 0 && middle[2] > 0     # looking right and up, the cube is left and lower
+        middle = clip(scene_transform(800, 600, state.angle, state.distance, state.yaw, state.pitch), 0, 0, 0)
+        @test middle[1] < 0 && middle[2] > 0     # looking right and up, the triangles are left and lower
         feed_key!(window, Buttons.key_tab); step!(app)        # the controls take no keys meanwhile
         @test !wants_keyboard(window)
         feed_key!(window, Buttons.key_escape); step!(app)
@@ -167,6 +188,6 @@ clip(m, x, y, z) = (p = m * SVector(x, y, z, 1); p[1:3] / p[4])
 
     @testset "the program" begin
         # The whole thing, as `main` runs it, for a few frames.
-        @test (@with OpenWindows.HEADLESS => true OpenWindows.SOFTWARE => true OpenWindows.FRAME_LIMIT => 3 CubeDemo.main()) == 0
+        @test (@with OpenWindows.HEADLESS => true OpenWindows.SOFTWARE => true OpenWindows.FRAME_LIMIT => 3 TriangleDemo.main()) == 0
     end
 end

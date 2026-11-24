@@ -1,33 +1,33 @@
 """
-    CubeDemo
+    TriangleDemo
 
-A small application built on OpenWindows: a spinning cube drawn with Vulkan,
-with controls over it. Run it with `CubeDemo.main()`, or
-`julia --project -m CubeDemo`.
+A small application built on OpenWindows: two spinning triangles drawn with
+Vulkan, with controls over them. Run it with `TriangleDemo.main()`, or
+`julia --project -m TriangleDemo`.
 
-- `src/CubeDemo.jl` (this file): the application, its state, and its controls.
-- `src/cube.jl`: the 3D part, from the cube's corners to the GPU.
+- `src/TriangleDemo.jl` (this file): the application, its state, and its controls.
+- `src/triangles.jl`: the 3D part, from the triangles' corners to the GPU.
 """
-module CubeDemo
+module TriangleDemo
 
 using Colors
 using OpenWindows
 using Rotations: RotX, RotY
-using StaticArrays: SA, SA_F32, SMatrix, SVector, @SMatrix, push
+using StaticArrays: SA, SA_F32, SMatrix, SVector, @SMatrix
 
-include("cube.jl")
+include("triangles.jl")
 
 "Everything that changes while the demo runs, apart from the window, so tests can set and check it."
 Base.@kwdef mutable struct State
     speed::Float64 = 1.0            # radians per second
-    distance::Float64 = 5.0         # from the camera to the cube
+    distance::Float64 = 5.0         # from the camera to the triangles
     angle::Float64 = 0.0
     yaw::Float64 = 0.0              # where the camera looks: radians to the right
     pitch::Float64 = 0.0            # ... and down
     clicks::Int = 0                 # left clicks while looking around
     paused::Bool = false
-    color::RGB{Float32} = RGB(0.85, 0.29, 0.23)     # of the cube, in sRGB as pickers have it
-    title::String = "A spinning cube"
+    color::RGB{Float32} = RGB(0.85, 0.29, 0.23)     # of the first triangle, in sRGB as pickers have it
+    title::String = "Two spinning triangles"
 end
 
 """
@@ -48,11 +48,11 @@ App(window::Window) = App(window, Scene(window), State())
     main() -> 0
 
 Run the demo until its window is closed. `@main` makes this the entry point of
-`julia -m CubeDemo`, which passes the command-line arguments and takes the
+`julia -m TriangleDemo`, which passes the command-line arguments and takes the
 result as the exit code.
 """
 function (@main)(arguments = String[])
-    open_window(; title = "OpenWindows cube", size = (800, 600),
+    open_window(; title = "OpenWindows triangles", size = (800, 600),
                 background = RGB(0.02, 0.02, 0.04)) do window       # closed when this ends
         app = App(window)
         while !should_close(window)
@@ -70,8 +70,8 @@ end
 """
     step!(app) -> Bool
 
-Do one frame: take in input, advance the cube by the time since the last frame,
-and draw. Returns whether a frame was shown.
+Do one frame: take in input, advance the triangles by the time since the last
+frame, and draw. Returns whether a frame was shown.
 """
 function step!(app::App)
     window, state = app.window, app.state
@@ -92,7 +92,7 @@ function step!(app::App)
     state.pitch = clamp(state.pitch + 0.003 * dy, -1.5, 1.5)
     state.paused || (state.angle += state.speed * window.dt / 1e9)
     interface!(app)
-    # The interface is complete. Record the frame: the cube, and the interface over it.
+    # The interface is complete. Record the frame: the triangles, and the interface over them.
     commands = begin_commands!(window)
     commands === nothing && return false    # dropped: the window is hidden, or was just resized
     begin_pass!(commands)                   # the window's render pass, cleared to the background
@@ -156,4 +156,4 @@ end
 # everything `main` calls, also what only runs when a control is clicked.
 precompile(main, (Vector{String},))
 
-end # module CubeDemo
+end # module TriangleDemo

@@ -3,7 +3,7 @@
 ## Make applications simpler to write
 
 The examples are the starting point for most applications, so what they repeat
-belongs in OpenWindows. Today CubeDemo and Gallery both write their own
+belongs in OpenWindows. Today TriangleDemo and Gallery both write their own
 `step!`/`main` loop, a `try`/`catch` around `App`, a `handle_events!` that ends
 in `empty!(window.events)`, row layout helpers (Gallery's `Rows`, `row!`,
 `named`), and a `click!` helper in their tests and precompile workloads.
@@ -14,7 +14,7 @@ In rough order of value:
 1. **Input for the frame, already filtered for the interface.** Done:
    `begin_drawing!` polls and moves the queue to `window.frame_events`, and
    `pressed(window, button)`, `scrolled(window)` and `dragged(window)` give the
-   application what the widgets leave. CubeDemo has no event loop any more.
+   application what the widgets leave. TriangleDemo has no event loop any more.
    The widgets read `window.frame_events` too, so Gallery's `handle_events!`
    goes through that after `begin_drawing!` instead of emptying the queue.
 
@@ -26,14 +26,14 @@ In rough order of value:
 
 3. **No `run!`.** Decided against it: the loop is short and reads better
    written out. Done instead: `open_window(body; kwargs...)` closes the window
-   when `body` returns or throws, and CubeDemo's `App(window)` takes the window
+   when `body` returns or throws, and TriangleDemo's `App(window)` takes the window
    rather than opening one. Gallery's `App(window)` does too.
 
 4. **Feeding input by widget `ID`.** Done: `feed_click!(window, id)` clicks
    the middle of where the widget could be seen in the last frame, and
-   `feed_key!(window, key; holding)` presses and releases a key. CubeDemo's
+   `feed_key!(window, key; holding)` presses and releases a key. TriangleDemo's
    and Gallery's tests use them; Gallery's tab test still clicks a pixel,
-   since `choice!` is one widget. CubeDemo and Gallery no longer have
+   since `choice!` is one widget. TriangleDemo and Gallery no longer have
    workloads: `precompile(main, (Vector{String},))` compiles as much, since the
    code is type-stable, without running anything.
 
@@ -60,7 +60,7 @@ In rough order of value:
    and for tests `feed_mouse_moved!` and `feed_focus!`. Motion of the wrong
    kind for the setting is dropped when events are taken in; the click that
    brings the window back is swallowed; the lock comes back by itself with
-   the keyboard. CubeDemo looks around with E.
+   the keyboard. TriangleDemo looks around with E.
    Verified: headless tests; on Wayland (KWin) end to end in a nested
    compositor driven by fake input; on X11 (Xwayland) locking, release,
    pointer put back, focus and retries, but not real motion. Windows and
@@ -70,7 +70,10 @@ In rough order of value:
 
 Next: 5 and 6, or the mouse lock (8).
 
-## CubeDemo
+## TriangleDemo
+
+Renamed from CubeDemo on 2026-11-24: two crossed triangles in place of the
+lit cube, so the 3D part has no normals or lighting. Gallery has its own cube.
 
 - Once the items above exist, rewrite it so it is enjoyable to read from start
   to end. Likely under 100 lines for the application file.

@@ -1,56 +1,60 @@
-# CubeDemo
+# TriangleDemo
 
-A small application built on [OpenWindows](../../OpenWindows): a spinning cube
-drawn with Vulkan, with controls drawn over it. It is a package rather than a
-script, so that it precompiles and can be tested.
+A small application built on [OpenWindows](../../OpenWindows): two spinning
+triangles drawn with Vulkan, with controls drawn over them. It is a package
+rather than a script, so that it precompiles and can be tested.
 
 ```
-CubeDemo/
+TriangleDemo/
 ├── src/
-│   ├── CubeDemo.jl        the application: state, main loop, controls
-│   └── cube.jl            the 3D part: the cube, its transform, drawing it
+│   ├── TriangleDemo.jl    the application: state, main loop, controls
+│   └── triangles.jl       the 3D part: the triangles, their transform, drawing them
 └── test/runtests.jl       tests, run without a display
 ```
 
 ## Running it
 
 ```
-cd examples/CubeDemo
+cd examples/TriangleDemo
 julia --project -e 'using Pkg; Pkg.instantiate()'     # once
-julia --project -m CubeDemo
+julia --project -m TriangleDemo
 ```
 
-`-m CubeDemo` runs the function marked `@main` in `src/CubeDemo.jl`; from the
-REPL, `using CubeDemo; CubeDemo.main()` does the same. The controls change the
-cube, dragging the scene turns it, scrolling zooms, Space pauses, E looks
+`-m TriangleDemo` runs the function marked `@main` in `src/TriangleDemo.jl`;
+from the REPL, `using TriangleDemo; TriangleDemo.main()` does the same. The
+controls change the speed, the distance and the first triangle's color,
+dragging the scene turns the triangles, scrolling zooms, Space pauses, E looks
 around with the mouse until Escape, and Escape quits.
 
 ## Reading it
 
-`src/CubeDemo.jl` reads top to bottom: the state, the main loop, then what a
-frame does. Three choices in it make the rest of this page possible:
+`src/TriangleDemo.jl` reads top to bottom: the state, the main loop, then what
+a frame does. Three choices in it make the rest of this page possible:
 
 - **The state is one structure, apart from the window.** `State` holds the
   speed, the angle, the title and so on; `App(window)` holds the window, the scene and
   a `State`; `main` opens the window and gives it to `App`.
 - **One function does one frame.** `step!(app)` takes in input, advances the
-  cube by the time since the last frame (`window.dt`), and draws. `main` is a
-  loop around it; tests call it themselves. A
+  triangles by the time since the last frame (`window.dt`), and draws. `main`
+  is a loop around it; tests call it themselves. A
   headless window's clock only moves when they feed it time, so nothing
   depends on the real clock.
 - **Tests find controls by their `ID`.** `feed_click!(window, RESET)` and
   `use_slider!(window, SPEED, 2)` need no coordinates, so the layout stays
   where the controls are drawn, in `interface!`, as rows handed out by `Rows`.
 
-`src/cube.jl` is the 3D part, and can be read on its own: the cube as 36
-corners, the one 4×4 matrix that places it in front of the camera with
-perspective (StaticArrays and Rotations.jl), and the GPU objects that draw it.
+`src/triangles.jl` is the 3D part, and can be read on its own: the triangles,
+each three corners and a color, in GPU memory; the 4×4 matrix that places them
+in front of the camera with perspective (StaticArrays and Rotations.jl); and
+the GPU objects that draw them, all in one draw call. It works the same for
+any number of triangles. These two cross, so the depth buffer decides which
+one shows at each pixel.
 
 ## Precompilation
 
 Without it, the first frame waits more than a second for the compiler. The
-last line of `src/CubeDemo.jl` compiles `main` while the package precompiles,
-and the code is stored in the package's cache:
+last line of `src/TriangleDemo.jl` compiles `main` while the package
+precompiles, and the code is stored in the package's cache:
 
 ```julia
 precompile(main, (Vector{String},))
@@ -86,7 +90,7 @@ step!(app)
 angle = state.angle
 feed_time!(window, 1_000_000_000)   # a second passes
 step!(app)
-@test state.angle == angle          # and the cube has not moved
+@test state.angle == angle          # and the triangles have not moved
 ```
 
 They run with the software renderer, so they work the same on a laptop and on
