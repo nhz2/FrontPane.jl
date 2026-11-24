@@ -502,6 +502,8 @@ function _define_union!(g::Generator, name::String)
         return getfield(x, f)
     end))
     Core.eval(g.mod, :(Base.propertynames(::$S) = $(Tuple(_field_name(m.name) for m in members))))
+    getglobal(g.mod, :UNION_MEMBERS)[Base.invokelatest(getglobal, g.mod, S)] =
+        Tuple((_field_name(m.name), T) for (m, T) in zip(members, types))
     return true
 end
 
@@ -593,7 +595,6 @@ function _define_tag_layout!(g::Generator, name::String)
     # A table, not a method each: they are read while compiling, not running.
     getglobal(g.mod, :MEMBERS)[Base.invokelatest(getglobal, g.mod, S)] = Tuple(entries)
     Core.eval(g.mod, :(layout(::Type{$S}) = ($size, $alignment)))
-    _category(g.r, name) == "union" && Core.eval(g.mod, :(is_union(::Type{$S}) = true))
     stype === nothing || Core.eval(g.mod, :(structure_type(::Type{$S}) = $(Symbol(stype))))
     heads = attribute(g.r.types[name], "structextends")
     if heads !== nothing

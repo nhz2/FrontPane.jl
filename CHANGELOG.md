@@ -39,6 +39,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `@vkout` and `@vklist` give chains for such structures. `OpenWindows.VkCView`
   reads structures in Vulkan's own memory, as in a callback.
 - `begin_pass!(commands, info)` takes a `VkChain{VkRenderingInfo}`.
+- Names that Vulkan writes into fixed-size `char` arrays, such as
+  `deviceName` and `extensionName`, read as `String`s. String parameters of
+  Vulkan functions are C strings, checked for NULs.
+- `@vkstruct` sets bit fields of plain structures by name, such as the `mask`
+  of a `VkAccelerationStructureInstanceKHR`.
+- Inside `@vkstruct`, arrays of structures can be comprehensions,
+  `pBindings = [VkDescriptorSetLayoutBinding(binding = i, ...) for i in 0:2]`,
+  and unions are written with the member meant, `VkClearValue(color = ...)`.
+
+### Added
+
+- `OpenWindows.copy_to_mapped!` and `OpenWindows.copy_from_mapped!` copy arrays
+  to and from memory Vulkan has mapped, keeping Julia's side alive as `ccall`
+  would.
 
 ### Removed
 

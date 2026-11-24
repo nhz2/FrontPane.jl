@@ -22,7 +22,7 @@ end
     @test L.layout(VkImageMemoryBarrier) == (72, 8)
     @test L.layout(VkGraphicsPipelineCreateInfo) == (144, 8)
     @test L.layout(VkWriteDescriptorSet) == (64, 8)
-    @test L.is_union(VkDeviceOrHostAddressConstKHR) && L.layout(VkDeviceOrHostAddressConstKHR) == (8, 8)
+    @test L.layout(VkDeviceOrHostAddressConstKHR) == (8, 8)
     @test VkPhysicalDeviceVulkan12Features <: VkStructure && isabstracttype(VkPhysicalDeviceVulkan12Features)
     @test !(VkExtent2D <: VkStructure) && isbitstype(VkExtent2D)
     @test VkDeviceCreateInfo in L.extends(VkPhysicalDeviceVulkan12Features)
@@ -227,4 +227,34 @@ end
     @test instance.instanceShaderBindingTableRecordOffset == 3 && instance.flags == 1
     @test instance.accelerationStructureReference == 0x1000
     @test_throws ArgumentError @vkstruct VkAccelerationStructureInstanceKHR(mask = 0x100)
+end
+
+@testset "comprehensions, unions and mapped memory" begin
+    # Structures made in a loop, laid out in place.
+    layout = @vkstruct VkDescriptorSetLayoutCreateInfo(
+        pBindings = [VkDescriptorSetLayoutBinding(binding = i, descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                                  descriptorCount = 1, stageFlags = VK_SHADER_STAGE_COMPUTE_BIT)
+                     for i in 0:2])
+    @test layout.bindingCount == 3 && [b.binding for b in layout.pBindings] == [0, 1, 2]
+    names = ["a", "b"]
+    stages = @vkstruct VkGraphicsPipelineCreateInfo(
+        pStages = [VkPipelineShaderStageCreateInfo(pName = n) for n in names if n != "c"])
+    @test [s.pName for s in stages.pStages] == names
+    # A union, by the member meant; nested, too.
+    clear = @vkstruct VkClearValue(color = VkClearColorValue(float32 = (0, 0.5, 1, 1)))
+    @test clear.color.float32 == (0f0, 0.5f0, 1f0, 1f0)
+    attachment = @vkstruct VkRenderingAttachmentInfo(
+        clearValue = VkClearValue(depthStencil = VkClearDepthStencilValue(1, 0)))
+    @test attachment.clearValue.depthStencil.depth == 1
+    @test_throws Exception macroexpand(@__MODULE__, :(@vkstruct VkClearValue(colour = 1)))
+    # Copying to and from memory that C owns, here C's own malloc.
+    data = Float32[1, 2, 3]
+    memory = Libc.malloc(16)
+    try
+        @test OpenWindows.copy_to_mapped!(memory, data; offset = 4) == memory
+        @test OpenWindows.copy_from_mapped!(zeros(Float32, 3), memory; offset = 4) == data
+        @test_throws ArgumentError OpenWindows.copy_to_mapped!(memory, Any[1])
+    finally
+        Libc.free(memory)
+    end
 end

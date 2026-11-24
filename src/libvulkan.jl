@@ -93,6 +93,9 @@ The members of the [`VkStructure`](@ref LibVulkan.VkStructure) `T`, in order.
 members(::Type{T}) where {T<:VkStructure} = MEMBERS[T]
 const MEMBERS = IdDict{Type,Tuple{Vararg{VkMember}}}()
 
+# The members of plain unions, such as `VkClearValue`: (name, type) for each.
+const UNION_MEMBERS = IdDict{Type,Tuple{Vararg{Tuple{Symbol,Any}}}}()
+
 # The bit fields of plain structures: (name, the field they are stored in,
 # shift, width) for each.
 const BIT_FIELDS = IdDict{Type,Tuple{Vararg{Tuple{Symbol,Symbol,Int,Int}}}}()
@@ -123,13 +126,6 @@ registry's `structextends`. Empty for a structure that extends none.
 """
 extends(::Type) = ()
 
-"""
-    LibVulkan.is_union(T) -> Bool
-
-Whether the [`VkStructure`](@ref LibVulkan.VkStructure) `T` is a C union: all
-its members are at offset 0, and one of them is set.
-"""
-is_union(::Type) = false
 
 include("libvulkan/enums.jl")
 include("libvulkan/xml.jl")

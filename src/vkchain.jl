@@ -832,6 +832,7 @@ function _vk_fields(@nospecialize(T), @nospecialize(call))
             error("`@vkstruct`: expected `field = value`, got `", argument, "`")
         end
         names = T <: VkStructure ? map(m -> m.name, LibVulkan.members(T)) :
+            haskey(LibVulkan.UNION_MEMBERS, T) ? map(first, LibVulkan.UNION_MEMBERS[T]) :
             (fieldnames(T)..., map(first, get(LibVulkan.BIT_FIELDS, T, ()))...)
         name in names || error("`@vkstruct`: `", nameof(T), "` has no field `", name, "`; it has ",
                                join(names, ", "))
@@ -863,6 +864,13 @@ function _vk_value(mod::Module, @nospecialize(value), @nospecialize(parent), mem
         # `cond ? VkFoo(...) : nothing`: either branch may be a structure.
         return Expr(value.head, esc(value.args[1]),
                     (_vk_value(mod, branch, parent, member) for branch in value.args[2:end])...)
+    elseif Meta.isexpr(value, :comprehension) && Meta.isexpr(value.args[1], :generator)
+        # `[VkFoo(binding = i, ...) for i in 0:2]`: the structures are laid out
+        # in place; what the loop runs over is the caller's.
+        generator = value.args[1]
+        body = _vk_value(mod, generator.args[1], parent, member)
+        Meta.isexpr(body, :escape) && return esc(value)
+        return Expr(:comprehension, Expr(:generator, body, map(esc, generator.args[2:end])...))
     elseif Meta.isexpr(value, :tuple) || Meta.isexpr(value, :vect)
         # A vector of structures written out is laid out as a tuple: its
         # elements' types differ, as the fields given do.
@@ -882,6 +890,13 @@ end
 
 function _vk_plain(mod::Module, @nospecialize(T), @nospecialize(call))
     given = Dict(_vk_fields(T, call))
+    # A union, such as `VkClearValue(color = ...)`, from the one member given.
+    if haskey(LibVulkan.UNION_MEMBERS, T)
+        length(given) == 1 || error("`@vkstruct`: give one member of the union `", nameof(T), "`")
+        name, value = only(given)
+        M = LibVulkan.UNION_MEMBERS[T][findfirst(m -> m[1] === name, LibVulkan.UNION_MEMBERS[T])][2]
+        return :($T(_vk_field($M, $(_vk_value(mod, value, nothing, name)))))
+    end
     bits = get(LibVulkan.BIT_FIELDS, T, ())
     values = map(fieldnames(T), fieldtypes(T)) do name, type
         # Bit fields are packed into the field that stores them.

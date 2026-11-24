@@ -828,3 +828,32 @@ function _copy_from_c!(destination::DenseArray{T}, source::Ptr) where {T}
                                           length(destination))
     return destination
 end
+
+"""
+    OpenWindows.copy_to_mapped!(mapped::Ptr, data::Array; offset = 0) -> mapped
+
+Copy `data`, an array of plain data such as `Float32`s or isbits structs, to
+memory that Vulkan has mapped (`vkMapMemory`), `offset` bytes from `mapped`.
+The memory must be C's, and have room for `sizeof(data)` bytes there.
+
+This is the way to hand Julia's data to mapped memory: it keeps `data` alive
+while it is copied, as `ccall` would. [`write_buffer!`](@ref) does it for a
+[`GPUBuffer`](@ref).
+"""
+function copy_to_mapped!(mapped::Ptr, data::DenseArray{T}; offset::Integer = 0) where {T}
+    isbitstype(T) || throw(ArgumentError("only arrays of plain data can be copied to C's memory, not of `$T`"))
+    _copy_to_mapped!(Ptr{Cvoid}(mapped + offset), data)
+    return mapped
+end
+
+"""
+    OpenWindows.copy_from_mapped!(data::Array, mapped::Ptr; offset = 0) -> data
+
+Fill `data`, an array of plain data, from memory that Vulkan has mapped,
+`offset` bytes from `mapped`: what the GPU wrote, once it is done (after its
+fence).
+"""
+function copy_from_mapped!(data::DenseArray{T}, mapped::Ptr; offset::Integer = 0) where {T}
+    isbitstype(T) || throw(ArgumentError("only arrays of plain data can be copied from C's memory, not of `$T`"))
+    return _copy_from_c!(data, mapped + offset)
+end

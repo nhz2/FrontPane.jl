@@ -666,7 +666,9 @@ devices = @vklist VkPhysicalDevice vkEnumeratePhysicalDevices(window, window.ins
   `!= 0` or `== VK_TRUE`.
 - **Plain structures**, with no pointers and no `sType` (`VkExtent2D`,
   `VkViewport`, `VkPhysicalDeviceFeatures`): ordinary Julia structs. Pass one
-  where Vulkan takes a pointer to it as `Ref(x)`, as for any value.
+  where Vulkan takes a pointer to it as `Ref(x)`, as for any value. Names that
+  Vulkan writes into them, such as `deviceName` and `extensionName`, read as
+  `String`s, and bit fields read by their names; `@vkstruct` sets both.
 - **Every other structure** (`VkBufferCreateInfo`, `VkGraphicsPipelineCreateInfo`):
   an abstract type with no Julia values, which `@vkstruct` lays out in memory
   as C would, together with everything it points at. The result is a
@@ -696,7 +698,11 @@ pipeline = @vkout VkPipeline vkCreateGraphicsPipelines(window, window.device, C_
   a vector of them for an array of C strings. Data with no type (`pData`):
   the bytes of any array or value of plain data.
 - Structures: written in place as `VkFoo(field = value, ...)`, or a `VkChain`
-  made before; a tuple or vector of them for an array. A vector of
+  made before; a tuple, vector or comprehension of them for an array,
+  `pBindings = [VkDescriptorSetLayoutBinding(binding = i, ...) for i in 0:2]`.
+  Unions are written with the member meant, `VkClearValue(color = ...)`.
+- An array that Vulkan fills, inside a structure, is given at the length
+  wanted and read back through the chain, as Vulkan sets its count. A vector of
   `VkChain`s, such as the `VkWriteDescriptorSet`s for `vkUpdateDescriptorSets`,
   is passed to a function as an array, whatever each points at.
 - `pNext` takes the structures to chain, one or a tuple. Each must be one that
@@ -730,7 +736,9 @@ for Vulkan to fill in. In a callback, where Vulkan hands you its own memory,
 `OpenWindows.VkCView{T}(pointer)` reads it the same way.
 
 The `vk...` functions are `ccall`s: where they take a pointer, they take a
-`VkChain`, a `Ref` or a `Vector`.
+`VkChain`, a `Ref` or a `Vector`, and where they take a C string, a `String`.
+Those that can wait, for the GPU, the display or a shader compiler, let other
+threads collect garbage meanwhile.
 
 ```julia
 vkCmdPushConstants(commands, commands.command_buffer, layout, VK_SHADER_STAGE_VERTEX_BIT,
@@ -738,23 +746,23 @@ vkCmdPushConstants(commands, commands.command_buffer, layout, VK_SHADER_STAGE_VE
 vkUpdateDescriptorSets(window, window.device, length(writes), writes, 0, C_NULL)
 ```
 
+Where a function takes a count and an array as two arguments, as
+`vkUpdateDescriptorSets` does, the count is not checked against the array:
+pass `length(writes)`.
+
 Julia's memory is never given to C as a raw address, as from `pointer(x)`:
 nothing would keep `x` alive while C uses it. A `Ptr` is only for what C owns:
-function pointers, memory Vulkan has mapped. Copying to or from such memory is
-done the way `ccall` does it: `cconvert` the Julia side, and keep the result
-alive with `GC.@preserve` while its address is used.
+function pointers, memory Vulkan has mapped. Copy to and from such memory with
+`copy_to_mapped!` and `copy_from_mapped!`, which do it the way `ccall` does:
+`cconvert` the Julia side, and keep the result alive with `GC.@preserve`
+while its address is used.
 
 ```julia
+using OpenWindows: copy_to_mapped!, copy_from_mapped!
 mapped = @vkout Ptr{Cvoid} vkMapMemory(window, window.device, memory, 0, sizeof(data), 0)
-converted = Base.cconvert(Ptr{Float32}, data)                 # data::Vector{Float32}
-GC.@preserve converted unsafe_copyto!(Ptr{Float32}(mapped),
-    Base.unsafe_convert(Ptr{Float32}, converted), length(data))
-
-# And back, after the GPU has written it.
-result = Vector{Float32}(undef, length(data))
-converted = Base.cconvert(Ptr{Float32}, result)
-GC.@preserve converted unsafe_copyto!(Base.unsafe_convert(Ptr{Float32}, converted),
-    Ptr{Float32}(mapped), length(result))
+copy_to_mapped!(mapped, data)                                 # data::Vector{Float32}
+# ... after the GPU has written it:
+result = copy_from_mapped!(Vector{Float32}(undef, length(data)), mapped)
 ```
 
 `GPUBuffer` and `write_buffer!` do this for you.
