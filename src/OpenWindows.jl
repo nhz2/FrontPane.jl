@@ -60,10 +60,10 @@ export open_window, begin_drawing!, done_drawing!, Commands, begin_commands!, be
        GPUBuffer, GPUPipeline, GPUTexture, draw_pipeline!, @glsl_str, @glsl_file,
        Font, default_font, font_metrics, draw_text!, measure_text, draw_rect!,
        ID, Style, label!, button!, checkbox!, slider!, choice!, text_field!, selectable_label!,
-       color_picker!, scroll!, push_overlay!, pop_overlay!,
+       color_picker!, begin_scroll!, end_scroll!, scroll!, push_overlay!, pop_overlay!,
        background!, block_mouse!, over_gui, wants_mouse, wants_keyboard, pressed, scrolled, dragged,
        pixel_rect, relative_rect, fit_text,
-       inset, cut_top, cut_bottom, cut_left, cut_right, split_columns, split_rows
+       Rows, row!, inset, cut_top, cut_bottom, cut_left, cut_right, split_columns, split_rows
 
 public @vkcheck, @vkout, @vklist, @vkstruct, vulkan_result_name, RenderingAttachment, clear_value,
        device_extension_names, PlatformError, HEADLESS, SOFTWARE, FRAME_LIMIT
@@ -83,13 +83,13 @@ elseif Sys.isapple()
 end
 include("glsl.jl")
 include("renderer.jl")
+include("gui/layout.jl")
 include("gui/font.jl")
 include("gui/atlas.jl")
 include("gui/gui.jl")
 include("window.jl")
 include("scene.jl")
 include("gui/text.jl")
-include("gui/layout.jl")
 include("gui/shapes.jl")
 include("gui/widgets.jl")
 include("gui/widgets/label.jl")

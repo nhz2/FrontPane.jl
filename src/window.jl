@@ -1531,6 +1531,9 @@ function begin_commands!(window::Window)
     _check_open(window)
     _check_drawing(window)
     window.drawing = false
+    open_areas = length(window.gui.scroll_stack)
+    open_areas == 0 || throw(ArgumentError(
+        "`done_drawing!` with $open_areas `begin_scroll!` not yet ended"))
     overlays = length(window.gui.layer_stack) - 1
     overlays == 0 || throw(ArgumentError(
         "`done_drawing!` with $overlays `push_overlay!` not yet popped"))

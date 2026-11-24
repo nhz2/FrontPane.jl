@@ -37,10 +37,10 @@ In rough order of value:
    workloads: `precompile(main, (Vector{String},))` compiles as much, since the
    code is type-stable, without running anything.
 
-5. **`Rows`, taken from Gallery.** A panel with a background, rows handed out
-   from the top, and `row!(rows, "Speed")` drawing the label and returning the
-   control's rectangle. This only computes rectangles, so "layout is yours"
-   still holds.
+5. **`Rows`, taken from Gallery.** Done: `Rows(area, height; gap)` and
+   `row!(rows[, height])`, which scroll areas hand out too. Not done: a
+   `row!(rows, "Speed")` that draws the label and returns the control's
+   rectangle (Gallery's `named`).
 
 6. **`perspective(window; fov, near, far)`.** Vulkan's clip space (y points down,
    depth 0 to 1) is a convention OpenWindows chose, so OpenWindows should supply

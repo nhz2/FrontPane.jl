@@ -78,6 +78,11 @@ end
     @test split_columns(area, 3; gap = 5) == [Rect(10, 20, 30, 60), Rect(45, 20, 30, 60), Rect(80, 20, 30, 60)]
     @test split_rows(area, 2; gap = 10) == [Rect(10, 20, 100, 25), Rect(10, 55, 100, 25)]
     @test split_rows(area, 1) == [area] && isempty(split_columns(area, 0))
+
+    # `Rows` does the same, and a row can have a height of its own.
+    rows = Rows(area, 15; gap = 5)
+    @test [row!(rows).y for _ in 1:2] == [20, 40] && row!(rows, 10) == Rect(10, 60, 100, 10)
+    @test rows.area == Rect(10, 75, 100, 5) && row!(rows) == Rect(10, 75, 100, 5)
     @test_throws ArgumentError split_rows(area, -1)
 end
 
@@ -94,7 +99,7 @@ end
     # Every widget needs an identity of its own within a frame ...
     @test_throws ArgumentError button!(window, ID(1), rect, "b")
     @test_throws ArgumentError slider!(window, ID(1), rect, 1, 0:3)
-    @test_throws ArgumentError scroll!(window, ID(1), rect, 5)
+    @test_throws ArgumentError begin_scroll!(window, ID(1), rect, 0)
     button!(window, ID(1, 1), rect, "d")
     button!(window, ID(0), rect, "e")               # all zeros is an ID like any other
     done_drawing!(window)
@@ -1004,92 +1009,168 @@ end
     close(window)
 end
 
-@testset "scrolling" begin
+@testset "scroll area" begin
     window = headless(size = (200, 200), background = colorant"white")
+    style = window.gui.style
     area = placed(window, 20, 20, 100, 60)
-    # Heights and offsets are fractions of the window's height; the window is
-    # 200 pixels high, and the checks below are in pixels.
-    scrolled(id, where, content) = round(scroll!(window, id, where, content / 200) * 200)
-    height = Ref(300)
-    offset() = gui_frame(() -> scrolled(ID(1), area, height[]), window)
-    @test offset() == 0
-    line = font_metrics(window.gui.font, 14).line_height
-    feed_motion!(window, 60, 50)
-    feed_scroll!(window, 0, -1)                         # one notch down: three lines
-    @test offset() == round(3 * line)
-    feed_scroll!(window, 0, -0.5)                       # a touchpad sends fractions
-    @test round(3 * line) < offset() < round(6 * line)
-    feed_scroll!(window, 0, -1000)                      # it stops at the end of the content
-    @test offset() == 240
-    @test offset() == 240                               # and stays where it was put
-    feed_scroll!(window, 0, 2)
-    @test offset() == 240 - round(6 * line)
-    feed_scroll!(window, 0, 1000)
-    @test offset() == 0
-
-    feed_motion!(window, 160, 150)                      # the wheel elsewhere does nothing here
-    feed_scroll!(window, 0, -5)
-    @test offset() == 0
-    feed_motion!(window, 60, 50)
-    feed_scroll!(window, 0, -1000)
-    offset()
-    height[] = 100                                      # the content got shorter: back within it
-    @test offset() == 40
-    height[] = 30                                       # everything fits: nothing to scroll
-    feed_scroll!(window, 0, -3)
-    @test offset() == 0
-
-    # A thin bar at the right edge shows where the visible part is, when there is more.
-    paper = RGBA{N0f8}(1, 1, 1, 1)
-    @test all(==(paper), screenshot(window))
-    height[] = 300
-    offset()
-    image = screenshot(window)
-    bar = findall(vec(any(image[:, 110:120] .!= paper; dims = 2)))
-    @test first(bar) == 21 && 10 <= length(bar) <= 14 && all(==(paper), image[:, 1:115])
-    feed_scroll!(window, 0, -1000)
-    offset()
-    @test last(findall(vec(any(screenshot(window)[:, 110:120] .!= paper; dims = 2)))) == 80
-
-    # Two areas scroll independently, and one wheel movement goes to one of them.
-    both() = gui_frame(window) do
-        (scrolled(ID(1), area, 300), scrolled(ID(2), placed(window, 20, 100, 100, 60), 300),
-         scrolled(ID(3), placed(window, 0, 0, 200, 200), 1000))        # underneath both
-    end
-    both()
-    feed_motion!(window, 60, 130)
-    feed_scroll!(window, 0, -1)
-    @test both() == (240, round(3 * line), 0)
-    feed_motion!(window, 180, 180)
-    feed_scroll!(window, 0, -1)
-    @test both() == (240, round(3 * line), round(3 * line))
-
-    # The offset is what a caller needs to draw scrolled content: rows that
-    # are clipped away do not react.
-    clicked = Int[]
-    list() = gui_frame(window) do
-        shift = scrolled(ID(1), area, 10 * 30)
-        push_clip!(window, pixel_rect(window, area))
-        for i in 1:10
-            row = placed(window, 20, 20 + 30 * (i - 1) - shift, 94, 26)
-            button!(window, ID(2, i), row, "Item $i") && push!(clicked, i)
+    # Offsets are fractions of the window's height; the window is 200 pixels
+    # high, and the checks below are in pixels. Rows are 20 pixels high, with
+    # no gap, so ten of them are 200 pixels: 140 more than fit.
+    offset, clicked, outside = 0.0f0, Int[], (0.0f0, 0.0f0)
+    function list(count = 10)
+        gui_frame(window) do
+            offset = scroll!(window, ID(1), area, offset; height = 20 / 200, gap = 0) do rows
+                for i in 1:count
+                    button!(window, ID(2, i), row!(rows), "Item $i") && push!(clicked, i)
+                end
+            end
+            outside = scrolled(window)
         end
-        pop_clip!(window)
+        return round(offset * 200)
     end
-    feed_motion!(window, 60, 50)
+    @test list() == 0
+    line = font_metrics(window.gui.font, 14).line_height
+    feed_motion!(window, 60, 50)                        # over a button in the area
+    feed_scroll!(window, 0, -1)                         # one notch down: three lines
+    @test list() == round(3 * line) && outside == (0, 0)
+    feed_scroll!(window, 0, -0.5)                       # a touchpad sends fractions
+    @test round(3 * line) < list() < round(6 * line)
+    feed_scroll!(window, 0, -1000)                      # it stops at the end of the content
+    @test list() == 140
+    @test list() == 140                                 # and stays where it was put
     feed_scroll!(window, 0, 1000)
+    @test list() == 0
+    feed_motion!(window, 160, 150)                      # the wheel elsewhere is the application's
+    feed_scroll!(window, 0, -1)
+    @test list() == 0 && outside == (0, -1)
+
+    # The offset is the application's: anything it sets is brought within the content.
+    offset = Inf32
+    @test list() == 140
+    offset = -1.0f0
+    @test list() == 0
+    use_scroll!(window, ID(1), 0.25)
+    @test list() == 50
+    use_scroll!(window, ID(1); by = 0.1)                # from where it is, down
+    @test list() == 70
+    use_scroll!(window, ID(1); by = -0.05)              # and up
+    @test list() == 60
+    use_scroll!(window, ID(1); by = 1)                  # no further than the content goes
+    @test list() == 140
+    use_scroll!(window, ID(1); by = -0.1)
+    @test list() == 120
+    @test list(2) == 0                                  # shorter content: back within it
+
+    # Content that fits still has its bar, and still takes the wheel.
+    feed_motion!(window, 60, 30)
+    feed_scroll!(window, 0, -3)
+    @test list(2) == 0 && outside == (0, 0)
+    image = screenshot(window)
+    @test close_to(image[51, 111], style.field)         # the bar, at the right edge
+    @test close_to(image[51, 116], style.widget)        # the thumb fills it
+    @test all(==(RGBA{N0f8}(1, 1, 1, 1)), image[51, 1:19])
+
+    # The thumb: 20 pixels long (60 of 200 is less than its shortest), with
+    # 40 pixels to travel for 140 of offset. It lights up under the mouse,
+    # and in the accent color while it is dragged.
     list(); list()
+    thumb() = screenshot(window)[31 + round(Int, 40 * offset * 200 / 140), 116]
+    @test close_to(thumb(), style.widget)
+    feed_motion!(window, 115, 30)
+    list(); list()
+    @test close_to(thumb(), style.hover)
+    press!(window, 115, 30)                             # 10 pixels down the thumb
+    @test list() == 0
+    feed_motion!(window, 115, 50)                       # half way
+    @test list() == 70 && close_to(thumb(), style.accent)
+    feed_motion!(window, 30, 190)                       # anywhere, until released
+    @test list() == 140
+    feed_motion!(window, 115, 50)
+    release!(window)
+    @test list() == 70
+    list()
+    @test close_to(thumb(), style.hover)
+    @test isempty(clicked)                              # the rows did not see any of that
+
+    # A click on the bar above or below the thumb moves a page.
+    offset = 0.0f0
+    list()
+    click!(window, 115, 70)
+    @test list() == 60
+    click!(window, 115, 22)
+    @test list() == 0
+
+    # Rows outside the area are clipped away, and cannot be clicked.
+    list()
+    click!(window, 60, 150)                             # where item 7 is, below the area
+    list()
     click!(window, 60, 30)
     list()
-    click!(window, 60, 150)                             # where item 5 would be, outside the area
-    list()
     @test clicked == [1]
-    feed_motion!(window, 60, 50)
-    feed_scroll!(window, 0, -1000)
+    offset = Inf32
     list(); list()
     click!(window, 60, 70)
     list()
     @test clicked == [1, 10]
+
+    # Tab to a widget out of view scrolls just enough to show it, from the next frame.
+    offset = 0.0f0
+    list()
+    key!(window, Buttons.key_tab; repeat = 4)           # to item 5, at 100 to 120
+    @test list() == 40 && window.gui.focus == ID(2, 5)
+    @test list() == 40                                  # it stays in view
+    key!(window, Buttons.key_tab)
+    @test list() == 60
+    feed_button!(window, Buttons.key_left_shift, true)
+    key!(window, Buttons.key_tab; repeat = 3)           # back to item 2
+    @test list() == 20
+    feed_button!(window, Buttons.key_left_shift, false)
+    feed_scroll!(window, 0, -1000)                      # the wheel can still take it out of view
+    @test list() == 140 && window.gui.focus == ID(2, 2)
+    key!(window, Buttons.key_escape)
+    list()
+
+    # Areas nest; the wheel goes to the innermost under the mouse.
+    outer, inner = 0.0f0, 0.0f0
+    nested() = gui_frame(window) do
+        outer = scroll!(window, ID(1), area, outer; height = 20 / 200, gap = 0) do rows
+            inner = scroll!(window, ID(3), row!(rows, 40 / 200), inner; height = 20 / 200, gap = 0) do rows
+                foreach(i -> label!(window, row!(rows), "Inner $i"), 1:5)
+            end
+            foreach(i -> label!(window, row!(rows), "Outer $i"), 1:5)
+        end
+        round.((outer, inner) .* 200)
+    end
+    nested()
+    feed_motion!(window, 40, 30)
+    feed_scroll!(window, 0, -1000)
+    @test nested() == (0, 60)
+    feed_motion!(window, 40, 70)
+    feed_scroll!(window, 0, -1000)
+    @test nested() == (80, 60)
+
+    # An overlay pushed in an area is not in it: the wheel there is not the area's.
+    gui_frame(window) do
+        scroll!(window, ID(1), area, 0) do rows
+            push_overlay!(window)
+            block_mouse!(window, placed(window, 130, 130, 50, 50))
+            pop_overlay!(window)
+        end
+    end
+    feed_motion!(window, 150, 150)
+    feed_scroll!(window, 0, 1)
+    @test gui_frame(() -> scrolled(window), window) == (0, 1)
+
+    # Begin and end go in pairs, with what is pushed between them popped.
+    begin_drawing!(window)
+    begin_scroll!(window, ID(1), area, 0)
+    push_clip!(window, Rect(0, 0, 10, 10))
+    @test_throws "push_clip!" end_scroll!(window)
+    begin_drawing!(window)
+    begin_scroll!(window, ID(1), area, 0)
+    @test_throws "begin_scroll!" done_drawing!(window)
+    begin_drawing!(window)
+    done_drawing!(window)
     close(window)
 end
 
@@ -1142,7 +1223,8 @@ end
     @test_throws ArgumentError button!(window, ID(1), placed(window, 0, 0, 10, 10), "x")
     @test_throws ArgumentError label!(window, placed(window, 0, 0, 10, 10), "x")
     @test_throws ArgumentError block_mouse!(window, placed(window, 0, 0, 10, 10))
-    @test_throws ArgumentError scroll!(window, ID(1), placed(window, 0, 0, 10, 10), 100)
+    @test_throws ArgumentError begin_scroll!(window, ID(1), placed(window, 0, 0, 10, 10), 0)
+    @test_throws ArgumentError end_scroll!(window)
     close(window)
 end
 
@@ -1191,9 +1273,10 @@ end
     feed_scroll!(window, 1, -0.5)
     @test frame(() -> scrolled(window)) == (1, 1.5)
     @test frame(() -> scrolled(window)) == (0, 0)
+    # The wheel is the application's over the interface too: no widget uses it.
     click!(window, 50, 80)
     feed_scroll!(window, 0, 1)
-    @test frame(() -> (pressed(window, Buttons.mouse_left), scrolled(window))) == (false, (0, 0))
+    @test frame(() -> (pressed(window, Buttons.mouse_left), scrolled(window))) == (false, (0, 1))
 
     # Keys are the text field's while it is typed into, starting with the
     # frame in which it is clicked.
@@ -1239,11 +1322,16 @@ end
     @test frame(() -> window.frame_start_mouse) == (20, 30)       # a frame with no events
     @test frame(() -> window.frame_start_mouse) == (20, 30)
 
-    # A scroll area is part of the interface.
-    begin_drawing!(window)
-    scroll!(window, ID(2), placed(window, 120, 0, 80, 50), 1.0)
-    done_drawing!(window)
+    # A scroll area is part of the interface, and the wheel over it is its own.
+    frame() do
+        scroll!(window, ID(2), placed(window, 120, 0, 80, 50), 0) do rows
+            button!(window, ID(3), row!(rows), "In")
+        end
+    end
     @test over_gui(window, (150, 20)) && !over_gui(window, (150, 80))
+    feed_motion!(window, 150, 10)                           # over the button in it
+    feed_scroll!(window, 0, 1)
+    @test frame(() -> scrolled(window)) == (0, 0)
 
     # They answer for a frame, so only during one.
     @test_throws ArgumentError pressed(window, Buttons.key_space)
@@ -1423,7 +1511,7 @@ end
         done_drawing!(window)
         return answer
     end
-    part(id) = Dict(window.gui.regions)[id]
+    part(id) = Dict(region[1] => region[2] for region in window.gui.regions)[id]
     picked_hsv() = (window.gui.popup_state::OpenWindows.PickerPopup).hsv
     drag!(x, y) = (press!(window, x, y); frame(); release!(window); frame())
     frame()
@@ -1626,7 +1714,11 @@ end
             mode = choice!(window, ID(5), row(5), mode, (:a, :b); name = "Mode")
             text = text_field!(window, ID(6), row(6), text; name = "Text")
             color = color_picker!(window, ID(7), row(7), color; name = "Color")
-            offset = scroll!(window, ID(8), placed(window, 220, 10, 70, 90), 2.0; name = "List")
+            offset = scroll!(window, ID(8), placed(window, 220, 10, 70, 90), offset; name = "List") do rows
+                for i in 1:20
+                    label!(window, row!(rows), "Item $i")
+                end
+            end
         end
         done_drawing!(window)
     end
@@ -1656,9 +1748,12 @@ end
     @test color === RGBA{Float32}(0, 0, 1, 0.5)     # with the picker's own alpha
     @test window.gui.popup != ID(7)                 # and no popup
     use_scroll!(window, ID(8), 0.5); frame()
-    @test offset ≈ 0.5
+    @test offset == 0.5
     use_scroll!(window, ID(8), 5); frame()
-    @test offset ≈ 2.0 - 0.3                        # no further than the content goes
+    bottom = offset
+    @test 0.5 < bottom < 5                          # no further than the content goes
+    use_scroll!(window, ID(8), Inf); frame()
+    @test offset == bottom
 
     # A value meant for another kind of widget, or an option there is not, is an error.
     use_slider!(window, ID(1), 1)

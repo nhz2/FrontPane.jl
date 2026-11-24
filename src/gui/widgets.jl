@@ -31,7 +31,7 @@
 #    other area that takes the mouse goes through `_add_region!`, never
 #    `push!(gui.regions, ...)`, or overlays put it in the wrong order.
 # 3. What it keeps between frames goes in `Gui` (`gui.jl`): a field with its
-#    starting value, keyed by ID if each widget has its own (as `scrolls` is).
+#    starting value, keyed by ID if each widget has its own.
 #    A popup's state is a `PopupState` subtype in the widget's own file
 #    instead; see "Popups" below.
 # 4. `use_thing!(window, id, value) = _use!(window, id, Use(:thing; ...))`, and
@@ -85,6 +85,15 @@ function _on_interface(window::Window, point::Tuple{Float32,Float32})
     return any(region -> _contains(region[2], point), regions)
 end
 
+# The scroll area that the wheel at `point` goes to, as of the last frame
+# drawn: that of the topmost region there (see `begin_scroll!`), or NO_ID.
+function _wheel_owner_at(window::Window, point::Tuple{Float32,Float32})
+    gui = window.gui
+    regions = window.drawing ? gui.regions_before : gui.regions
+    index = findlast(region -> _contains(region[2], point), regions)
+    return index === nothing ? NO_ID : regions[index][3]
+end
+
 function _begin_gui_frame!(window::Window)
     gui = window.gui
     # A locked mouse is the application's: to the widgets it is not there.
@@ -92,13 +101,10 @@ function _begin_gui_frame!(window::Window)
     gui.mouse = locked ? (NaN32, NaN32) : window.mouse
     gui.mouse_down = !locked && Buttons.mouse_left in window.buttons
     gui.mouse_pressed = gui.mouse_released = gui.press_taken = false
-    gui.scroll = 0.0f0
     for event in window.frame_events
         event.locked && continue
         if event.tag === EventTags.button && event.button === Buttons.mouse_left
             event.pressed ? (gui.mouse_pressed = true) : (gui.mouse_released = true)
-        elseif event.tag === EventTags.scroll
-            gui.scroll += event.scroll[2]
         end
     end
 
@@ -140,6 +146,7 @@ function _begin_gui_frame!(window::Window)
     # While a popup is open, Tab stays inside it.
     gui.popup == NO_ID || (order = filter(_in_popup, order))
     tabs = _presses(window, Buttons.key_tab; repeats = true)
+    gui.tabbed = false
     if locked
         # While the mouse is locked, the interface takes no input at all: no
         # widget has the keyboard, so every key is the application's.
@@ -150,6 +157,7 @@ function _begin_gui_frame!(window::Window)
         index = something(findfirst(==(gui.focus), order), backward ? 1 : 0)
         index = mod1(index + (backward ? -tabs : tabs), length(order))
         _set_focus!(gui, order[index])
+        gui.tabbed = true
     end
     # An open popup has the keyboard too, so that Escape closes it rather than
     # reaching the application.
@@ -163,6 +171,8 @@ function _begin_gui_frame!(window::Window)
     empty!(gui.region_layers)
     empty!(gui.saved_clips)
     empty!(gui.saved_clip_counts)
+    empty!(gui.scroll_stack)
+    gui.scroll_focus_owner = NO_ID
     gui.popup_seen = false
     empty!(gui.drawn)
     gui.seen_active = gui.seen_focus = false
@@ -314,11 +324,20 @@ function pop_overlay!(window::Window)
 end
 
 # Note that `rect` belongs to the widget `id` (NO_ID for none), in the layer
-# being drawn.
-function _add_region!(gui::Gui, id::ID, rect::Rect)
-    push!(gui.regions, (id, rect))
+# being drawn. The wheel over it goes to the scroll area `owner`: by default,
+# the one it is drawn in, if any.
+function _add_region!(gui::Gui, id::ID, rect::Rect; owner::ID = _scroll_owner(gui))
+    push!(gui.regions, (id, rect, owner))
     push!(gui.region_layers, last(gui.layer_stack))
     return
+end
+
+# The scroll area that what is drawn now is in: the innermost one begun and
+# not yet ended, unless an overlay was pushed since, which is not in it.
+function _scroll_owner(gui::Gui)
+    isempty(gui.scroll_stack) && return NO_ID
+    frame = last(gui.scroll_stack)
+    return frame.layer == last(gui.layer_stack) ? frame.id : NO_ID
 end
 
 # Number the layers in the order they are drawn: `layer`, then its children
@@ -533,7 +552,14 @@ function _interact!(window::Window, id::ID, rect::Rect; focus_on_click::Bool = f
     if !focus_on_click && gui.focus == id && _presses(window, Buttons.key_escape) > 0
         _set_focus!(gui, NO_ID)
     end
-    gui.focus == id && (gui.seen_focus = true)
+    if gui.focus == id
+        gui.seen_focus = true
+        # A scroll area shows the focused widget when Tab moves to it.
+        owner = _scroll_owner(gui)
+        if owner != NO_ID
+            gui.scroll_focus, gui.scroll_focus_owner = rect, owner
+        end
+    end
     return hovered, gui.active == id, clicked
 end
 
@@ -658,9 +684,10 @@ end
 Whether `point`, an `(x, y)` in pixels, is on the interface: on a widget, or
 on a rectangle given to [`block_mouse!`](@ref), as of the last frame drawn.
 
-[`pressed`](@ref), [`scrolled`](@ref) and [`dragged`](@ref) already leave out
-the input that lands on the interface; this is for an application that goes
-through `window.frame_events` or `window.events` itself.
+[`pressed`](@ref) and [`dragged`](@ref) already leave out the input that
+lands on the interface; this is for an application that goes through
+`window.frame_events` or `window.events` itself. The wheel is the
+interface's only over a scroll area (see [`scrolled`](@ref)).
 """
 over_gui(window::Window, point = window.mouse) =
     _on_interface(window, (Float32(point[1]), Float32(point[2])))
@@ -727,10 +754,11 @@ end
     scrolled(window) -> (dx, dy)
 
 How far the mouse wheel or touchpad scrolled in this frame's input, leaving out
-what was scrolled over the interface; `(0, 0)` if nothing was. One notch of a
-wheel is 1, and positive `dy` is the wheel turning away from the user (see
-`scroll` under [`Event`](@ref)). Call it between [`begin_drawing!`](@ref) and
-[`done_drawing!`](@ref).
+what was scrolled over a scroll area (see [`scroll!`](@ref)); `(0, 0)` if
+nothing was. One notch of a wheel is 1, and positive `dy` is the wheel turning
+away from the user (see `scroll` under [`Event`](@ref)). Other widgets do not
+use the wheel, so scrolling over them is included. Call it between
+[`begin_drawing!`](@ref) and [`done_drawing!`](@ref).
 
 ```julia
 _, dy = scrolled(window)
@@ -741,7 +769,7 @@ function scrolled(window::Window)
     _check_drawing(window)
     dx = dy = 0.0f0
     for event in window.frame_events
-        if event.tag === EventTags.scroll && (event.locked || !_on_interface(window, event.mouse))
+        if event.tag === EventTags.scroll && (event.locked || _wheel_owner_at(window, event.mouse) == NO_ID)
             dx, dy = dx + event.scroll[1], dy + event.scroll[2]
         end
     end

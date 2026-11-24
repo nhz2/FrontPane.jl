@@ -6,7 +6,7 @@
 # picture it drew.
 
 using CubeDemo
-using CubeDemo: App, State, layout, step!, cube_transform, perspective,
+using CubeDemo: App, State, PANEL, step!, cube_transform, perspective,
                 SPEED, TITLE, PAUSED, RESET, COLOR
 using StaticArrays: SVector
 using OpenWindows
@@ -22,7 +22,9 @@ clip(m, x, y, z) = (p = m * SVector(x, y, z, 1); p[1:3] / p[4])
     window = open_window(; headless = true, software = true, size = (800, 600))
     app = App(window)
     state = app.state
-    at = layout(window)
+    # Just inside the top left corner of the panel of controls, where no control is.
+    panel = pixel_rect(window, PANEL)
+    corner = (panel.x + 3, panel.y + 3)
 
     @testset "the first frame" begin
         @test (state.speed, state.distance, state.paused) == (1.0, 5.0, false)
@@ -36,9 +38,7 @@ clip(m, x, y, z) = (p = m * SVector(x, y, z, 1); p[1:3] / p[4])
         @test all(pixel -> max(red(pixel), green(pixel), blue(pixel)) < 0.1,
                   (image[590, 10], image[590, 790], image[10, 790]))
         # The controls are drawn over the scene, on a panel.
-        panel = pixel_rect(window, at.panel)
-        inside = image[Int(panel.y) + 3, Int(panel.x) + Int(panel.width) ÷ 2]
-        @test inside != image[590, 10]
+        @test image[Int(corner[2]), Int(corner[1])] != image[590, 10]
     end
 
     @testset "the transforms" begin
@@ -106,16 +106,15 @@ clip(m, x, y, z) = (p = m * SVector(x, y, z, 1); p[1:3] / p[4])
 
     @testset "input that is not for a control" begin
         step!(app)
-        # Scrolling over the scene zooms; over the controls it does not.
+        # Scrolling zooms, over the controls too: none of them uses the wheel.
         feed_motion!(window, 600, 400)
         feed_scroll!(window, 0, 1)
         step!(app)
         @test state.distance ≈ 4.5
-        panel = pixel_rect(window, at.panel)
-        feed_motion!(window, panel.x + 2, panel.y + 2)
+        feed_motion!(window, corner...)
         feed_scroll!(window, 0, 1)
         step!(app)
-        @test state.distance ≈ 4.5
+        @test state.distance ≈ 4.05
         # Dragging the scene turns the cube, a hundredth of a radian a pixel;
         # dragging on the panel does not.
         angle = state.angle
@@ -125,7 +124,7 @@ clip(m, x, y, z) = (p = m * SVector(x, y, z, 1); p[1:3] / p[4])
         step!(app)
         @test state.angle ≈ angle + 0.5
         feed_button!(window, Buttons.mouse_left, false)
-        feed_motion!(window, panel.x + 2, panel.y + 2)
+        feed_motion!(window, corner...)
         feed_button!(window, Buttons.mouse_left, true)
         feed_motion!(window, 650, 380)
         step!(app)

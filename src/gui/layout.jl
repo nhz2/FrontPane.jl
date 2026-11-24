@@ -91,3 +91,39 @@ function split_rows(rect::Rect, count::Integer; gap::Real = 0)
 end
 
 @doc (@doc split_columns) split_rows
+
+"""
+    Rows(area, height; gap = 0)
+
+Rows handed out from the top of `area`, one below the other, each `height`
+high unless [`row!`](@ref) is given another height, with `gap` between them.
+`rows.area` is what is left of `area`. Like the other layout functions, this
+only computes rectangles.
+
+[`begin_scroll!`](@ref) and [`scroll!`](@ref) give rows that do not run out,
+for content of any height.
+
+```julia
+rows = Rows(panel, 0.05; gap = 0.01)
+button!(window, ID(1), row!(rows), "Reset")
+name, control = cut_left(row!(rows), 0.1; gap = 0.01)   # a row splits like any rectangle
+```
+"""
+mutable struct Rows
+    area::Rect
+    const height::Float32
+    const gap::Float32
+end
+Rows(area::Rect, height::Real; gap::Real = 0) = Rows(area, Float32(height), Float32(gap))
+
+"""
+    row!(rows::Rows, height = rows.height) -> Rect
+
+The next row of `rows`, `height` high: the top of what is left of its area,
+which is then taken off, with the gap below it. Once a fixed area has run out,
+the rows are empty.
+"""
+function row!(rows::Rows, height::Real = rows.height)
+    piece, rows.area = cut_top(rows.area, height; gap = rows.gap)
+    return piece
+end

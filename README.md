@@ -286,7 +286,7 @@ done_drawing!(window)
 | `color_picker!(window, id, rect, color; name)` | A swatch that opens a popup with a color wheel (a ring of hues around a saturation/value square) and a hex field. Returns the new color. |
 | `push_overlay!(window)` / `pop_overlay!(window)` | What is drawn between them goes over the rest of the frame, for the eye and the mouse: for popups, menus and tooltips. Overlays nest. |
 | `background!(window, rect)` | A rounded surface behind a group of widgets; the mouse on it belongs to the interface. |
-| `scroll!(window, id, rect, content_height; name)` | Tracks wheel scrolling over a rectangle; returns the offset to draw content at. |
+| `scroll!(window, id, area, offset) do rows ... end` | Content of any height, laid out in `rows`, with a bar to drag and the wheel to scroll it. Returns the new offset. `begin_scroll!` / `end_scroll!` do the same without a function. |
 
 **Name what has no label.** A button or checkbox shows what it is for, but a
 slider shows its value, not "Speed". Widgets like it take a `name`, which says
@@ -296,8 +296,27 @@ for when it does.
 
 **Layout is yours.** Nothing is placed automatically; these only compute
 rectangles: `inset(rect, amount)`, `cut_top` / `cut_bottom` / `cut_left` /
-`cut_right(rect, size; gap)`, which return the piece and the rest, and
-`split_columns` / `split_rows(rect, count; gap)`.
+`cut_right(rect, size; gap)`, which return the piece and the rest,
+`split_columns` / `split_rows(rect, count; gap)`, and `Rows(area, height; gap)`,
+from which `row!(rows)` hands out rows from the top.
+
+**Except in a scroll area.** Content that can be any height is not worth
+planning: a scroll area hands out rows, as many as you take, and works out
+from them how high its content is. The offset is yours to keep, like a
+slider's value:
+
+```julia
+state.offset = scroll!(window, ID(LIST), area, state.offset; name = "Files") do rows
+    for (i, file) in enumerate(files)
+        button!(window, ID(LIST, i), row!(rows), file)
+    end
+    name, control = cut_left(row!(rows), 0.1; gap = 0.01)  # a row splits like any rectangle
+end
+```
+
+The wheel over the area scrolls it, the bar can be dragged, and Tab to a
+widget out of view scrolls it into view. `row!(rows, height)` takes a row of
+another height, for anything you draw yourself.
 
 **Text keeps its size.** Rectangles follow the window, but text is always
 `style.font_size` (times `window.scale`), so that it stays readable. In a small
@@ -327,12 +346,12 @@ the input the interface does not take:
 ```julia
 begin_drawing!(window)
 pressed(window, Buttons.key_space) && (paused = !paused)   # not while typing into a text field
-_, dy = scrolled(window)                                   # not over the interface
+_, dy = scrolled(window)                                   # not over a scroll area
 dx, _ = dragged(window)                                    # from a press that was not on it
 ```
 
 The interface is the widgets, backgrounds, scroll areas and rectangles given
-to `block_mouse!`. For going through `window.events` yourself,
+to `block_mouse!`; of these, only scroll areas take the wheel. For going through `window.events` yourself,
 `over_gui(window, event.mouse)` says whether an event landed on it, and
 `wants_mouse(window)` and `wants_keyboard(window)` whether the interface is
 using them as of the last frame. Widgets drawn later are on
@@ -657,7 +676,7 @@ use_slider!(window, SPEED, 2.0)
 use_choice!(window, MODE, :pan)
 use_text_field!(window, TITLE, "Hello")
 use_color_picker!(window, COLOR, colorant"teal")
-use_scroll!(window, LOG, 0.3)
+use_scroll!(window, LIST, 0.3)                  # or `by = 0.05` from where it is
 step!(app)                                      # the application's frame
 ```
 

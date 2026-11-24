@@ -54,8 +54,10 @@ using Base.ScopedValues: @with
         feed_click!(window, ID(1, 100, 2)); step!(app)  # the mouse on the list
         feed_scroll!(window, 0, -3)
         step!(app)
+        @test state.list_offset > 0
         @test_throws ArgumentError use_button!(window, ID(1, 100, 1))
         use_scroll!(window, ID(1, 100), 0); step!(app)  # and back to the top
+        @test state.list_offset == 0
         use_button!(window, ID(1, 100, 1)); step!(app)
         @test state.row_clicked == 1
         # The style follows the slider's value.

@@ -38,8 +38,9 @@ frame does. Three choices in it make the rest of this page possible:
   loop around it; tests call it themselves. A
   headless window's clock only moves when they feed it time, so nothing
   depends on the real clock.
-- **The layout is a function.** `layout(window)` returns where every control
-  goes, for the drawing and for the tests.
+- **Tests find controls by their `ID`.** `feed_click!(window, RESET)` and
+  `use_slider!(window, SPEED, 2)` need no coordinates, so the layout stays
+  where the controls are drawn, in `interface!`, as rows handed out by `Rows`.
 
 `src/cube.jl` is the 3D part, and can be read on its own: the cube as 36
 corners, the one 4×4 matrix that places it in front of the camera with

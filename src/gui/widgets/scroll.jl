@@ -1,67 +1,208 @@
-# `scroll!`: an area that scrolls with the mouse wheel.
+# `scroll!`: content of any height in a fixed area, with a bar to move through it.
 
-"""
-    scroll!(window, id::ID, rect, content_height; name = "") -> offset
+# Rows one line of widget text high, with a little room between them.
+_scroll_row_height(window::Window) = fit_text(window, "")[2]
+_scroll_row_gap(window::Window) = _px(window, 2) / max(window.size[2], 1)
 
-Make `rect` a place that scrolls with the mouse wheel, and return how far its
-content, `content_height` tall, is currently scrolled down: a number between 0
-and `content_height - rect.height`. Like `rect`, both heights and the offset
-are fractions of the window's height.
-
-This only keeps track of the scrolling and draws a thin bar on the right edge
-when there is more than fits. Showing the content is up to the caller: clip to
-the rectangle and draw everything `offset` higher.
-
-`name` says what is in the area, as a [`label!`](@ref) above it says it to
-the eye. It is for screen readers, which OpenWindows does not support yet.
-
-```julia
-row = 0.04
-offset = scroll!(window, ID(LOG, 1), area, row * length(lines); name = "Log")
-push_clip!(window, pixel_rect(window, area))
-for (i, line) in enumerate(lines)
-    label!(window, Rect(area.x, area.y + row * (i - 1) - offset, area.width, row), line)
+# The thumb of a bar for content `content` high, `view` of which can be seen,
+# scrolled `offset` of at most `limit` down: its top and length, in pixels.
+function _scroll_thumb(bar::Rect, view::Float32, content::Float32, offset::Float32, limit::Float32)
+    shortest = min(bar.height, 2 * bar.width)
+    length_ = clamp(bar.height * view / max(content, view), shortest, bar.height)
+    travel = bar.height - length_
+    return bar.y + (limit > 0 ? travel * offset / limit : 0.0f0), length_
 end
-pop_clip!(window)
-```
+
 """
-function scroll!(window::Window, id::ID, rect::Rect, content_height::Real; name::String = "")
+    begin_scroll!(window, id::ID, area, offset; height, gap, name = "") -> Rows
+
+Begin a scroll area: content of any height in `area`, scrolled `offset` down,
+with a bar on its right edge. Draw the content in the [`Rows`](@ref) this
+returns, with [`row!`](@ref), and end the area with [`end_scroll!`](@ref),
+which returns the new offset. [`scroll!`](@ref) does both around a function.
+
+The offset is the application's to keep, like a slider's value, and a
+fraction of the window's height like `area`. It can be set to anything: it
+is brought within the content, so `Inf` is the bottom. Between the two calls:
+
+- The content is clipped to the area, and the rows are already moved up by
+  the offset. They are `height` high unless `row!` is given another height
+  (by default one line of text, as in a button), `gap` apart, and as wide as
+  the area without the bar. A row can be divided like any rectangle.
+- The wheel over the area scrolls it (three lines a notch), and is not
+  reported by [`scrolled`](@ref). The bar's thumb can be dragged, and a click
+  on the bar above or below it moves a page. The area takes the wheel and
+  shows the bar even when everything fits.
+- When Tab moves to a widget in the area that is out of view, the area
+  scrolls just enough to show it, from the next frame.
+
+The content's height is what the rows took. The wheel and the bar act on the
+height of the last frame, so for one frame after the content changes height,
+the offset may be outside it.
+
+Scroll areas can be nested; the wheel goes to the innermost one under the
+mouse. `name` says what is in the area, as a [`label!`](@ref) above it says it
+to the eye. It is for screen readers, which OpenWindows does not support yet.
+"""
+function begin_scroll!(window::Window, id::ID, area::Rect, offset::Real;
+                       height::Real = _scroll_row_height(window), gap::Real = _scroll_row_gap(window),
+                       name::String = "")
     _check_drawing(window)
     gui = window.gui
     gui.used = true
-    area = _claim_id!(gui, id)
-    limit = max(0.0f0, Float32(content_height) - rect.height)
-    offset = get(gui.scrolls, area, 0.0f0)
-    pixels = pixel_rect(window, rect)
-    _add_region!(gui, area, _visible(window, pixels))     # its scrolling is not the application's
-    window_height = max(window.size[2], 1)
-    if gui.scroll != 0 && limit > 0 && _contains(_visible(window, pixels), gui.mouse)
-        # One notch of the wheel moves three lines of text.
-        offset -= gui.scroll * 3 * font_metrics(gui.font, _font_px(window)).line_height / window_height
-        gui.scroll = 0.0f0          # used up: an area underneath does not scroll as well
+    _claim_id!(gui, id)
+    window_height = Float32(max(window.size[2], 1))
+    pixels = pixel_rect(window, area)
+    width = min(pixels.width, max(1.0f0, _px(window, gui.style.scrollbar_width)))
+    bar = Rect(pixels.x + pixels.width - width, pixels.y, width, pixels.height)
+    inner = Rect(pixels.x, pixels.y, max(0.0f0, pixels.width - width - _px(window, 2)), pixels.height)
+    view = Float32(area.height)
+    # The content's height in the last frame; a new area's is not known yet.
+    content = get(gui.scroll_heights, id, Inf32)
+    limit = max(0.0f0, content - view)
+    offset = min(Float32(offset), limit)
+
+    line = font_metrics(gui.font, _font_px(window)).line_height
+    for event in window.frame_events
+        if event.tag === EventTags.scroll && !event.locked && _wheel_owner_at(window, event.mouse) == id
+            offset -= event.scroll[2] * 3 * line / window_height
+        end
     end
-    use = _take_use!(gui, area, :scroll)
-    use === nothing || (offset = Float32(use.number))
-    # Content moves by whole pixels, so that text in it stays sharp.
-    offset = clamp(round(offset * window_height) / window_height, 0.0f0, limit)
-    gui.scrolls[area] = offset
-    if limit > 0 && pixels.height > 0
-        bar = max(2.0f0, _px(window, 3))
-        length_ = max(2bar, pixels.height * rect.height / Float32(content_height))
-        travel = (pixels.height - length_) * offset / limit
-        draw_rect!(window, Rect(pixels.x + pixels.width - bar, pixels.y + travel, bar, length_),
-                   gui.style.border)
+
+    # The area is the interface, and the wheel over anything in it is the area's.
+    _add_region!(gui, NO_ID, _visible(window, pixels); owner = id)
+    visible_bar = _visible(window, bar)
+    _add_region!(gui, id, visible_bar; owner = id)
+    hovered = gui.hovered == id && _contains(visible_bar, gui.mouse) &&
+              (gui.active == NO_ID || gui.active == id)
+    top, length_ = _scroll_thumb(bar, view, content, clamp(offset, 0.0f0, limit), limit)
+    travel = bar.height - length_
+    if gui.mouse_pressed && hovered && !gui.press_taken
+        gui.press_taken = true
+        gui.active = id
+        gui.focus == NO_ID || _set_focus!(gui, NO_ID)   # a click here ends anything's focus
+        if top <= gui.mouse[2] < top + length_
+            gui.scroll_grab = gui.mouse[2] - top
+        else                                            # above or below the thumb: a page
+            offset = clamp(offset, 0.0f0, limit) + (gui.mouse[2] < top ? -view : view)
+            gui.scroll_grab = NaN32
+        end
     end
+    if gui.active == id
+        gui.seen_active = true
+        if !isnan(gui.scroll_grab) && !isnan(gui.mouse[2]) && travel > 0
+            offset = (gui.mouse[2] - gui.scroll_grab - bar.y) / travel * limit
+        end
+        gui.mouse_released && (gui.active = NO_ID)
+    end
+    use = _take_use!(gui, id, :scroll)
+    if use !== nothing      # `flag`: by that much from where it is
+        offset = use.flag ? clamp(offset, 0.0f0, limit) + Float32(use.number) : Float32(use.number)
+    end
+
+    offset = max(offset, 0.0f0)
+    drawn = clamp(offset, 0.0f0, limit)
+    drawn = isfinite(drawn) ? round(drawn * window_height) / window_height : 0.0f0
+    push_clip!(window, inner)
+    inner = relative_rect(window, inner)
+    rows = Rows(Rect(inner.x, area.y - drawn, inner.width, Inf32), height; gap)
+    push!(gui.scroll_stack, ScrollFrame(id, pixels, bar, view, area.y, last(gui.layer_stack),
+                                        length(window.clips), rows, offset, drawn, hovered))
+    return rows
+end
+
+"""
+    end_scroll!(window) -> offset
+
+End the scroll area that [`begin_scroll!`](@ref) began, and draw its bar.
+Returns the new offset, for the application to keep and give to the next
+frame's `begin_scroll!`: within the content, now that its height is known.
+Every [`push_clip!`](@ref) and [`push_overlay!`](@ref) made in the area must
+have been popped.
+"""
+function end_scroll!(window::Window)
+    _check_drawing(window)
+    gui = window.gui
+    isempty(gui.scroll_stack) && throw(ArgumentError("`end_scroll!` without a matching `begin_scroll!`"))
+    frame = last(gui.scroll_stack)
+    frame.layer == last(gui.layer_stack) ||
+        throw(ArgumentError("`end_scroll!` in an overlay pushed in the scroll area; pop it first"))
+    open_clips = length(window.clips) - frame.clips
+    open_clips == 0 || throw(ArgumentError(
+        "`end_scroll!` with $open_clips `push_clip!` not yet popped in the scroll area"))
+    pop!(gui.scroll_stack)
+    pop_clip!(window)
+    window_height = Float32(max(window.size[2], 1))
+    rows = frame.rows
+    content = max(0.0f0, rows.area.y - (frame.top - frame.drawn) - rows.gap)
+    offset = frame.offset
+
+    # Tab moved to a widget in the area that is out of view: just enough to show it.
+    if gui.tabbed && gui.scroll_focus_owner == frame.id
+        focus, area = gui.scroll_focus, frame.area
+        if focus.y < area.y
+            offset = frame.drawn - (area.y - focus.y) / window_height
+        elseif focus.y + focus.height > area.y + area.height
+            below = min(focus.y + focus.height - (area.y + area.height), focus.y - area.y)
+            offset = frame.drawn + below / window_height
+        end
+    end
+    limit = max(0.0f0, content - frame.view_height)
+    offset = round(clamp(offset, 0.0f0, limit) * window_height) / window_height
+    gui.scroll_heights[frame.id] = content
+
+    # The bar shows what is drawn.
+    style = gui.style
+    bar = frame.bar
+    draw_rect!(window, bar, style.field)
+    top, length_ = _scroll_thumb(bar, frame.view_height, content, min(frame.drawn, limit), limit)
+    color = gui.active == frame.id ? style.accent : frame.hovered ? style.hover : style.widget
+    margin = min(_px(window, 2), floor(bar.width / 4))
+    draw_rect!(window, inset(Rect(bar.x, top, bar.width, length_), margin), color)
     return offset
 end
 
 """
-    use_scroll!(window, id::ID, offset::Real)
+    scroll!(body, window, id::ID, area, offset; height, gap, name = "") -> offset
 
-Use the scroll area `id` as a user would: in the next frame, [`scroll!`](@ref)
-returns `offset`, as if the user had scrolled there, or as near to it as its
-content allows. Like the offset, it is a fraction of the window's height. See
-[`use_button!`](@ref) for what the `use_*!` functions have in common.
+A scroll area around `body`, which is given the [`Rows`](@ref) to draw the
+content in: [`begin_scroll!`](@ref), then `body(rows)`, then
+[`end_scroll!`](@ref), whose new offset this returns. See `begin_scroll!`
+for what the arguments are and what the area does.
+
+```julia
+state.offset = scroll!(window, ID(LIST), area, state.offset; name = "Files") do rows
+    for (i, file) in enumerate(files)
+        button!(window, ID(LIST, i), row!(rows), file) && open_file(file)
+    end
+end
+```
+"""
+function scroll!(body, window::Window, id::ID, area::Rect, offset::Real;
+                 height::Real = _scroll_row_height(window), gap::Real = _scroll_row_gap(window),
+                 name::String = "")
+    rows = begin_scroll!(window, id, area, offset; height, gap, name)
+    body(rows)
+    return end_scroll!(window)
+end
+
+"""
+    use_scroll!(window, id::ID, offset::Real)
+    use_scroll!(window, id::ID; by::Real)
+
+Use the scroll area `id` as a user would: in the next frame,
+[`begin_scroll!`](@ref) draws its content at `offset`, or `by` further down
+than it is (up if `by` is negative), or as near to that as the content
+allows, and [`end_scroll!`](@ref) returns that. Both are fractions of the
+window's height, like the offset. See [`use_button!`](@ref) for what the
+`use_*!` functions have in common.
+
+```julia
+use_scroll!(window, LIST, 0)            # to the top
+use_scroll!(window, LIST; by = 0.05)    # down a little from where it is
+```
 """
 use_scroll!(window::Window, id::ID, offset::Real) =
     _use!(window, id, Use(:scroll; number = offset))
+use_scroll!(window::Window, id::ID; by::Real) =
+    _use!(window, id, Use(:scroll; number = by, flag = true))

@@ -105,25 +105,36 @@ end
 
 # What the controls are known by, from one frame to the next, and to the tests.
 const SPEED, DISTANCE, TITLE, PAUSED, RESET, COLOR = ID(1, 1), ID(1, 2), ID(1, 3), ID(1, 4), ID(1, 5), ID(1, 6)
+# Where the panel of controls is, in fractions of the window's width and
+# height. Its height is left out: that follows the text, which keeps its size.
+const PANEL = Rect(0.02, 0.025, 0.38, 0)
 
 # Draw the controls, let them change the state, and draw the title.
 function interface!(app::App)
     window, state = app.window, app.state
-    at = layout(window)
-    background!(window, at.panel)               # also keeps clicks on it from the scene
+    # Text does not shrink with the window: rows are at least a line of text
+    # high, and the names get the width of the longest one. Places are
+    # fractions of the window's width and height.
+    height, gap = max(0.045, fit_text(window, "")[2]), 0.012
+    names = fit_text(window, "Distance"; padding = 0)[1]
+    panel = Rect(PANEL.x, PANEL.y, PANEL.width, 5 * height + 4 * gap + 0.03)
+    background!(window, panel)                  # also keeps clicks on it from the scene
+    rows = Rows(inset(panel, 0.012, 0.015), height; gap)
     # Each control has a label beside it, and is given the same text as its
     # `name`, which screen readers read out.
-    label!(window, at.speed_name, "Speed")
-    state.speed = slider!(window, SPEED, at.speed, state.speed, 0:0.25:4; name = "Speed")
-    label!(window, at.distance_name, "Distance")
-    state.distance = slider!(window, DISTANCE, at.distance, state.distance, (2.5, 50.0); name = "Distance")
-    label!(window, at.color_name, "Color")
+    function named(text)
+        name, control = cut_left(row!(rows), names; gap)
+        label!(window, name, text)
+        return control
+    end
+    state.speed = slider!(window, SPEED, named("Speed"), state.speed, 0:0.25:4; name = "Speed")
+    state.distance = slider!(window, DISTANCE, named("Distance"), state.distance, (2.5, 50.0); name = "Distance")
     # Clicking the swatch opens a popup over the rest of the interface.
-    state.color = color_picker!(window, COLOR, at.color, state.color; name = "Color")
-    label!(window, at.title_name, "Title")
-    state.title = text_field!(window, TITLE, at.title, state.title; name = "Title")
-    state.paused = checkbox!(window, PAUSED, at.paused, "Paused", state.paused)
-    if button!(window, RESET, at.reset, "Reset view")
+    state.color = color_picker!(window, COLOR, named("Color"), state.color; name = "Color")
+    state.title = text_field!(window, TITLE, named("Title"), state.title; name = "Title")
+    paused, reset = split_columns(row!(rows), 2; gap)
+    state.paused = checkbox!(window, PAUSED, paused, "Paused", state.paused)
+    if button!(window, RESET, reset, "Reset view")
         state.angle, state.distance, state.speed, state.yaw, state.pitch = 0.0, 5.0, 1.0, 0.0, 0.0
     end
     # The title, centered at the bottom. Text is placed in pixels.
@@ -138,31 +149,6 @@ function interface!(app::App)
         draw_text!(window, hint, (window.size[1] - width) / 2, 16 * window.scale; size)
     end
     return
-end
-
-"""
-    layout(window) -> NamedTuple
-
-Where each control goes, in fractions of the window's width and height. Tests
-use it to find where to click.
-"""
-function layout(window::Window)
-    # Text does not shrink with the window: rows are at least a line of text
-    # high, and the names get the width of the longest one.
-    row_height = max(0.045, fit_text(window, "")[2])
-    names = fit_text(window, "Distance"; padding = 0)[1]
-    gap = 0.012
-    panel = Rect(0.02, 0.025, 0.38, 5 * row_height + 4 * gap + 0.03)
-    rows = split_rows(inset(panel, 0.012, 0.015), 5; gap)
-    name(row) = first(cut_left(row, names; gap))
-    control(row) = last(cut_left(row, names; gap))
-    paused, reset = split_columns(rows[5], 2; gap)
-    return (; panel,
-            speed_name = name(rows[1]), speed = control(rows[1]),
-            distance_name = name(rows[2]), distance = control(rows[2]),
-            color_name = name(rows[3]), color = control(rows[3]),
-            title_name = name(rows[4]), title = control(rows[4]),
-            paused, reset)
 end
 
 # Compile `main` while the package precompiles, so the first frame does not wait

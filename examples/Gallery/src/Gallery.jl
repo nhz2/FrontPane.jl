@@ -42,6 +42,7 @@ Base.@kwdef mutable struct State
     name::String = "Type here"
     notes::String = "Tab moves between fields"
     row_clicked::Int = 0
+    list_offset::Float32 = 0
     font_size::Int = 14
     # The drawing page.
     radius::Float64 = 12.0
@@ -49,6 +50,7 @@ Base.@kwdef mutable struct State
     opacity::Float64 = 1.0
     # The input page.
     log::Vector{String} = String[]
+    log_offset::Float32 = 0
     moves::Int = 0
     scrolled::Tuple{Float32,Float32} = (0.0f0, 0.0f0)
     typed::String = ""
@@ -119,18 +121,6 @@ end
 
 # --- Layout. Widgets are placed in fractions of the window's width and height.
 
-# Rows are handed out from the top of an area, one after the other.
-mutable struct Rows
-    area::Rect
-    const height::Float32
-    const gap::Float32
-end
-
-function row!(rows::Rows)
-    piece, rows.area = cut_top(rows.area, rows.height; gap = rows.gap)
-    return piece
-end
-
 # Text does not shrink with the window, so a row is at least as high as a line of text.
 row_height(window::Window) = max(0.05f0, Float32(fit_text(window, "")[2]))
 
@@ -159,7 +149,7 @@ end
 
 function widgets_page!(app::App, at)
     window, state = app.window, app.state
-    rows = Rows(at.left, row_height(window), 0.012)
+    rows = Rows(at.left, row_height(window); gap = 0.012)
     label!(window, row!(rows), "Every kind of widget. Tab and Shift+Tab move between them."; color = window.gui.style.dim_text)
 
     # A button as wide as its text, sized with `fit_text`, and a label next to it.
@@ -198,21 +188,15 @@ function widgets_page!(app::App, at)
         label!(window, place, string(align); align)
     end
 
-    # A scrolling list. `scroll!` keeps track of the position; drawing what is
-    # in view, clipped to the area, is done here.
-    rows = Rows(at.right, row_height(window), 0.012)
-    label!(window, row!(rows), state.row_clicked == 0 ? "A list that scrolls with the wheel." :
+    # A scroll area lays its content out in rows, as many as there are.
+    rows = Rows(at.right, row_height(window); gap = 0.012)
+    label!(window, row!(rows), state.row_clicked == 0 ? "A list that scrolls. Drag the bar or use the wheel." :
                                                          "Row $(state.row_clicked) was clicked.")
-    list = rows.area
-    line = rows.height + 0.006f0
-    offset = scroll!(window, ID(1, 100), list, 40 * line; name = "Rows")
-    push_clip!(window, pixel_rect(window, list))
-    for index in 1:40
-        place = Rect(list.x, list.y + (index - 1) * line - offset, list.width - 0.012, rows.height)
-        (place.y + place.height < list.y || place.y > list.y + list.height) && continue
-        button!(window, ID(1, 100, index), place, "Row $index") && (state.row_clicked = index)
+    state.list_offset = scroll!(window, ID(1, 100), rows.area, state.list_offset; name = "Rows") do list
+        for index in 1:40
+            button!(window, ID(1, 100, index), row!(list), "Row $index") && (state.row_clicked = index)
+        end
     end
-    pop_clip!(window)
     return
 end
 
@@ -222,7 +206,7 @@ byte(level::Real) = reinterpret(N0f8, round(UInt8, 255 * clamp(level, 0, 1)))
 # The drawing functions work in pixels, with the origin at the top left.
 function drawing_page!(app::App, at)
     window, state = app.window, app.state
-    rows = Rows(at.left, row_height(window), 0.012)
+    rows = Rows(at.left, row_height(window); gap = 0.012)
     label!(window, row!(rows), "Triangles, rectangles, text and images, placed in pixels."; color = window.gui.style.dim_text)
     place, name = named(window, rows, "Corners")
     state.radius = slider!(window, ID(2, 1), place, state.radius, (0.0, 40.0); name)
@@ -254,7 +238,7 @@ function drawing_page!(app::App, at)
     draw_text!(window, "Text AVATAR ∫∂x", x, y; size = state.text_size, color = colorant"white")
 
     # A color image made anew every frame, drawn pixel for pixel.
-    rows = Rows(at.right, row_height(window), 0.012)
+    rows = Rows(at.right, row_height(window); gap = 0.012)
     label!(window, row!(rows), "An image that changes every frame, and clipping.")
     area = pixel_rect(window, rows.area)
     plasma, time = app.plasma, state.time
@@ -280,7 +264,7 @@ end
 
 function input_page!(app::App, at)
     window, state = app.window, app.state
-    rows = Rows(at.left, row_height(window), 0.012)
+    rows = Rows(at.left, row_height(window); gap = 0.012)
     label!(window, row!(rows), "What the window reports. Type, click and scroll."; color = window.gui.style.dim_text)
     x, y = window.mouse
     label!(window, row!(rows), isnan(x) ? "Mouse: not over the window" :
@@ -313,24 +297,21 @@ function input_page!(app::App, at)
     button!(window, ID(3, 3), copy, "Copy") && set_clipboard!(window, state.clipboard)
     button!(window, ID(3, 4), paste, "Paste") && (state.clipboard = get_clipboard(window))
 
-    # The newest events, newest first.
-    rows = Rows(at.right, row_height(window), 0.0)
+    # The newest events, newest first, as many as fit.
+    rows = Rows(at.right, row_height(window); gap = 0.0)
     label!(window, row!(rows), "Events (mouse moves are only counted)")
-    list, line = rows.area, rows.height * 0.8f0
-    offset = scroll!(window, ID(3, 100), list, line * length(state.log); name = "Events")
-    push_clip!(window, pixel_rect(window, list))
-    for (index, text) in enumerate(Iterators.reverse(state.log))
-        top = list.y + (index - 1) * line - offset
-        (top + line < list.y || top > list.y + list.height) && continue
-        label!(window, Rect(list.x, top, list.width - 0.012, line), text)
+    state.log_offset = scroll!(window, ID(3, 100), rows.area, state.log_offset;
+                               height = rows.height * 0.8f0, gap = 0, name = "Events") do list
+        for text in Iterators.reverse(state.log)
+            label!(window, row!(list), text)
+        end
     end
-    pop_clip!(window)
     return
 end
 
 function window_page!(app::App, at)
     window, state = app.window, app.state
-    rows = Rows(at.left, row_height(window), 0.012)
+    rows = Rows(at.left, row_height(window); gap = 0.012)
     label!(window, row!(rows), "The window itself. Resize it, minimize it."; color = window.gui.style.dim_text)
     label!(window, row!(rows), "Size: $(window.size[1]) × $(window.size[2]) px   scale: $(window.scale)")
     label!(window, row!(rows), "Frames: $(state.frames)   dropped: $(state.dropped)   " *
