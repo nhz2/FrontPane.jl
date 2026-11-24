@@ -1,0 +1,186 @@
+# Vulkan structures laid out by `@vkstruct`: handles, chains, counts, links,
+# reading what Vulkan wrote, and that none of it costs type stability.
+
+@testset "handles" begin
+    @test VkBuffer(C_NULL) == C_NULL
+    @test C_NULL == VkImage(C_NULL)
+    @test convert(VkFence, C_NULL) === VkFence(C_NULL)
+    @test VkBuffer(C_NULL) != VkImage(C_NULL)                   # different kinds of handle
+    @test sizeof(VkBuffer) == sizeof(Ptr{Cvoid})
+    @test isbitstype(VkCommandBuffer)
+    @test sprint(show, VkBuffer(Ptr{Cvoid}(UInt(0x10)))) == "VkBuffer(Ptr{Nothing}(0x0000000000000010))"
+end
+
+@testset "layouts" begin
+    L = OpenWindows.LibVulkan
+    # Sizes from the C header, on 64-bit systems.
+    @test L.layout(VkBufferCreateInfo) == (56, 8)
+    @test L.layout(VkImageMemoryBarrier) == (72, 8)
+    @test L.layout(VkGraphicsPipelineCreateInfo) == (144, 8)
+    @test L.layout(VkWriteDescriptorSet) == (64, 8)
+    @test L.is_union(VkDeviceOrHostAddressConstKHR) && L.layout(VkDeviceOrHostAddressConstKHR) == (8, 8)
+    @test VkPhysicalDeviceVulkan12Features <: VkStructure && isabstracttype(VkPhysicalDeviceVulkan12Features)
+    @test !(VkExtent2D <: VkStructure) && isbitstype(VkExtent2D)
+    @test VkDeviceCreateInfo in L.extends(VkPhysicalDeviceVulkan12Features)
+    m = L.members(VkBufferCreateInfo)
+    @test map(x -> x.name, m)[1:3] == (:sType, :pNext, :flags)
+    families = m[findfirst(x -> x.name === :pQueueFamilyIndices, m)]
+    @test families.pointers == 1 && families.type === UInt32 && families.count === :queueFamilyIndexCount
+    code = L.members(VkShaderModuleCreateInfo)[end]
+    @test code.name === :pCode && code.count === :codeSize && code.count_in_bytes
+    @test_throws ArgumentError VkBufferCreateInfo(size = 1)    # not a Julia value
+end
+
+@testset "building and reading a chain" begin
+    info = @vkstruct VkInstanceCreateInfo(ppEnabledExtensionNames = ["VK_KHR_surface", "VK_EXT_debug_utils"],
+        pApplicationInfo = VkApplicationInfo(pApplicationName = "app", apiVersion = 7))
+    @test info isa VkChain{VkInstanceCreateInfo}
+    @test info.sType == VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO
+    @test info.enabledExtensionCount == 2                       # filled in from the array
+    @test info.ppEnabledExtensionNames == ["VK_KHR_surface", "VK_EXT_debug_utils"]
+    @test info.ppEnabledLayerNames === nothing && info.enabledLayerCount == 0
+    @test info.pApplicationInfo isa VkView{VkApplicationInfo}
+    @test info.pApplicationInfo.pApplicationName == "app"
+    @test info.pApplicationInfo.apiVersion == 7
+    @test info.pApplicationInfo.sType == VK_STRUCTURE_TYPE_APPLICATION_INFO
+    @test occursin("ppEnabledExtensionNames = [\"VK_KHR_surface\"", sprint(show, info))
+
+    # Arrays of plain values, from vectors, tuples, `Ref`s or one value.
+    buffer = @vkstruct VkBufferCreateInfo(size = 64, pQueueFamilyIndices = (0, 2))
+    @test buffer.pQueueFamilyIndices == UInt32[0, 2] && buffer.queueFamilyIndexCount == 2
+    @test (@vkstruct VkBufferCreateInfo(pQueueFamilyIndices = Ref(UInt32(3)))).pQueueFamilyIndices == [3]
+    @test (@vkstruct VkBufferCreateInfo(pQueueFamilyIndices = 5)).pQueueFamilyIndices == [5]
+    # A count that is given must agree; one given with no array stays.
+    @test_throws ArgumentError @vkstruct VkBufferCreateInfo(queueFamilyIndexCount = 3, pQueueFamilyIndices = [0])
+    @test (@vkstruct VkDescriptorSetLayoutBinding(descriptorCount = 4)).descriptorCount == 4
+    # Arrays that share a count have the same length.
+    @test_throws ArgumentError @vkstruct VkSubmitInfo(pWaitSemaphores = [VkSemaphore(C_NULL)],
+                                                     pWaitDstStageMask = UInt32[1, 2])
+    submit = @vkstruct VkSubmitInfo(pWaitSemaphores = VkSemaphore(C_NULL), pWaitDstStageMask = UInt32(1))
+    @test submit.waitSemaphoreCount == 1
+    # A count in bytes of words.
+    words = UInt32[0x07230203, 0, 0]
+    shader = @vkstruct VkShaderModuleCreateInfo(pCode = words)
+    @test shader.codeSize == 12 && shader.pCode == words
+
+    # Fields that are not pointers can be changed; counts and pointers cannot.
+    buffer.size = 128
+    @test buffer.size == 128
+    @test_throws ArgumentError (buffer.queueFamilyIndexCount = 9)
+    @test_throws ArgumentError (buffer.pQueueFamilyIndices = [1])
+    # `void*` that Vulkan keeps or writes takes only C's addresses.
+    @test_throws ArgumentError @vkstruct VkDebugUtilsMessengerCreateInfoEXT(pUserData = [1, 2])
+    @test (@vkstruct VkDebugUtilsMessengerCreateInfoEXT(pUserData = Ptr{Cvoid}(UInt(0x20)))).pUserData ==
+          Ptr{Cvoid}(UInt(0x20))
+    # Strings with a NUL in them cannot be C strings.
+    @test_throws ArgumentError @vkstruct VkApplicationInfo(pApplicationName = "a\0b")
+end
+
+@testset "structures in structures" begin
+    # In place, as a chain built before, and in vectors of them.
+    stage = @vkstruct VkPipelineShaderStageCreateInfo(stage = VK_SHADER_STAGE_VERTEX_BIT, pName = "main")
+    info = @vkstruct VkGraphicsPipelineCreateInfo(
+        pStages = (stage, VkPipelineShaderStageCreateInfo(stage = VK_SHADER_STAGE_FRAGMENT_BIT, pName = "frag")),
+        pVertexInputState = VkPipelineVertexInputStateCreateInfo(
+            pVertexAttributeDescriptions = [VkVertexInputAttributeDescription(0, 0, VK_FORMAT_R32_SFLOAT, 0),
+                                            VkVertexInputAttributeDescription(1, 0, VK_FORMAT_R32_SFLOAT, 4)]),
+        pColorBlendState = VkPipelineColorBlendStateCreateInfo(
+            pAttachments = VkPipelineColorBlendAttachmentState(blendEnable = true, colorWriteMask = 0xf)),
+        basePipelineIndex = -1)
+    @test info.stageCount == 2
+    stages = info.pStages
+    @test length(stages) == 2 && stages[1].pName == "main" && stages[2].pName == "frag"
+    @test stages[2].stage == VK_SHADER_STAGE_FRAGMENT_BIT
+    @test info.pVertexInputState.vertexAttributeDescriptionCount == 2
+    @test info.pVertexInputState.pVertexAttributeDescriptions[2].offset == 4
+    attachment = info.pColorBlendState.pAttachments[1]
+    @test attachment isa VkPipelineColorBlendAttachmentState && attachment.blendEnable == 1
+    @test info.basePipelineIndex == -1
+    # A vector of chains built apart, whatever each holds, is of one type.
+    writes = [@vkstruct(VkWriteDescriptorSet(descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                  pBufferInfo = VkDescriptorBufferInfo(VkBuffer(C_NULL), 0, 64))),
+              @vkstruct(VkWriteDescriptorSet(descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                  pImageInfo = [VkDescriptorImageInfo(VkSampler(C_NULL), VkImageView(C_NULL),
+                                                      VK_IMAGE_LAYOUT_GENERAL)] ))]
+    @test writes isa Vector{VkChain{VkWriteDescriptorSet}}
+    joined = VkChain{VkWriteDescriptorSet}(writes)
+    @test length(joined) == 2 && joined[1].pBufferInfo[1].range == 64 && joined[2].descriptorCount == 1
+    # A union, by one of its members.
+    triangles = @vkstruct VkAccelerationStructureGeometryTrianglesDataKHR(
+        vertexData = VkDeviceOrHostAddressConstKHR(deviceAddress = 0x1234), maxVertex = 3)
+    @test triangles.vertexData.deviceAddress == 0x1234 && triangles.maxVertex == 3
+end
+
+@testset "pNext" begin
+    features = @vkstruct VkPhysicalDeviceFeatures2(pNext = (
+        VkPhysicalDeviceVulkan12Features(bufferDeviceAddress = true), VkPhysicalDeviceVulkan13Features()))
+    @test features[VkPhysicalDeviceVulkan12Features].bufferDeviceAddress == 1
+    @test features[VkPhysicalDeviceVulkan13Features].synchronization2 == 0
+    @test_throws KeyError features[VkPhysicalDeviceVulkan11Features]
+    @test_throws ArgumentError features.pNext                  # read through `features[...]`
+    features[VkPhysicalDeviceVulkan13Features].synchronization2 = true
+    @test features[VkPhysicalDeviceVulkan13Features].synchronization2 == 1
+    # A link built apart, and one chained to it: the order is kept.
+    link = @vkstruct VkPhysicalDeviceVulkan11Features(multiview = true)
+    more = @vkstruct VkPhysicalDeviceFeatures2(pNext = (link, VkPhysicalDeviceVulkan12Features()))
+    @test more[VkPhysicalDeviceVulkan11Features].multiview == 1
+    @test more[VkPhysicalDeviceVulkan12Features] isa VkView{VkPhysicalDeviceVulkan12Features}
+    # A structure that does not extend the head: when the macro expands, or
+    # when the chain is built for one made apart.
+    @test_throws Exception macroexpand(@__MODULE__,
+        :(@vkstruct VkPhysicalDeviceFeatures2(pNext = VkPhysicalDeviceVulkan12Properties())))
+    @test_throws ArgumentError @vkstruct VkDeviceCreateInfo(pNext = @vkstruct(VkPhysicalDeviceVulkan12Properties()))
+    # Other mistakes the macro finds.
+    @test_throws Exception macroexpand(@__MODULE__, :(@vkstruct VkBufferCreateInfo(sizee = 1)))
+    @test_throws Exception macroexpand(@__MODULE__,
+        :(@vkstruct VkBufferCreateInfo(sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO)))
+end
+
+@testset "plain structures" begin
+    @test (@vkstruct VkExtent2D(width = 3)) === VkExtent2D(3, 0)
+    @test (@vkstruct VkPhysicalDeviceFeatures(samplerAnisotropy = true)).samplerAnisotropy == 1
+end
+
+@testset "type stability and allocations" begin
+    pass(color) = @vkstruct VkRenderingInfo(layerCount = 1,
+        pDepthAttachment = color ? VkRenderingAttachmentInfo(imageLayout = VK_IMAGE_LAYOUT_GENERAL) : nothing)
+    @test @inferred(pass(true)) isa VkChain{VkRenderingInfo}
+    @test pass(true).pDepthAttachment.imageLayout == VK_IMAGE_LAYOUT_GENERAL
+    @test pass(false).pDepthAttachment === nothing
+    features = @vkstruct VkPhysicalDeviceFeatures2(pNext = VkPhysicalDeviceVulkan12Features())
+    read12(f) = f[VkPhysicalDeviceVulkan12Features].bufferDeviceAddress
+    @test @inferred(read12(features)) == 0
+    barrier() = @vkstruct VkImageMemoryBarrier(srcAccessMask = VK_ACCESS_SHADER_READ_BIT,
+        image = VkImage(C_NULL), subresourceRange = VkImageSubresourceRange(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1))
+    barrier()
+    @test @allocated(barrier()) <= 160                          # the builder and the block
+    chain = barrier()
+    address(c) = with_pointer(a -> a, Ptr{VkImageMemoryBarrier}, c)
+    address(chain)
+    @test @allocated(address(chain)) == 0                       # passing it costs nothing
+end
+
+@testset "C's memory, and outputs" begin
+    info = @vkstruct VkApplicationInfo(pApplicationName = "seen from C", apiVersion = 3)
+    with_pointer(Ptr{VkApplicationInfo}, info) do p
+        view = VkCView{VkApplicationInfo}(p)
+        @test view.pApplicationName == "seen from C"
+        @test view.apiVersion == 3
+        @test view.pEngineName === nothing
+    end
+    window = headless(size = (8, 8))
+    # A structure for Vulkan to fill in, with `sType` set.
+    properties = @vkout VkPhysicalDeviceProperties2 vkGetPhysicalDeviceProperties2(window, window.physical_device)
+    @test properties isa VkChain{VkPhysicalDeviceProperties2}
+    @test properties.properties.apiVersion >= OpenWindows._vk_version(1, 3)
+    # A list of them.
+    families = @vklist VkQueueFamilyProperties2 vkGetPhysicalDeviceQueueFamilyProperties2(window,
+                                                                                         window.physical_device)
+    @test families isa VkChain{VkQueueFamilyProperties2} && length(families) >= 1
+    @test all(f -> f.sType == VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2, families)
+    @test families[window.queue_family_index + 1].queueFamilyProperties.queueFlags &
+          OpenWindows._flags(VK_QUEUE_GRAPHICS_BIT) != 0
+    # A chain made for several of a kind.
+    @test length(VkChain{VkQueueFamilyProperties2}(3)) == 3
+    close(window)
+end

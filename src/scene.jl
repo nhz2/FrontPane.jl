@@ -339,9 +339,8 @@ function GPUPipeline(window::Window, vertex_shader::Vector{UInt32}, fragment_sha
     window.open || throw(ArgumentError("the window is closed"))
     g = window.graphics
     device = g.device
-    info = @vkstruct VkPipelineLayoutCreateInfo(setLayoutCount = 1, pSetLayouts = Ref(g.texture_layout),
-        pushConstantRangeCount = 1,
-        pPushConstantRanges = Ref(VkPushConstantRange(PUSH_CONSTANT_STAGES, 0, PUSH_CONSTANT_BYTES)))
+    info = @vkstruct VkPipelineLayoutCreateInfo(pSetLayouts = g.texture_layout,
+        pPushConstantRanges = VkPushConstantRange(PUSH_CONSTANT_STAGES, 0, PUSH_CONSTANT_BYTES))
     layout = @vkout VkPipelineLayout vkCreatePipelineLayout(g, device, info, C_NULL)
     vertex = fragment = VkShaderModule(C_NULL)
     try
@@ -376,41 +375,26 @@ function _create_scene_pipeline(vk, device::VkDevice, layout::VkPipelineLayout,
                                 vertex::VkShaderModule, fragment::VkShaderModule,
                                 depth::Bool, blend::Bool, color_format::VkFormat,
                                 depth_format::VkFormat, samples::VkSampleCountFlagBits)
-    stages = [
-        @vkstruct(VkPipelineShaderStageCreateInfo(stage = VK_SHADER_STAGE_VERTEX_BIT,
-                                                  _module = vertex, pName = "main")),
-        @vkstruct(VkPipelineShaderStageCreateInfo(stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-                                                  _module = fragment, pName = "main")),
-    ]
-    # Premultiplied-alpha "over" blending, when asked for.
-    blend_attachment = @vkstruct VkPipelineColorBlendAttachmentState(blendEnable = blend,
-        srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
-        dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, colorBlendOp = VK_BLEND_OP_ADD,
-        srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
-        dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, alphaBlendOp = VK_BLEND_OP_ADD,
-        colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                         VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT)
-    # The viewport and scissor are set for every frame, so that a window of
-    # another size needs no new pipeline.
-    dynamic_states = [VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR]
     info = @vkstruct VkGraphicsPipelineCreateInfo(
-        pNext = _pipeline_rendering(color_format, depth_format, VK_FORMAT_UNDEFINED),
-        stageCount = length(stages), pStages = stages,
-        pVertexInputState = @vkstruct(VkPipelineVertexInputStateCreateInfo()),    # shaders fetch their own
-        pInputAssemblyState = @vkstruct(VkPipelineInputAssemblyStateCreateInfo(
-            topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST)),
-        pViewportState = @vkstruct(VkPipelineViewportStateCreateInfo(viewportCount = 1, scissorCount = 1)),
-        pRasterizationState = @vkstruct(VkPipelineRasterizationStateCreateInfo(
-            polygonMode = VK_POLYGON_MODE_FILL, cullMode = VK_CULL_MODE_NONE,
-            frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE, lineWidth = 1)),
-        pMultisampleState = @vkstruct(VkPipelineMultisampleStateCreateInfo(
-            rasterizationSamples = samples, minSampleShading = 1)),
-        pDepthStencilState = @vkstruct(VkPipelineDepthStencilStateCreateInfo(depthTestEnable = depth,
-            depthWriteEnable = depth, depthCompareOp = VK_COMPARE_OP_LESS, maxDepthBounds = 1)),
-        pColorBlendState = @vkstruct(VkPipelineColorBlendStateCreateInfo(attachmentCount = 1,
-                                                                         pAttachments = blend_attachment)),
-        pDynamicState = @vkstruct(VkPipelineDynamicStateCreateInfo(
-            dynamicStateCount = length(dynamic_states), pDynamicStates = dynamic_states)),
+        pNext = VkPipelineRenderingCreateInfo(pColorAttachmentFormats = color_format,
+                                              depthAttachmentFormat = depth_format),
+        pStages = (
+            VkPipelineShaderStageCreateInfo(stage = VK_SHADER_STAGE_VERTEX_BIT, _module = vertex, pName = "main"),
+            VkPipelineShaderStageCreateInfo(stage = VK_SHADER_STAGE_FRAGMENT_BIT, _module = fragment, pName = "main")),
+        pVertexInputState = VkPipelineVertexInputStateCreateInfo(),        # shaders fetch their own
+        pInputAssemblyState = VkPipelineInputAssemblyStateCreateInfo(topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST),
+        # The viewport and scissor are set for every frame, so that a window of
+        # another size needs no new pipeline.
+        pViewportState = VkPipelineViewportStateCreateInfo(viewportCount = 1, scissorCount = 1),
+        pRasterizationState = VkPipelineRasterizationStateCreateInfo(polygonMode = VK_POLYGON_MODE_FILL,
+            cullMode = VK_CULL_MODE_NONE, frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE, lineWidth = 1),
+        pMultisampleState = VkPipelineMultisampleStateCreateInfo(rasterizationSamples = samples,
+                                                                 minSampleShading = 1),
+        pDepthStencilState = VkPipelineDepthStencilStateCreateInfo(depthTestEnable = depth,
+            depthWriteEnable = depth, depthCompareOp = VK_COMPARE_OP_LESS, maxDepthBounds = 1),
+        pColorBlendState = VkPipelineColorBlendStateCreateInfo(pAttachments = _blend_attachment(blend)),
+        pDynamicState = VkPipelineDynamicStateCreateInfo(
+            pDynamicStates = (VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR)),
         layout = layout, basePipelineIndex = -1)
     return @vkout VkPipeline vkCreateGraphicsPipelines(vk, device, C_NULL, 1, info, C_NULL)
 end

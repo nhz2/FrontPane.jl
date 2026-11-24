@@ -629,10 +629,14 @@ function _create_device(vk, physical_device::VkPhysicalDevice, family::Integer,
     return device
 end
 
-# What a pipeline is told instead of a render pass: the formats it draws to.
-_pipeline_rendering(color_format::VkFormat, depth_format::VkFormat, stencil_format::VkFormat) =
-    @vkstruct VkPipelineRenderingCreateInfo(pColorAttachmentFormats = color_format,
-        depthAttachmentFormat = depth_format, stencilAttachmentFormat = stencil_format)
+# Premultiplied-alpha "over" blending, or none.
+_blend_attachment(blend::Bool) = @vkstruct VkPipelineColorBlendAttachmentState(blendEnable = blend,
+    srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
+    dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, colorBlendOp = VK_BLEND_OP_ADD,
+    srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+    dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, alphaBlendOp = VK_BLEND_OP_ADD,
+    colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                     VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT)
 
 # ---------------------------------------------------------------------------
 # The 2D pipeline.
@@ -652,49 +656,32 @@ function _create_gui_pipeline(vk, device::VkDevice, layout::VkPipelineLayout, co
     fragment = VkShaderModule(C_NULL)
     try
         fragment = _load_shader(vk, device, GUI_FRAGMENT_SHADER)
-        stages = [
-            @vkstruct(VkPipelineShaderStageCreateInfo(stage = VK_SHADER_STAGE_VERTEX_BIT,
-                                                      _module = vertex, pName = "main")),
-            @vkstruct(VkPipelineShaderStageCreateInfo(stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-                                                      _module = fragment, pName = "main")),
-        ]
-        bindings = [VkVertexInputBindingDescription(0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX)]
-        attributes = [
-            VkVertexInputAttributeDescription(0, 0, VK_FORMAT_R32G32_SFLOAT, fieldoffset(Vertex, 1)),
-            VkVertexInputAttributeDescription(1, 0, VK_FORMAT_R32G32_SFLOAT, fieldoffset(Vertex, 3)),
-            VkVertexInputAttributeDescription(2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, fieldoffset(Vertex, 5)),
-        ]
-        # Premultiplied-alpha "over" blending.
-        blend_attachment = @vkstruct VkPipelineColorBlendAttachmentState(blendEnable = true,
-            srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
-            dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, colorBlendOp = VK_BLEND_OP_ADD,
-            srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
-            dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, alphaBlendOp = VK_BLEND_OP_ADD,
-            colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                             VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT)
-        dynamic_states = [VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR]
+        # Every structure is written in place; the counts are filled in.
         info = @vkstruct VkGraphicsPipelineCreateInfo(
-            pNext = _pipeline_rendering(color_format, depth_format, stencil_format),
-            stageCount = length(stages), pStages = stages,
-            pVertexInputState = @vkstruct(VkPipelineVertexInputStateCreateInfo(
-                vertexBindingDescriptionCount = length(bindings), pVertexBindingDescriptions = bindings,
-                vertexAttributeDescriptionCount = length(attributes),
-                pVertexAttributeDescriptions = attributes)),
-            pInputAssemblyState = @vkstruct(VkPipelineInputAssemblyStateCreateInfo(
-                topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST)),
+            pNext = VkPipelineRenderingCreateInfo(pColorAttachmentFormats = color_format,
+                depthAttachmentFormat = depth_format, stencilAttachmentFormat = stencil_format),
+            pStages = (
+                VkPipelineShaderStageCreateInfo(stage = VK_SHADER_STAGE_VERTEX_BIT, _module = vertex, pName = "main"),
+                VkPipelineShaderStageCreateInfo(stage = VK_SHADER_STAGE_FRAGMENT_BIT, _module = fragment, pName = "main")),
+            pVertexInputState = VkPipelineVertexInputStateCreateInfo(
+                pVertexBindingDescriptions = VkVertexInputBindingDescription(0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX),
+                pVertexAttributeDescriptions = (
+                    VkVertexInputAttributeDescription(0, 0, VK_FORMAT_R32G32_SFLOAT, fieldoffset(Vertex, 1)),
+                    VkVertexInputAttributeDescription(1, 0, VK_FORMAT_R32G32_SFLOAT, fieldoffset(Vertex, 3)),
+                    VkVertexInputAttributeDescription(2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, fieldoffset(Vertex, 5)))),
+            pInputAssemblyState = VkPipelineInputAssemblyStateCreateInfo(topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST),
             # Viewport and scissor are dynamic; only their counts are fixed here.
-            pViewportState = @vkstruct(VkPipelineViewportStateCreateInfo(viewportCount = 1, scissorCount = 1)),
-            pRasterizationState = @vkstruct(VkPipelineRasterizationStateCreateInfo(
-                polygonMode = VK_POLYGON_MODE_FILL, cullMode = VK_CULL_MODE_NONE,
-                frontFace = VK_FRONT_FACE_CLOCKWISE, lineWidth = 1)),
-            pMultisampleState = @vkstruct(VkPipelineMultisampleStateCreateInfo(
-                rasterizationSamples = samples, minSampleShading = 1)),
-            pDepthStencilState = @vkstruct(VkPipelineDepthStencilStateCreateInfo(
-                depthCompareOp = VK_COMPARE_OP_ALWAYS, maxDepthBounds = 1)),
-            pColorBlendState = @vkstruct(VkPipelineColorBlendStateCreateInfo(logicOp = VK_LOGIC_OP_COPY,
-                attachmentCount = 1, pAttachments = blend_attachment)),
-            pDynamicState = @vkstruct(VkPipelineDynamicStateCreateInfo(
-                dynamicStateCount = length(dynamic_states), pDynamicStates = dynamic_states)),
+            pViewportState = VkPipelineViewportStateCreateInfo(viewportCount = 1, scissorCount = 1),
+            pRasterizationState = VkPipelineRasterizationStateCreateInfo(polygonMode = VK_POLYGON_MODE_FILL,
+                cullMode = VK_CULL_MODE_NONE, frontFace = VK_FRONT_FACE_CLOCKWISE, lineWidth = 1),
+            pMultisampleState = VkPipelineMultisampleStateCreateInfo(rasterizationSamples = samples,
+                                                                     minSampleShading = 1),
+            pDepthStencilState = VkPipelineDepthStencilStateCreateInfo(depthCompareOp = VK_COMPARE_OP_ALWAYS,
+                                                                       maxDepthBounds = 1),
+            pColorBlendState = VkPipelineColorBlendStateCreateInfo(logicOp = VK_LOGIC_OP_COPY,
+                pAttachments = _blend_attachment(true)),
+            pDynamicState = VkPipelineDynamicStateCreateInfo(
+                pDynamicStates = (VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR)),
             layout = layout, basePipelineIndex = -1)
         return @vkout VkPipeline vkCreateGraphicsPipelines(vk, device, C_NULL, 1, info, C_NULL)
     finally
@@ -727,9 +714,8 @@ function _create_gui_objects!(g::Graphics, family::Integer, color_format::VkForm
     _create_texture_set!(g)
 
     # The interface draws from the same array of textures as the scene.
-    info = @vkstruct VkPipelineLayoutCreateInfo(setLayoutCount = 1, pSetLayouts = Ref(g.texture_layout),
-        pushConstantRangeCount = 1, pPushConstantRanges =
-            Ref(VkPushConstantRange(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 24)))
+    info = @vkstruct VkPipelineLayoutCreateInfo(pSetLayouts = g.texture_layout,
+        pPushConstantRanges = VkPushConstantRange(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 24))
     g.gui_layout = @vkout VkPipelineLayout vkCreatePipelineLayout(g, device, info, C_NULL)
     # For the window's own pass.
     _gui_pipeline!(g, color_format, depth_format, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT)
@@ -808,7 +794,7 @@ function _run_commands(record::F, g::Graphics) where {F}
         _begin_commands(g, cmd)
         record(cmd)
         @vkcheck vkEndCommandBuffer(g, cmd)
-        info = @vkstruct VkSubmitInfo(commandBufferCount = 1, pCommandBuffers = Ref(cmd))
+        info = @vkstruct VkSubmitInfo(pCommandBuffers = cmd)
         @vkcheck vkQueueSubmit(g, g.queue, 1, info, C_NULL)
         done = true
     finally
@@ -886,8 +872,8 @@ end
 # Make the image what shaders see at `index` in the array of textures.
 function _write_texture!(g::Graphics, index::Integer, view::VkImageView, sampler::VkSampler)
     write = @vkstruct VkWriteDescriptorSet(dstSet = g.texture_set, dstBinding = 0,
-        dstArrayElement = index, descriptorCount = 1, descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-        pImageInfo = Ref(VkDescriptorImageInfo(sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)))
+        dstArrayElement = index, descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        pImageInfo = VkDescriptorImageInfo(sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL))
     vkUpdateDescriptorSets(g, g.device, 1, write, 0, C_NULL)
     return
 end
@@ -1250,9 +1236,8 @@ end
 
 # Returns the result code, which may be an error.
 function _queue_present(w, target::Target, image_index::Int)
-    info = @vkstruct VkPresentInfoKHR(
-        waitSemaphoreCount = 1, pWaitSemaphores = Ref(target.render_finished[image_index + 1]),
-        swapchainCount = 1, pSwapchains = Ref(target.swapchain), pImageIndices = Ref(UInt32(image_index)))
+    info = @vkstruct VkPresentInfoKHR(pWaitSemaphores = target.render_finished[image_index + 1],
+        pSwapchains = target.swapchain, pImageIndices = UInt32(image_index))
     return @ccall gc_safe = true $(_vk_function(w, :vkQueuePresentKHR))(w.queue::VkQueue,
         info::Ptr{VkPresentInfoKHR})::VkResult
 end
@@ -1363,13 +1348,10 @@ end
 function _submit(w, slot::FrameSlot, wait::VkSemaphore = VkSemaphore(C_NULL),
                  signal::VkSemaphore = VkSemaphore(C_NULL))
     @vkcheck vkResetFences(w, w.device, 1, Ref(slot.fence))
-    commands = Ref(slot.command_buffer)
-    info = wait == C_NULL ?
-        @vkstruct(VkSubmitInfo(commandBufferCount = 1, pCommandBuffers = commands)) :
-        @vkstruct(VkSubmitInfo(waitSemaphoreCount = 1, pWaitSemaphores = Ref(wait),
-            pWaitDstStageMask = Ref(_flags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)),
-            commandBufferCount = 1, pCommandBuffers = commands,
-            signalSemaphoreCount = 1, pSignalSemaphores = Ref(signal)))
+    info = wait == C_NULL ? @vkstruct(VkSubmitInfo(pCommandBuffers = slot.command_buffer)) :
+        @vkstruct(VkSubmitInfo(pWaitSemaphores = wait,
+            pWaitDstStageMask = _flags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),
+            pCommandBuffers = slot.command_buffer, pSignalSemaphores = signal))
     @vkcheck vkQueueSubmit(w, w.queue, 1, info, slot.fence)
     return
 end

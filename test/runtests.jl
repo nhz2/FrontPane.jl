@@ -31,6 +31,7 @@ with_logger(logger) do
     @testset "OpenWindows" begin
         include("namespaced_enum.jl")
         include("events.jl")
+        include("vkchain.jl")
         include("drawing.jl")
         include("text.jl")
         include("widgets.jl")

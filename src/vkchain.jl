@@ -226,8 +226,11 @@ const _VK_NEXT_OFFSET = 8       # where `pNext` is, in every structure that has 
             n = gensym(:length)
             # `void*` with no length, such as `pUserData` or `pHostPointer`, is
             # memory that C keeps or writes: only an address of C's is taken.
-            E = m.type === Cvoid && m.count === Symbol() ? _VkOpaque : m.type
-            push!(code, :($n = _vk_put_pointer!(b, $E, Val($(m.pointers)), $at, values[$i])))
+            if m.type === Cvoid && m.count === Symbol()
+                push!(code, :($n = _vk_put_opaque!(b, $at, values[$i])))
+            else
+                push!(code, :($n = _vk_put_pointer!(b, $(m.type), Val($(m.pointers)), $at, values[$i])))
+            end
             # A count in bytes of what is not bytes, such as `codeSize` of `pCode`.
             m.count_in_bytes && m.type !== Cvoid && push!(code, :($n = $n === nothing ? nothing : $n * $(sizeof(m.type))))
             m.count === Symbol() || push!(get!(lengths, m.count, Any[]), (n, m.count_in_bytes, m.name))
@@ -287,11 +290,9 @@ _vk_one(c::VkChain) = getfield(c, :count) == 1 ||
 
 # What a `void*` member with no length points at: memory C owns or keeps past
 # the call, which Julia's would not outlive.
-struct _VkOpaque end
-_vk_put_pointer!(b, ::Type{_VkOpaque}, ::Val, ::Int, ::Nothing) = nothing
-_vk_put_pointer!(b, ::Type{_VkOpaque}, ::Val, at::Int, p::Ptr) = (_vk_store!(b, at, p); nothing)
-_vk_put_pointer!(b, ::Type{_VkOpaque}, ::Val, at::Int, h::VkHandle) = (_vk_store!(b, at, getfield(h, :handle)); nothing)
-_vk_put_pointer!(b, ::Type{_VkOpaque}, ::Val, ::Int, value) =
+_vk_put_opaque!(b, ::Int, ::Nothing) = nothing
+_vk_put_opaque!(b, at::Int, p::Ptr) = (_vk_store!(b, at, p); nothing)
+_vk_put_opaque!(b, ::Int, value) =
     throw(ArgumentError("this `void*` field is kept or written by Vulkan, so it takes an address of " *
                         "memory that C owns, or `nothing`; not a `$(typeof(value))`"))
 
@@ -676,8 +677,8 @@ as C keeps that memory, which for a callback is until it returns.
 """
 struct VkCView{T}
     pointer::Ptr{Cvoid}
+    VkCView{T}(p::Ptr) where {T} = new{T}(Ptr{Cvoid}(p))
 end
-VkCView{T}(p::Ptr) where {T} = VkCView{T}(Ptr{Cvoid}(p))
 
 @inline Base.getproperty(v::VkCView{T}, name::Symbol) where {T} = _vk_c_get(v, Val(name))
 Base.propertynames(::VkCView{T}) where {T} = map(m -> m.name, LibVulkan.members(T))
