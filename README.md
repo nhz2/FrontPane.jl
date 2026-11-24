@@ -660,6 +660,10 @@ devices = @vklist VkPhysicalDevice vkEnumeratePhysicalDevices(window, window.ins
   driver's pointer. `C_NULL` converts to any of them, `handle == C_NULL` tells
   a null one, and a `VkImage` given where a `VkBuffer` belongs is an error.
 - **Enumerations**, `VkFormat` and the rest, with their values as constants.
+  Bits combine with `|` into an integer, which is what `Flags` fields hold:
+  `properties.propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT != 0`.
+  `VkBool32` is a `UInt32`: `true` can be given for one, and one is read as
+  `!= 0` or `== VK_TRUE`.
 - **Plain structures**, with no pointers and no `sType` (`VkExtent2D`,
   `VkViewport`, `VkPhysicalDeviceFeatures`): ordinary Julia structs. Pass one
   where Vulkan takes a pointer to it as `Ref(x)`, as for any value.
@@ -700,8 +704,13 @@ pipeline = @vkout VkPipeline vkCreateGraphicsPipelines(window, window.device, C_
 - `nothing` is a null pointer, and a `Ptr` is taken as it is, for memory that
   C owns. Fields that Vulkan keeps past the call, such as `pUserData`, only
   take such addresses.
-- The count of each array given is filled in. A count given as well must
-  agree; one given alone (`descriptorCount`) stays.
+- The count of each array given is filled in, in bytes where Vulkan counts
+  bytes (`codeSize`, `dataSize`). A count given as well must agree with the
+  array; one given with no array stays, such as the `descriptorCount` of a
+  `VkDescriptorSetLayoutBinding`. An array given as a `Ptr` needs its count.
+- Zero is not always "none": barriers take `VK_QUEUE_FAMILY_IGNORED` for the
+  queue families they do not transfer between, and `basePipelineIndex` is
+  `-1` for none.
 - The field `module` is named `_module`, as `module` is a word of Julia's.
 
 What a chain points at is read back as copies, and what Vulkan wrote into it
@@ -740,6 +749,12 @@ mapped = @vkout Ptr{Cvoid} vkMapMemory(window, window.device, memory, 0, sizeof(
 converted = Base.cconvert(Ptr{Float32}, data)                 # data::Vector{Float32}
 GC.@preserve converted unsafe_copyto!(Ptr{Float32}(mapped),
     Base.unsafe_convert(Ptr{Float32}, converted), length(data))
+
+# And back, after the GPU has written it.
+result = Vector{Float32}(undef, length(data))
+converted = Base.cconvert(Ptr{Float32}, result)
+GC.@preserve converted unsafe_copyto!(Base.unsafe_convert(Ptr{Float32}, converted),
+    Ptr{Float32}(mapped), length(result))
 ```
 
 `GPUBuffer` and `write_buffer!` do this for you.

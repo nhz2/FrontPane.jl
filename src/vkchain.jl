@@ -51,11 +51,22 @@ the addresses in it are filled in then, so nothing needs `GC.@preserve`.
   `VkChain{H}(n)`); `length(chain)` is how many.
 
 Pointer fields read as copies of what they point at (a `String`, a `Vector`)
-or as views of the structures, never as addresses. Its type has only `H` in
-it, whatever is chained or pointed at.
+or as views of the structures ([`VkView`](@ref)), never as addresses; a
+pointer with no count reads as the one thing it points at. Its type has only
+`H` in it, whatever is chained or pointed at.
 
-Building one takes one allocation. Do not pass the same chain to C from two
-threads at once: the addresses are written into it as it is passed.
+Only fields that hold values can be written: not pointers, not `sType`, and
+not counts, which say how much was laid out.
+
+A `Vector` of chains is passed as an array by joining them into a new chain
+for the call; what Vulkan writes into that is not seen in the chains of the
+vector. For an array that Vulkan writes to, pass one chain of several
+structures: `VkChain{H}(n)`, or what `@vklist` gives.
+
+The addresses in a chain are good for the call it is passed to. Where Vulkan
+keeps using what it was given after the call returns (a deferred operation),
+keep the chain alive until it is done. Do not pass the same chain to C from
+two threads at once: the addresses are written into it as it is passed.
 """
 struct VkChain{H}
     data::Memory{UInt64}    # the structures and what they point at, then the patches
@@ -72,7 +83,8 @@ end
 
 One structure of type `T` inside a [`VkChain`](@ref): a member held by value,
 an element, or a structure chained through `pNext`. It reads and writes like
-the chain does, and keeps the chain's memory alive.
+the chain does, and keeps the chain's memory alive: `view.field`,
+`view.field = value`, and `view[L]` for a structure chained to it.
 """
 struct VkView{T}
     data::Memory{UInt64}
@@ -242,6 +254,15 @@ const _VK_NEXT_OFFSET = 8       # where `pNext` is, in every structure that has 
         C = members[c].type
         at = :(offset + $(members[c].offset))
         i = findfirst(==(count), names)
+        # An address for an array, with no count: most likely `pointer(x)` of
+        # Julia's memory, which would be left unseen, counted as nothing.
+        if i === nothing
+            for (n, _, name) in arrays
+                j = findfirst(==(name), names)
+                push!(code, :(values[$j] isa Ptr && values[$j] != C_NULL &&
+                              _vk_raw_array_error($(QuoteNode(T)), $(QuoteNode(name)), $(QuoteNode(count)))))
+            end
+        end
         for (n, bytes, name) in arrays
             if i === nothing
                 push!(code, :($n === nothing || _vk_store!(b, $at, convert($C, $n))))
@@ -249,6 +270,18 @@ const _VK_NEXT_OFFSET = 8       # where `pNext` is, in every structure that has 
                 push!(code, :($n === nothing || convert(Int, values[$i]) == $n ||
                               _vk_count_error($(QuoteNode(T)), $(QuoteNode(count)), values[$i],
                                               $(QuoteNode(name)), $n)))
+            end
+        end
+        # An array that shares the count, and that the registry does not let
+        # be left out, is needed when one is given: `pWaitDstStageMask` with
+        # `pWaitSemaphores`.
+        if i === nothing
+            for other in members
+                (other.count === count && !other.optional && !(other.name in names)) || continue
+                for (n, _, name) in arrays
+                    push!(code, :(($n === nothing || $n == 0) ||
+                                  _vk_missing_array_error($(QuoteNode(T)), $(QuoteNode(other.name)), $(QuoteNode(name)))))
+                end
             end
         end
         # Arrays that share a count have the same length.
@@ -266,6 +299,11 @@ const _VK_NEXT_OFFSET = 8       # where `pNext` is, in every structure that has 
     end
 end
 
+@noinline _vk_missing_array_error(T, missing, name) = throw(ArgumentError(
+    "`$(nameof(T))`: `$missing` is needed with `$name`, of the same length"))
+@noinline _vk_raw_array_error(T, name, count) = throw(ArgumentError(
+    "`$(nameof(T))`: `$name` is given an address, so its length, `$count`, must be given too. " *
+    "For Julia's memory, give the array itself, which is copied in and counted; never `pointer(x)`"))
 @noinline _vk_count_error(T, count, given, name, n) =
     throw(ArgumentError("`$(nameof(T))`: `$count` is $given, but `$name` has $n"))
 
@@ -512,6 +550,8 @@ Base.cconvert(::Type{Ptr{H}}, c::VkChain{H}) where {H} = _vk_cconvert(c)
 Base.cconvert(::Type{Ptr{Cvoid}}, c::VkChain) = _vk_cconvert(c)
 Base.cconvert(::Type{Ptr{H}}, chains::Union{AbstractVector{VkChain{H}},Tuple{Vararg{VkChain{H}}}}) where {H} =
     _vk_cconvert(_vk_join(H, chains))
+# More precise than Base's method for any `Array`.
+Base.cconvert(::Type{Ptr{H}}, chains::Vector{VkChain{H}}) where {H} = _vk_cconvert(_vk_join(H, chains))
 
 function Base.unsafe_convert(::Type{P}, c::_VkConvertedChain) where {P<:Ptr}
     data = c.data
@@ -672,8 +712,28 @@ end
 A structure of type `T` (a `LibVulkan.VkStructure`) in memory that C owns,
 such as the callback data a debug messenger's callback is given. It reads
 like a [`VkChain`](@ref) does, copying what it reads out: strings as
-`String`s, arrays as `Vector`s, structures as `VkCView`s. It is valid as long
-as C keeps that memory, which for a callback is until it returns.
+`String`s, arrays as `Vector`s, structures as `VkCView`s, and `nothing` for a
+null pointer. It is valid as long as C keeps that memory, which for a
+callback is until it returns.
+
+A debug messenger's callback, made with `@cfunction` for `pfnUserCallback`:
+
+```julia
+function on_message(severity::UInt32, types::UInt32,
+                    data::Ptr{VkDebugUtilsMessengerCallbackDataEXT}, user::Ptr{Cvoid})::UInt32
+    @warn something(VkCView{VkDebugUtilsMessengerCallbackDataEXT}(data).pMessage, "")
+    return VK_FALSE
+end
+info = @vkstruct VkDebugUtilsMessengerCreateInfoEXT(
+    messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT,
+    messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT,
+    pfnUserCallback = @cfunction(on_message, UInt32,
+        (UInt32, UInt32, Ptr{VkDebugUtilsMessengerCallbackDataEXT}, Ptr{Cvoid})))
+```
+
+Vulkan keeps `pUserData` past the call, so it is not given Julia's memory. To
+reach Julia objects from a callback, keep them in a global, and give
+`pUserData` a number to find them by, `Ptr{Cvoid}(UInt(id))`.
 """
 struct VkCView{T}
     pointer::Ptr{Cvoid}
@@ -824,6 +884,26 @@ and so is the count of every array that is given. Naming a field the
 structure does not have is an error when the code is compiled. `LibVulkan`
 names the field `module` as `_module`.
 
+Zero is not always "none" in Vulkan: a barrier that transfers no queue
+family ownership needs `srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED` and
+`dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED`, and a pipeline with no base,
+`basePipelineIndex = -1`.
+
+Counts:
+
+- The count of an array is its length in elements, or in bytes where the
+  registry counts bytes: `codeSize` of `pCode`, `dataSize` of `pData`.
+- A count given as well must agree with the array, or it is an error.
+- A count given with no array stays as given: `descriptorCount` of a
+  `VkDescriptorSetLayoutBinding`, which has no `pImmutableSamplers`.
+- Arrays that share a count have the same length, and one the registry
+  requires is needed when another is given: `pWaitDstStageMask` with
+  `pWaitSemaphores` in a `VkSubmitInfo`.
+- Only the structure's own arrays count. Where the count is the length of
+  something in a structure chained to it (`descriptorCount` of a
+  `VkWriteDescriptorSet` with a `VkWriteDescriptorSetInlineUniformBlock`),
+  give it.
+
 A plain structure, with no pointers and no `sType` (`VkExtent2D`,
 `VkViewport`, `VkPhysicalDeviceFeatures`), is returned as it is. Any other is
 returned as a [`VkChain`](@ref): the structure with everything it points at
@@ -844,7 +924,17 @@ A pointer field takes what to point at, which is copied:
   of them, or `VkChain`s;
 - for `void*` data: any array or value of plain data;
 - `nothing`, a null pointer; or a `Ptr`, taken as it is, for memory that C
-  owns (never `pointer(x)` of Julia's).
+  owns (never `pointer(x)` of Julia's). An array given as a `Ptr` needs its
+  count given too.
+
+`void*` fields with no length, which Vulkan keeps or writes, such as
+`pUserData` and `pHostPointer`, take only a `Ptr` or `nothing`.
+
+Inside `@vkstruct`, structures are written as `VkFoo(field = value, ...)`,
+also in tuples, vectors and either branch of `cond ? VkFoo(...) : nothing`.
+That keyword form, for plain structures too, works only there: outside, a
+plain structure is made by position, `VkExtent2D(640, 480)`, or with
+`@vkstruct VkExtent2D(width = 640)`.
 
 A field that holds a structure, such as the `stage` of a
 `VkComputePipelineCreateInfo`, takes `VkPipelineShaderStageCreateInfo(...)`

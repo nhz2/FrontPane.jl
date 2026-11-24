@@ -58,6 +58,12 @@ end
                                                      pWaitDstStageMask = UInt32[1, 2])
     submit = @vkstruct VkSubmitInfo(pWaitSemaphores = VkSemaphore(C_NULL), pWaitDstStageMask = UInt32(1))
     @test submit.waitSemaphoreCount == 1
+    # One that the registry requires with another is needed with it.
+    @test_throws ArgumentError @vkstruct VkSubmitInfo(pWaitSemaphores = VkSemaphore(C_NULL))
+    # An address for an array, with no count, is most likely Julia's memory.
+    @test_throws ArgumentError @vkstruct VkBufferCreateInfo(pQueueFamilyIndices = Ptr{UInt32}(UInt(0x10)))
+    @test (@vkstruct VkBufferCreateInfo(queueFamilyIndexCount = 1,
+                                        pQueueFamilyIndices = Ptr{UInt32}(UInt(0x10)))).queueFamilyIndexCount == 1
     # A count in bytes of words.
     words = UInt32[0x07230203, 0, 0]
     shader = @vkstruct VkShaderModuleCreateInfo(pCode = words)
@@ -103,6 +109,9 @@ end
                   pImageInfo = [VkDescriptorImageInfo(VkSampler(C_NULL), VkImageView(C_NULL),
                                                       VK_IMAGE_LAYOUT_GENERAL)] ))]
     @test writes isa Vector{VkChain{VkWriteDescriptorSet}}
+    # Passed to a function as an array, as `vkUpdateDescriptorSets` takes them.
+    @test with_pointer(p -> unsafe_load(Ptr{UInt32}(p)), Ptr{VkWriteDescriptorSet}, writes) ==
+          UInt32(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
     joined = VkChain{VkWriteDescriptorSet}(writes)
     @test length(joined) == 2 && joined[1].pBufferInfo[1].range == 64 && joined[2].descriptorCount == 1
     # A union, by one of its members.

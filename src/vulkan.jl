@@ -89,6 +89,17 @@ Call a Vulkan function that returns something of type `T` through its last
 argument, a pointer, which is left out here. The call is checked like
 [`@vkcheck`](@ref) does.
 
+For a structure that `@vkstruct` lays out, such as `VkPhysicalDeviceProperties2`,
+the result is a [`VkChain`](@ref) with `sType` set and nothing chained to it.
+To have structures chained to it filled in too, make it with `@vkstruct` and
+call the function yourself:
+
+```julia
+properties = @vkstruct VkPhysicalDeviceProperties2(pNext = VkPhysicalDeviceVulkan12Properties())
+vkGetPhysicalDeviceProperties2(window, physical_device, properties)
+properties[VkPhysicalDeviceVulkan12Properties].maxUpdateAfterBindDescriptorsInAllPools
+```
+
 ```julia
 buffer = @vkout VkBuffer vkCreateBuffer(window, device, info, C_NULL)
 requirements = @vkout VkMemoryRequirements vkGetBufferMemoryRequirements(window, device, buffer)
@@ -118,10 +129,12 @@ function _vk_list(f::F, ::Type{T}, name::String, arguments::Vararg{Any,N}) where
 end
 
 """
-    OpenWindows.@vklist T vkFunction(arguments...) -> Vector{T}
+    OpenWindows.@vklist T vkFunction(arguments...) -> Vector{T} or VkChain{T}
 
 Call a Vulkan function that fills an array of `T`, leaving out its last two
-arguments, the count and the array. Functions that return a `VkResult` are
+arguments, the count and the array. For a structure that `@vkstruct` lays
+out, such as `VkQueueFamilyProperties2`, the result is a [`VkChain`](@ref) of
+that many, each with `sType` set; `list[i]` is a [`VkView`](@ref) of one. Functions that return a `VkResult` are
 checked like [`@vkcheck`](@ref) does; those that return nothing work too.
 
 ```julia

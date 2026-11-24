@@ -50,8 +50,9 @@ struct CDecl
     bits::Int                   # the width of a bit field; 0 for other members
     stype::Union{Nothing,String}  # what an `sType` member is to be set to
     len::Union{Nothing,String}  # the registry's `len`: how long the array it points at is
+    optional::Bool              # whether it may be null, or left out of what shares its count
 end
-CDecl(name, type, pointers, dims, bits, stype) = CDecl(name, type, pointers, dims, bits, stype, nothing)
+CDecl(name, type, pointers, dims, bits, stype) = CDecl(name, type, pointers, dims, bits, stype, nothing, true)
 
 function CDecl(e::XElement)
     type, name, mid, post = "", "", IOBuffer(), IOBuffer()
@@ -72,7 +73,9 @@ function CDecl(e::XElement)
     dims = String[m.captures[1] for m in eachmatch(r"\[\s*([^\]]+?)\s*\]", post)]
     bits = (m = match(r"^\s*:\s*(\d+)", post); m === nothing ? 0 : parse(Int, m.captures[1]))
     stype = name == "sType" ? attribute(e, "values") : nothing
-    return CDecl(name, type, count('*', String(take!(mid))), dims, bits, stype, attribute(e, "len"))
+    optional = startswith(something(attribute(e, "optional"), "false"), "true") ||
+               attribute(e, "noautovalidity") == "true"
+    return CDecl(name, type, count('*', String(take!(mid))), dims, bits, stype, attribute(e, "len"), optional)
 end
 
 _type_name(e::XElement) = something(attribute(e, "name"), (text(n) for n in elements(e, "name"))...)
@@ -579,7 +582,7 @@ function _define_tag_layout!(g::Generator, name::String)
         end
         count, bytes = m.pointers > 0 ? _count(g, name, m, names) : (Symbol(), false)
         push!(entries, :(VkMember($(QuoteNode(_field_name(m.name))), $offset, $T, $(m.pointers),
-                                  $(QuoteNode(count)), $bytes)))
+                                  $(QuoteNode(count)), $bytes, $(m.optional))))
         m.stype === nothing || (stype = m.stype)
     end
     Core.eval(g.mod, :(members(::Type{$S}) = ($(entries...),)))

@@ -72,6 +72,8 @@ C, with `_` in front of a Julia keyword), its offset in bytes, and its type.
 - `count`: the member that holds the length of the array this one points at,
   or `Symbol()`. `count_in_bytes`: whether that length is in bytes rather
   than in elements.
+- `optional`: whether the registry lets it be null, or left out where another
+  array with the same count is given.
 """
 struct VkMember
     name::Symbol
@@ -80,6 +82,7 @@ struct VkMember
     pointers::Int
     count::Symbol
     count_in_bytes::Bool
+    optional::Bool
 end
 
 """
