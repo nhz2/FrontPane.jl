@@ -469,28 +469,8 @@ function _destroy_window!(backend::X11Backend, platform::Platform, handle::Ptr{C
     return
 end
 
-struct VkXlibSurfaceCreateInfoKHR
-    sType::Int32
-    pNext::Ptr{Cvoid}
-    flags::UInt32
-    dpy::Ptr{Cvoid}
-    window::XID
-end
-
-function _create_surface!(backend::X11Backend, request::Request)
-    info = Ref(VkXlibSurfaceCreateInfoKHR(1000004000, C_NULL, 0, backend.display,
-                                          _window_id(request.handle)))
-    surface = Ref{UInt64}(0)
-    code = ccall(_vk_function(request.vk::VulkanFunctions, :vkCreateXlibSurfaceKHR), Int32,
-                 (Ptr{Cvoid}, Ptr{VkXlibSurfaceCreateInfoKHR}, Ptr{Cvoid}, Ptr{UInt64}),
-                 request.instance, info, C_NULL, surface)
-    if code == 0
-        request.surface = surface[]
-    else
-        request.error = "could not create a Vulkan surface for the window (VkResult $code)"
-    end
-    return
-end
+_create_surface!(backend::X11Backend, request::Request) = _vk_create_surface!(request, vkCreateXlibSurfaceKHR,
+    @vkstruct VkXlibSurfaceCreateInfoKHR(dpy = backend.display, window = _window_id(request.handle)))
 
 # A frame of the software renderer is put into the window as an image. Its
 # pixels are 32 bits, B G R and a byte the server does not look at, which is

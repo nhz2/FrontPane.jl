@@ -314,8 +314,7 @@ end
 # up with everything else the program reports, and tests can count it.
 function _debug_callback(severity::UInt32, types::UInt32,
                          data::Ptr{VkDebugUtilsMessengerCallbackDataEXT}, ::Ptr{Cvoid})::UInt32
-    text = unsafe_load(data).pMessage
-    message = text == C_NULL ? "" : unsafe_string(text)
+    message = something(VkCView{VkDebugUtilsMessengerCallbackDataEXT}(data).pMessage, "")
     if severity & _flags(VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) != 0
         @error "Vulkan validation" message
     else
@@ -407,7 +406,7 @@ function _create_instance!(g::Graphics, title::String, extensions::Vector{String
 end
 
 function _vk_create_instance(vk::VulkanFunctions, next, flags::Integer,
-                             application::VkStructRef{VkApplicationInfo},
+                             application::VkChain{VkApplicationInfo},
                              layers::Vector{String}, extensions::Vector{String})
     info = @vkstruct VkInstanceCreateInfo(flags = flags, pApplicationInfo = application, pNext = next,
         enabledLayerCount = length(layers), ppEnabledLayerNames = layers,
@@ -507,18 +506,20 @@ function _baseline_missing(vk, physical_device::VkPhysicalDevice)
     properties.apiVersion >= BASELINE_VERSION ||
         return ["Vulkan 1.3 (it has " * _vk_version_text(properties.apiVersion) * ")"]
     missing_features = String[]
-    features13 = @vkstruct VkPhysicalDeviceVulkan13Features()
-    features12 = @vkstruct VkPhysicalDeviceVulkan12Features(pNext = features13)
-    features = @vkstruct VkPhysicalDeviceFeatures2(pNext = features12)
+    features = @vkstruct VkPhysicalDeviceFeatures2(pNext = (
+        VkPhysicalDeviceVulkan12Features(), VkPhysicalDeviceVulkan13Features()))
     vkGetPhysicalDeviceFeatures2(vk, physical_device, features)
+    basic = features.features
     for name in BASELINE_10
-        _has_feature(features[].features, name) || push!(missing_features, String(name))
+        _has_feature(basic, name) || push!(missing_features, String(name))
     end
+    features12 = features[VkPhysicalDeviceVulkan12Features]
     for name in BASELINE_12
-        _has_feature(features12[], name) || push!(missing_features, String(name))
+        _vk_bool(features12, name) || push!(missing_features, String(name))
     end
+    features13 = features[VkPhysicalDeviceVulkan13Features]
     for name in BASELINE_13
-        _has_feature(features13[], name) || push!(missing_features, String(name))
+        _vk_bool(features13, name) || push!(missing_features, String(name))
     end
     return missing_features
 end
@@ -593,8 +594,8 @@ end
 # is turned on in them, or added to them.
 function _create_device(vk, physical_device::VkPhysicalDevice, family::Integer,
                         extensions::Vector{String}, features::VkPhysicalDeviceFeatures,
-                        chain::Vector{Vector{UInt8}})
-    tags = map(_chain_tag, chain)
+                        chain::Vector{_VkLink})
+    tags = UInt32[UInt32(link.structure_type) for link in chain]
     allunique(tags) || throw(ArgumentError("the same structure is given twice in the device features"))
     UInt32(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) in tags && throw(ArgumentError(
         "give the features of Vulkan 1.0 as a `VkPhysicalDeviceFeatures`, not in a `VkPhysicalDeviceFeatures2`"))
@@ -607,23 +608,22 @@ function _create_device(vk, physical_device::VkPhysicalDevice, family::Integer,
     for name in BASELINE_10
         features = _with_feature(features, name)
     end
+    links = copy(chain)
     UInt32(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) in tags ||
-        push!(chain, _chain_block((@vkstruct VkPhysicalDeviceVulkan12Features())[]))
+        push!(links, _vk_link(VkDeviceCreateInfo, @vkstruct VkPhysicalDeviceVulkan12Features()))
     UInt32(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES) in tags ||
-        push!(chain, _chain_block((@vkstruct VkPhysicalDeviceVulkan13Features())[]))
+        push!(links, _vk_link(VkDeviceCreateInfo, @vkstruct VkPhysicalDeviceVulkan13Features()))
+    info = @vkstruct VkDeviceCreateInfo(
+        pQueueCreateInfos = VkDeviceQueueCreateInfo(queueFamilyIndex = family, queueCount = 1,
+                                                    pQueuePriorities = 1.0f0),
+        ppEnabledExtensionNames = extensions, pEnabledFeatures = features, pNext = links)
+    # The baseline, turned on in the copies of the structures that the chain has.
     for name in BASELINE_12
-        _chain_enable!(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
-                       VkPhysicalDeviceVulkan12Features, name)
+        _vk_set_bool!(info[VkPhysicalDeviceVulkan12Features], name, true)
     end
     for name in BASELINE_13
-        _chain_enable!(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-                       VkPhysicalDeviceVulkan13Features, name)
+        _vk_set_bool!(info[VkPhysicalDeviceVulkan13Features], name, true)
     end
-    queue = @vkstruct VkDeviceQueueCreateInfo(queueFamilyIndex = family, queueCount = 1,
-                                              pQueuePriorities = Float32[1])
-    info = @vkstruct VkDeviceCreateInfo(queueCreateInfoCount = 1, pQueueCreateInfos = queue,
-        enabledExtensionCount = length(extensions), ppEnabledExtensionNames = extensions,
-        pEnabledFeatures = Ref(features), pNext = _FeatureChain(chain))
     device = @vkout VkDevice vkCreateDevice(vk, physical_device, info, C_NULL)
     _vk_load_device!(_vk_table(vk), device)
     return device
@@ -631,7 +631,7 @@ end
 
 # What a pipeline is told instead of a render pass: the formats it draws to.
 _pipeline_rendering(color_format::VkFormat, depth_format::VkFormat, stencil_format::VkFormat) =
-    @vkstruct VkPipelineRenderingCreateInfo(colorAttachmentCount = 1, pColorAttachmentFormats = Ref(color_format),
+    @vkstruct VkPipelineRenderingCreateInfo(pColorAttachmentFormats = color_format,
         depthAttachmentFormat = depth_format, stencilAttachmentFormat = stencil_format)
 
 # ---------------------------------------------------------------------------
@@ -748,32 +748,30 @@ const MAX_TEXTURES = 4096
 # uses may be empty or stale.
 function _create_texture_set!(g::Graphics)
     device = g.device
-    limits = @vkstruct VkPhysicalDeviceVulkan12Properties()
-    properties = @vkstruct VkPhysicalDeviceProperties2(pNext = limits)
+    properties = @vkstruct VkPhysicalDeviceProperties2(pNext = VkPhysicalDeviceVulkan12Properties())
     vkGetPhysicalDeviceProperties2(g, g.physical_device, properties)
-    g.max_anisotropy = properties[].properties.limits.maxSamplerAnisotropy
+    g.max_anisotropy = properties.properties.limits.maxSamplerAnisotropy
+    limits = properties[VkPhysicalDeviceVulkan12Properties]
     g.texture_capacity = Int(min(MAX_TEXTURES,
-        limits[].maxPerStageDescriptorUpdateAfterBindSamplers,
-        limits[].maxPerStageDescriptorUpdateAfterBindSampledImages,
-        limits[].maxDescriptorSetUpdateAfterBindSamplers,
-        limits[].maxDescriptorSetUpdateAfterBindSampledImages))
-    binding = @vkstruct VkDescriptorSetLayoutBinding(binding = 0,
-        descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-        descriptorCount = g.texture_capacity, stageFlags = VK_SHADER_STAGE_ALL)
-    flags = Ref(_flags(VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT) |
-                _flags(VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT) |
-                _flags(VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT))
+        limits.maxPerStageDescriptorUpdateAfterBindSamplers,
+        limits.maxPerStageDescriptorUpdateAfterBindSampledImages,
+        limits.maxDescriptorSetUpdateAfterBindSamplers,
+        limits.maxDescriptorSetUpdateAfterBindSampledImages))
     info = @vkstruct VkDescriptorSetLayoutCreateInfo(
-        pNext = @vkstruct(VkDescriptorSetLayoutBindingFlagsCreateInfo(bindingCount = 1, pBindingFlags = flags)),
+        pNext = VkDescriptorSetLayoutBindingFlagsCreateInfo(pBindingFlags =
+            _flags(VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT) |
+            _flags(VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT) |
+            _flags(VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT)),
         flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT,
-        bindingCount = 1, pBindings = binding)
+        pBindings = VkDescriptorSetLayoutBinding(binding = 0,
+            descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            descriptorCount = g.texture_capacity, stageFlags = VK_SHADER_STAGE_ALL))
     g.texture_layout = @vkout VkDescriptorSetLayout vkCreateDescriptorSetLayout(g, device, info, C_NULL)
     info = @vkstruct VkDescriptorPoolCreateInfo(flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT,
-        maxSets = 1, poolSizeCount = 1,
-        pPoolSizes = Ref(VkDescriptorPoolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, g.texture_capacity)))
+        maxSets = 1,
+        pPoolSizes = VkDescriptorPoolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, g.texture_capacity))
     g.texture_pool = @vkout VkDescriptorPool vkCreateDescriptorPool(g, device, info, C_NULL)
-    info = @vkstruct VkDescriptorSetAllocateInfo(descriptorPool = g.texture_pool,
-        descriptorSetCount = 1, pSetLayouts = Ref(g.texture_layout))
+    info = @vkstruct VkDescriptorSetAllocateInfo(descriptorPool = g.texture_pool, pSetLayouts = g.texture_layout)
     g.texture_set = @vkout VkDescriptorSet vkAllocateDescriptorSets(g, device, info)
     info = @vkstruct VkCommandBufferAllocateInfo(commandPool = g.command_pool,
         level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, commandBufferCount = 1)
@@ -1427,15 +1425,14 @@ end
 # Begin the window's own render pass, cleared, drawing to the whole window.
 function _begin_pass!(w, cmd::VkCommandBuffer, image_index::Int)
     target = w.target::Target
-    color = RenderingAttachment(imageView = target.color_views[image_index + 1],
-        imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-        clearValue = _vk_clear_color(_linear_premultiplied(w.background)))
-    depth = RenderingAttachment(imageView = target.depth_view,
-        imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-        storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE, clearValue = _vk_clear_depth(1.0f0))
     info = @vkstruct VkRenderingInfo(
-        renderArea = VkRect2D(VkOffset2D(0, 0), VkExtent2D(target.width, target.height)),
-        layerCount = 1, colorAttachmentCount = 1, pColorAttachments = Ref(color), pDepthAttachment = Ref(depth))
+        renderArea = VkRect2D(VkOffset2D(0, 0), VkExtent2D(target.width, target.height)), layerCount = 1,
+        pColorAttachments = VkRenderingAttachmentInfo(imageView = target.color_views[image_index + 1],
+            imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+            clearValue = _vk_clear_color(_linear_premultiplied(w.background))),
+        pDepthAttachment = VkRenderingAttachmentInfo(imageView = target.depth_view,
+            imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+            storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE, clearValue = _vk_clear_depth(1.0f0)))
     vkCmdBeginRendering(w, cmd, info)
     vkCmdSetViewport(w, cmd, 0, 1, Ref(VkViewport(0, 0, target.width, target.height, 0, 1)))
     vkCmdSetScissor(w, cmd, 0, 1, Ref(VkRect2D(VkOffset2D(0, 0), VkExtent2D(target.width, target.height))))

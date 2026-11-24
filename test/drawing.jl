@@ -355,16 +355,16 @@ end
         OpenWindows._transition!(window, commands.command_buffer, image, 0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
-        color = RenderingAttachment(imageView = view,
+        color = @vkstruct VkRenderingAttachmentInfo(imageView = view,
             imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT, resolveImageView = commands.view,
             resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
             clearValue = clear_value(0, 0, 1))
-        # A vector of attachments the first time, a `Ref` to one the second.
+        # A vector of attachments the first time, one the second.
         begin_pass!(commands, @vkstruct VkRenderingInfo(
             renderArea = VkRect2D(VkOffset2D(0, 0), VkExtent2D(commands.width, commands.height)),
-            layerCount = 1, colorAttachmentCount = 1, pColorAttachments = round == 1 ? [color] : Ref(color)))
+            layerCount = 1, pColorAttachments = round == 1 ? [color] : color))
         draw_gui!(commands; depth_format = VK_FORMAT_UNDEFINED, samples)
         end_pass!(commands)
         submit_commands!(commands)
@@ -401,12 +401,18 @@ end
             _module = shader, pName = "main",
             pSpecializationInfo = @vkstruct(VkSpecializationInfo(mapEntryCount = 1,
                 pMapEntries = Ref(VkSpecializationMapEntry(0, 0, 4)), dataSize = 4, pData = Ref(UInt32(7)))))))
-    converted = Base.cconvert(Ptr{VkComputePipelineCreateInfo}, info)
-    GC.@preserve converted begin
-        stage = unsafe_load(Base.unsafe_convert(Ptr{VkComputePipelineCreateInfo}, converted)).stage
-        @test unsafe_string(stage.pName) == "main"
-        @test unsafe_load(Ptr{UInt32}(unsafe_load(stage.pSpecializationInfo).pData)) == 7
-    end
+    @test info.stage.pName == "main"
+    @test info.stage.pSpecializationInfo.pData == collect(reinterpret(UInt8, [UInt32(7)]))
+    pipeline = @vkout VkPipeline vkCreateComputePipelines(window, device, C_NULL, 1, info, C_NULL)
+    @test pipeline != C_NULL
+    vkDestroyPipeline(window, device, pipeline, C_NULL)
+    # The same written in place, with the counts left to `@vkstruct`.
+    info = @vkstruct VkComputePipelineCreateInfo(layout = layout,
+        stage = VkPipelineShaderStageCreateInfo(stage = VK_SHADER_STAGE_COMPUTE_BIT, _module = shader,
+            pName = "main", pSpecializationInfo = VkSpecializationInfo(
+                pMapEntries = VkSpecializationMapEntry(0, 0, 4), pData = UInt32(7))))
+    @test info.stage.pSpecializationInfo.mapEntryCount == 1
+    @test info.stage.pSpecializationInfo.dataSize == 4
     pipeline = @vkout VkPipeline vkCreateComputePipelines(window, device, C_NULL, 1, info, C_NULL)
     @test pipeline != C_NULL
     vkDestroyPipeline(window, device, pipeline, C_NULL)

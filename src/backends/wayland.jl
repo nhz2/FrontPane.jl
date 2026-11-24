@@ -1257,27 +1257,8 @@ function _wait_readable(backend::WaylandBackend, milliseconds::Integer)
     return
 end
 
-struct VkWaylandSurfaceCreateInfoKHR
-    sType::UInt32
-    pNext::Ptr{Cvoid}
-    flags::UInt32
-    display::Ptr{Cvoid}
-    surface::Ptr{Cvoid}
-end
-
-function _create_surface!(backend::WaylandBackend, request::Request)
-    info = Ref(VkWaylandSurfaceCreateInfoKHR(1000006000, C_NULL, 0, backend.display, request.handle))
-    surface = Ref{UInt64}(0)
-    code = ccall(_vk_function(request.vk::VulkanFunctions, :vkCreateWaylandSurfaceKHR), Int32,
-                 (Ptr{Cvoid}, Ptr{VkWaylandSurfaceCreateInfoKHR}, Ptr{Cvoid}, Ptr{UInt64}),
-                 request.instance, info, C_NULL, surface)
-    if code == 0
-        request.surface = surface[]
-    else
-        request.error = "could not create a Vulkan surface for the window (VkResult $code)"
-    end
-    return
-end
+_create_surface!(backend::WaylandBackend, request::Request) = _vk_create_surface!(request, vkCreateWaylandSurfaceKHR,
+    @vkstruct VkWaylandSurfaceCreateInfoKHR(display = backend.display, surface = request.handle))
 
 function _set_cursor!(backend::WaylandBackend, handle::Ptr{Cvoid}, cursor::Cursor)
     window = get(backend.windows, handle, nothing)

@@ -65,11 +65,12 @@ export open_window, begin_drawing!, done_drawing!, Commands, begin_commands!, be
        pixel_rect, relative_rect, fit_text,
        Rows, row!, inset, cut_top, cut_bottom, cut_left, cut_right, split_columns, split_rows
 
-public LibVulkan, @vkcheck, @vkout, @vklist, @vkstruct, VkStructRef, VulkanFunctions, vulkan_result_name, RenderingAttachment, clear_value,
+public LibVulkan, @vkcheck, @vkout, @vklist, @vkstruct, VkChain, VkView, VkCView, VulkanFunctions, vulkan_result_name, clear_value,
        device_extension_names, PlatformError, HEADLESS, SOFTWARE, FRAME_LIMIT
 
 include("namespaced_enum.jl")
 include("vulkan.jl")
+include("vkchain.jl")
 include("drivers.jl")
 include("events.jl")
 include("platform.jl")

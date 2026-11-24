@@ -5,7 +5,7 @@ using Logging
 using Test
 using OpenWindows.LibVulkan
 using Base.ScopedValues: @with
-using OpenWindows: @vkout, @vkstruct, @vkcheck, RenderingAttachment, clear_value
+using OpenWindows: @vkout, @vkstruct, @vkcheck, @vklist, VkChain, VkView, VkCView, clear_value
 
 # Set OPENWINDOWS_TEST_VALIDATION=true to run everything under the Vulkan
 # validation layers (they must be installed) and fail on anything they report.

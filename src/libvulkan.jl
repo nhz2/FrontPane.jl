@@ -13,6 +13,19 @@ using OpenWindows.LibVulkan
 vkCmdDraw(window, command_buffer, 3, 1, 0, 0)
 ```
 
+Its types come in four kinds:
+
+- **Handles**, such as `VkBuffer` and `VkDevice`: a struct of its own for each
+  kind of object, around the driver's `Ptr{Cvoid}`. `VkBuffer(C_NULL)` is a
+  null handle, and `C_NULL` converts to any of them.
+- **Enumerations**, such as `VkFormat`: see [`VkEnum`](@ref LibVulkan.VkEnum).
+- **Plain structures**, such as `VkExtent2D`, with no pointers and no `sType`:
+  ordinary Julia structs with the layout of the C ones.
+- **Structures that point at things or are chained**, such as
+  `VkBufferCreateInfo`: an abstract type with the name of the structure, and
+  no instances. Vulkan reads them from memory that OpenWindows lays out (see
+  `OpenWindows.VkChain`); [`LibVulkan.members`](@ref) describes that layout.
+
 Unions hold their bytes in a field `data` and are read as any of their members
 (`value.color`); they are made from a value of any of their members' types,
 `VkClearValue(color)`. Bit fields are read by their names too; they are stored
@@ -21,6 +34,83 @@ together in a field named after all of them.
 module LibVulkan
 
 using Vulkan_Headers_jll: Vulkan_Headers_jll
+
+"""
+    LibVulkan.VkHandle
+
+The supertype of Vulkan's handles: `VkInstance`, `VkBuffer`, `VkPipeline` and
+the rest. Each is a struct around the driver's `Ptr{Cvoid}`, so that one kind
+of handle is not taken for another, nor for a pointer to Julia's memory.
+"""
+abstract type VkHandle end
+
+Base.convert(::Type{H}, p::Ptr{Cvoid}) where {H<:VkHandle} = H(p)
+Base.:(==)(a::VkHandle, b::Ptr) = getfield(a, :handle) == b
+Base.:(==)(a::Ptr, b::VkHandle) = a == getfield(b, :handle)
+Base.show(io::IO, h::VkHandle) = print(io, nameof(typeof(h)), "(", getfield(h, :handle), ")")
+
+"""
+    LibVulkan.VkStructure
+
+The supertype of the structures that point at other memory or are chained
+through `pNext`. They are abstract types with no instances, named as in C:
+their layout is described by [`LibVulkan.members`](@ref) and
+[`LibVulkan.layout`](@ref), and their bytes live in an `OpenWindows.VkChain`.
+"""
+abstract type VkStructure end
+
+"""
+    LibVulkan.VkMember
+
+One member of a [`VkStructure`](@ref LibVulkan.VkStructure): its name (as in
+C, with `_` in front of a Julia keyword), its offset in bytes, and its type.
+
+- `pointers == 0`: the member holds a value of `type`, a Julia type or
+  another `VkStructure`.
+- `pointers >= 1`: the member points at `type` (`Cvoid`, `Cchar`, a Julia
+  type or a `VkStructure`), through that many levels of pointers.
+- `count`: the member that holds the length of the array this one points at,
+  or `Symbol()`. `count_in_bytes`: whether that length is in bytes rather
+  than in elements.
+"""
+struct VkMember
+    name::Symbol
+    offset::Int
+    type::Any
+    pointers::Int
+    count::Symbol
+    count_in_bytes::Bool
+end
+
+"""
+    LibVulkan.members(T) -> Tuple{Vararg{VkMember}}
+
+The members of the [`VkStructure`](@ref LibVulkan.VkStructure) `T`, in order.
+"""
+function members end
+
+"""
+    LibVulkan.layout(T) -> (size, alignment)
+
+The size and the alignment, in bytes, of the [`VkStructure`](@ref LibVulkan.VkStructure) `T`.
+"""
+function layout end
+
+"""
+    LibVulkan.extends(T) -> Tuple
+
+The structures that `T` may be chained to, through their `pNext`: the
+registry's `structextends`. Empty for a structure that extends none.
+"""
+extends(::Type) = ()
+
+"""
+    LibVulkan.is_union(T) -> Bool
+
+Whether the [`VkStructure`](@ref LibVulkan.VkStructure) `T` is a C union: all
+its members are at offset 0, and one of them is set.
+"""
+is_union(::Type) = false
 
 include("libvulkan/enums.jl")
 include("libvulkan/xml.jl")
@@ -68,7 +158,7 @@ returns, and its parameters' names and types.
 """
 COMMANDS
 
-export VkEnum
+export VkEnum, VkHandle, VkStructure
 for name in _NAMES
     @eval export $name
 end

@@ -101,11 +101,11 @@ mutable struct Request
     const width::Cint
     const height::Cint
     const inbox::Union{Nothing,Inbox}
-    const instance::Ptr{Cvoid}      # in for :surface
+    const instance::VkInstance      # in for :surface
     const vk::Union{Nothing,VulkanFunctions}  # in for :surface: the instance's functions
     const pixels::Ptr{Cvoid}        # in for :show
     handle::Ptr{Cvoid}              # in for :surface and :destroy, out for :create
-    surface::UInt64                 # out for :surface
+    surface::VkSurfaceKHR           # out for :surface
     text::String                    # out for :get_clipboard
     error::Union{Nothing,String}
     cause::Any                      # the exception behind `error`, if it was unexpected
@@ -743,9 +743,9 @@ end
 
 function _request(platform::Platform, op::Symbol; title::String = "", width::Integer = 0,
                   height::Integer = 0, inbox::Union{Nothing,Inbox} = nothing,
-                  instance::Ptr{Cvoid} = C_NULL, vk::Union{Nothing,VulkanFunctions} = nothing,
+                  instance::VkInstance = VkInstance(C_NULL), vk::Union{Nothing,VulkanFunctions} = nothing,
                   pixels::Ptr{Cvoid} = C_NULL, handle::Ptr{Cvoid} = C_NULL)
-    request = Request(op, title, width, height, inbox, instance, vk, pixels, handle, 0, "", nothing,
+    request = Request(op, title, width, height, inbox, instance, vk, pixels, handle, VkSurfaceKHR(C_NULL), "", nothing,
                       nothing, Waker())
     _dispatch!(platform, request) || _wait!(request.done)
     # With a window more or less, there may be something to watch, or no longer.
@@ -784,6 +784,19 @@ end
 function _field(buffer::Vector{UInt8}, ::Type{T}, offset::Int) where {T}
     converted = Base.cconvert(Ptr{UInt8}, buffer)
     GC.@preserve converted unsafe_load(Ptr{T}(Base.unsafe_convert(Ptr{UInt8}, converted) + offset))
+end
+
+# Make a Vulkan surface with `create`, one of the `vkCreate...SurfaceKHR`
+# functions, from `info`, for a `:surface` request.
+function _vk_create_surface!(request::Request, create::F, info) where {F}
+    surface = Ref(VkSurfaceKHR(C_NULL))
+    code = create(request.vk::VulkanFunctions, request.instance, info, C_NULL, surface)
+    if code == VK_SUCCESS
+        request.surface = surface[]
+    else
+        request.error = "could not create a Vulkan surface for the window (" * vulkan_result_name(code) * ")"
+    end
+    return
 end
 
 # Write `value` at `offset` bytes into `buffer`.

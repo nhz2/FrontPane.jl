@@ -316,7 +316,7 @@ function open_window(; title::String = "OpenWindows",
     # Everything is brought to one set of types here, so that the work below
     # is compiled once, whatever kinds of strings and colors a caller passes.
     basic = Ref(_vk_zero(VkPhysicalDeviceFeatures))
-    chain = Vector{UInt8}[]
+    chain = _VkLink[]
     _add_features!(basic, chain, device_features)
     version = max(_vk_version(1, 3), _vk_version(vulkan_version.major, vulkan_version.minor))
     return _open_window(String(title), width, height, headless, software, frames_left,
@@ -327,15 +327,13 @@ function open_window(; title::String = "OpenWindows",
 end
 
 # Sort the feature structures an application gives: the one of Vulkan 1.0
-# goes to `basic`, the others are copied to `chain`.
+# goes to `basic`, the others to `chain`, to be chained to the device's.
 _add_features!(basic, chain, features::Tuple) = foreach(feature -> _add_features!(basic, chain, feature), features)
 _add_features!(basic, chain, feature::VkPhysicalDeviceFeatures) = (basic[] = feature; nothing)
-_add_features!(basic, chain, feature) = (push!(chain, _chain_block(feature)); nothing)
-function _add_features!(basic, chain, feature::VkStructRef)
-    isempty(feature.pointees) || throw(ArgumentError(
-        "the device features are given without `pNext`: OpenWindows links them"))
-    return _add_features!(basic, chain, feature[])
-end
+_add_features!(basic, chain, feature::VkChain) = (push!(chain, _vk_link(VkDeviceCreateInfo, feature)); nothing)
+_add_features!(basic, chain, feature) = throw(ArgumentError(
+    "device features are Vulkan structures made with `@vkstruct`, such as " *
+    "`VkPhysicalDeviceVulkan12Features` or `VkPhysicalDeviceFeatures`, not a `$(typeof(feature))`"))
 
 # What `configure_device` returned.
 _add_request!(extensions, basic, chain, ::Nothing) = nothing
@@ -379,7 +377,7 @@ end
 function _open_window(title::String, width::Int, height::Int, headless::Bool, software::Bool, frames_left::Int,
                       background::RGBA{Float32}, font::Font, validation::Bool,
                       device_extensions::Vector{String}, basic::Base.RefValue{VkPhysicalDeviceFeatures},
-                      chain::Vector{Vector{UInt8}}, configure_device::F,
+                      chain::Vector{_VkLink}, configure_device::F,
                       instance_extensions::Vector{String}, version::UInt32) where {F}
     _prepare_environment()
     platform = headless ? nothing : _platform()
@@ -398,8 +396,8 @@ function _open_window(title::String, width::Int, height::Int, headless::Bool, so
             union(swapchain ? platform.vulkan_extensions : String[], instance_extensions),
             validation, software, version)
         if swapchain && graphics.instance != C_NULL
-            graphics.surface = VkSurfaceKHR(
-                _request(platform, :surface; handle, instance = graphics.instance, vk = graphics.vk).surface)
+            graphics.surface = _request(platform::Platform, :surface; handle, instance = graphics.instance,
+                                        vk = graphics.vk::VulkanFunctions).surface
             pushfirst!(device_extensions, "VK_KHR_swapchain")
         end
         physical_device, family, seen = _find_device(graphics, software, device_extensions)
@@ -1570,7 +1568,7 @@ end
 """
     begin_pass!(commands)
     begin_pass!(commands, texture::GPUTexture; background = window.background)
-    begin_pass!(commands, info::Ref{VkRenderingInfo})
+    begin_pass!(commands, info::VkChain{VkRenderingInfo})
 
 Begin a render pass on the frame's command buffer. [`end_pass!`](@ref) ends
 it, and so does [`submit_commands!`](@ref) if it is still in progress then.
@@ -1605,20 +1603,18 @@ if commands !== nothing
 end
 ```
 
-The third form begins a render pass of your own, which `info`, made with
-`@vkstruct`, describes: the images it draws to, how they start, and how they
-end. This is Vulkan's `vkCmdBeginRendering`; there are no render pass or
-framebuffer objects.
-The attachments are [`OpenWindows.RenderingAttachment`](@ref)s:
+The third form begins a render pass of your own, which `info`, a
+`VkRenderingInfo` made with `@vkstruct`, describes: the images it draws to,
+how they start, and how they end. This is Vulkan's `vkCmdBeginRendering`;
+there are no render pass or framebuffer objects.
 
 ```julia
-using OpenWindows: @vkstruct, RenderingAttachment, clear_value
-color = RenderingAttachment(imageView = commands.view,
-    imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-    loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, clearValue = clear_value(0, 0, 0))
+using OpenWindows: @vkstruct, clear_value
 begin_pass!(commands, @vkstruct VkRenderingInfo(
-    renderArea = VkRect2D(VkOffset2D(0, 0), VkExtent2D(commands.width, commands.height)),
-    layerCount = 1, colorAttachmentCount = 1, pColorAttachments = Ref(color)))
+    renderArea = VkRect2D(VkOffset2D(0, 0), VkExtent2D(commands.width, commands.height)), layerCount = 1,
+    pColorAttachments = VkRenderingAttachmentInfo(imageView = commands.view,
+        imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, clearValue = clear_value(0, 0, 0))))
 ```
 
 The viewport and the scissor are not set for you in the third form. Pipelines that
@@ -1633,14 +1629,12 @@ function begin_pass!(commands::Commands)
     return nothing
 end
 
-function begin_pass!(commands::Commands, info::Ref{VkRenderingInfo})
+function begin_pass!(commands::Commands, info::VkChain{VkRenderingInfo})
     _check_no_pass(commands)
     vkCmdBeginRendering(commands, commands.command_buffer, info)
     commands.window.in_pass = true
     return nothing
 end
-
-begin_pass!(commands::Commands, info::VkRenderingInfo) = begin_pass!(commands, Ref(info))
 
 function begin_pass!(commands::Commands, texture::GPUTexture;
                      background::Union{Nothing,Colorant} = commands.window.background)
@@ -1666,21 +1660,16 @@ function begin_pass!(commands::Commands, texture::GPUTexture;
             depth_stages, depth_stages; aspect = VK_IMAGE_ASPECT_DEPTH_BIT)
     end
     clear = keep ? (0.0f0, 0.0f0, 0.0f0, 0.0f0) : _linear_premultiplied(convert(RGBA{Float32}, background))
-    color = RenderingAttachment(imageView = texture.view,
-        imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        loadOp = keep ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR,
-        clearValue = _vk_clear_color(clear))
-    depth = RenderingAttachment(imageView = texture.depth_view,
+    area = VkRect2D(VkOffset2D(0, 0), VkExtent2D(texture.width, texture.height))
+    depth = @vkstruct VkRenderingAttachmentInfo(imageView = texture.depth_view,
         imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
         storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE, clearValue = _vk_clear_depth(1.0f0))
-    area = VkRect2D(VkOffset2D(0, 0), VkExtent2D(texture.width, texture.height))
-    # Two structures rather than `pDepthAttachment = has_depth ? Ref(depth) : nothing`,
-    # whose type would only be known while running.
-    info = has_depth ?
-        @vkstruct(VkRenderingInfo(renderArea = area, layerCount = 1, colorAttachmentCount = 1,
-                                  pColorAttachments = Ref(color), pDepthAttachment = Ref(depth))) :
-        @vkstruct(VkRenderingInfo(renderArea = area, layerCount = 1, colorAttachmentCount = 1,
-                                  pColorAttachments = Ref(color)))
+    info = @vkstruct VkRenderingInfo(renderArea = area, layerCount = 1,
+        pColorAttachments = VkRenderingAttachmentInfo(imageView = texture.view,
+            imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            loadOp = keep ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR,
+            clearValue = _vk_clear_color(clear)),
+        pDepthAttachment = has_depth ? depth : nothing)
     vkCmdBeginRendering(window, cmd, info)
     vkCmdSetViewport(window, cmd, 0, 1, Ref(VkViewport(0, 0, texture.width, texture.height, 0, 1)))
     vkCmdSetScissor(window, cmd, 0, 1, Ref(area))

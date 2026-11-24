@@ -49,7 +49,9 @@ struct CDecl
     dims::Vector{String}        # the lengths of an array, numbers or names of constants
     bits::Int                   # the width of a bit field; 0 for other members
     stype::Union{Nothing,String}  # what an `sType` member is to be set to
+    len::Union{Nothing,String}  # the registry's `len`: how long the array it points at is
 end
+CDecl(name, type, pointers, dims, bits, stype) = CDecl(name, type, pointers, dims, bits, stype, nothing)
 
 function CDecl(e::XElement)
     type, name, mid, post = "", "", IOBuffer(), IOBuffer()
@@ -70,7 +72,7 @@ function CDecl(e::XElement)
     dims = String[m.captures[1] for m in eachmatch(r"\[\s*([^\]]+?)\s*\]", post)]
     bits = (m = match(r"^\s*:\s*(\d+)", post); m === nothing ? 0 : parse(Int, m.captures[1]))
     stype = name == "sType" ? attribute(e, "values") : nothing
-    return CDecl(name, type, count('*', String(take!(mid))), dims, bits, stype)
+    return CDecl(name, type, count('*', String(take!(mid))), dims, bits, stype, attribute(e, "len"))
 end
 
 _type_name(e::XElement) = something(attribute(e, "name"), (text(n) for n in elements(e, "name"))...)
@@ -250,7 +252,11 @@ mutable struct Generator
     const constants::Dict{String,Any}           # every constant's value, for the lengths of arrays
     const defined::Set{String}                  # names defined so far
     const names::Vector{Symbol}                 # to export
+    const tags::Set{String}                     # the structures and unions that are `VkStructure`s
+    const layouts::Dict{String,Tuple{Int,Int,Vector{Int}}}   # theirs: size, alignment, offsets
 end
+Generator(mod, r, needed, constants, defined, names) =
+    Generator(mod, r, needed, constants, defined, names, Set{String}(), Dict{String,Tuple{Int,Int,Vector{Int}}}())
 
 function _define!(g::Generator, name::Union{Symbol,AbstractString}, expr)
     Core.eval(g.mod, expr)
@@ -308,9 +314,11 @@ function _define_scalars!(g::Generator)
             T = _basetype(t)
             T === nothing || T === Cvoid || _define!(g, name, :(const $(Symbol(name)) = $T))
         elseif category == "handle"
-            dispatchable = text(first_element(t, "type")) == "VK_DEFINE_HANDLE"
-            T = dispatchable || Sys.WORD_SIZE == 64 ? Ptr{Cvoid} : UInt64
-            _define!(g, name, :(const $(Symbol(name)) = $T))
+            # Every handle is pointer-sized: OpenWindows is for 64-bit systems.
+            H = Symbol(name)
+            _define!(g, name, :(struct $H <: VkHandle
+                handle::Ptr{Cvoid}
+            end))
         elseif category == "funcpointer"
             _define!(g, name, :(const $(Symbol(name)) = Ptr{Cvoid}))
         end
@@ -488,9 +496,119 @@ function _define_union!(g::Generator, name::String)
     return true
 end
 
+# Which structures and unions are `VkStructure`s rather than Julia structs:
+# those with an `sType` (they can be chained), those that point at anything
+# (what they point at is laid out with them), and those that hold one of these.
+function _find_tags!(g::Generator, composites)
+    is_composite = Set(composites)
+    state = Dict{String,Bool}()
+    function tag(name)
+        haskey(state, name) && return state[name]
+        state[name] = false                     # until found otherwise; structures do not hold themselves
+        t = any(m -> m.name == "sType" || m.pointers > 0 || (m.type in is_composite && tag(m.type)),
+                _members(g.r, name))
+        return state[name] = t
+    end
+    foreach(tag, composites)
+    union!(g.tags, (n for n in composites if state[n]))
+end
+
+# The size, alignment and member offsets of a `VkStructure`, as a C compiler
+# lays it out: each member at the next multiple of its alignment, a union's
+# all at 0, and the whole rounded up to the largest alignment.
+function _layout(g::Generator, name::String)
+    haskey(g.layouts, name) && return g.layouts[name]
+    union = _category(g.r, name) == "union"
+    offset, alignment, offsets = 0, 1, Int[]
+    for m in _members(g.r, name)
+        m.bits == 0 || error("LibVulkan: bit fields in `$name`, a structure laid out here")
+        if m.pointers > 0
+            size, align = sizeof(Ptr{Cvoid}), Base.datatype_alignment(Ptr{Cvoid})
+        elseif m.type in g.tags
+            isempty(m.dims) || error("LibVulkan: an array of `$(m.type)` in `$name`")
+            inner = _layout(g, m.type)
+            inner === nothing && return nothing
+            size, align = inner
+        else
+            T = _julia_type(g, m)
+            T === nothing && return nothing
+            size, align = sizeof(T), Base.datatype_alignment(T)
+        end
+        at = union ? 0 : cld(offset, align) * align
+        push!(offsets, at)
+        offset = union ? max(offset, size) : at + size
+        alignment = max(alignment, align)
+    end
+    return g.layouts[name] = (cld(offset, alignment) * alignment, alignment, offsets)
+end
+
+# What the registry's `len` of a member says, as (the member that holds the
+# length, whether that is in bytes). The few lengths the registry writes as
+# formulas are spelled out here; those with no member to set are left alone.
+const COUNT_FORMULAS = Dict(("VkShaderModuleCreateInfo", "pCode") => ("codeSize", true))
+
+function _count(g::Generator, structure::String, m::CDecl, names::Set{String})
+    m.len === nothing && return Symbol(), false
+    formula = get(COUNT_FORMULAS, (structure, m.name), nothing)
+    if formula === nothing
+        startswith(m.len, "latexmath") && return Symbol(), false
+        count, bytes = String(first(split(m.len, ','))), false
+    else
+        count, bytes = formula
+    end
+    count in names || return Symbol(), false
+    # A length of `void` data is a number of bytes.
+    return _field_name(count), bytes || (m.type == "void" && m.pointers == 1)
+end
+
+function _define_tag_layout!(g::Generator, name::String)
+    S = Symbol(name)
+    layout = _layout(g, name)
+    layout === nothing && return false
+    size, alignment, offsets = layout
+    members = _members(g.r, name)
+    names = Set(m.name for m in members)
+    entries = Expr[]
+    stype = nothing
+    for (m, offset) in zip(members, offsets)
+        if m.pointers == 0
+            T = m.type in g.tags ? Base.invokelatest(getglobal, g.mod, Symbol(m.type)) : _julia_type(g, m)
+        else
+            T = _value_type(g, m.type)
+            (T === nothing || (m.type in keys(g.r.types) && !(m.type in g.defined) && _named(m.type))) && (T = Cvoid)
+        end
+        count, bytes = m.pointers > 0 ? _count(g, name, m, names) : (Symbol(), false)
+        push!(entries, :(VkMember($(QuoteNode(_field_name(m.name))), $offset, $T, $(m.pointers),
+                                  $(QuoteNode(count)), $bytes)))
+        m.stype === nothing || (stype = m.stype)
+    end
+    Core.eval(g.mod, :(members(::Type{$S}) = ($(entries...),)))
+    Core.eval(g.mod, :(layout(::Type{$S}) = ($size, $alignment)))
+    _category(g.r, name) == "union" && Core.eval(g.mod, :(is_union(::Type{$S}) = true))
+    stype === nothing || Core.eval(g.mod, :(structure_type(::Type{$S}) = $(Symbol(stype))))
+    heads = attribute(g.r.types[name], "structextends")
+    if heads !== nothing
+        defined = [Symbol(h) for h in split(heads, ',') if h in g.tags]
+        isempty(defined) || Core.eval(g.mod, :(extends(::Type{$S}) = ($(defined...),)))
+    end
+    return true
+end
+
 function _define_composites!(g::Generator)
+    r = g.r
+    composites = sort!([n for n in g.needed if _category(r, n) in ("struct", "union") &&
+                                               !haskey(r.types[n].attributes, "alias")])
+    _find_tags!(g, composites)
+    # The tags first, as abstract types: anything may point at them.
+    for name in sort!(collect(g.tags))
+        _define!(g, name, :(abstract type $(Symbol(name)) <: VkStructure end))
+    end
     for name in _composite_order(g)
-        _category(g.r, name) == "union" ? _define_union!(g, name) : _define_struct!(g, name)
+        name in g.tags && continue
+        _category(r, name) == "union" ? _define_union!(g, name) : _define_struct!(g, name)
+    end
+    for name in sort!(collect(g.tags))
+        _define_tag_layout!(g, name)
     end
 end
 
@@ -527,6 +645,8 @@ function _commands(g::Generator)
                      CDecl(p.name, p.type, p.pointers + 1, String[], 0, nothing)) for p in parameters]
         (result === nothing && CDecl(first_element(c, "proto")).type != "void") && continue
         any(isnothing, types) && continue
+        # A `VkStructure` has no Julia value to pass by value.
+        any(T -> T isa DataType && isabstracttype(T), (result, types...)) && continue
         first = isempty(parameters) ? "" : parameters[1].type
         level = first in ("VkInstance", "VkPhysicalDevice") ? INSTANCE : first in dispatchable ? DEVICE : GLOBAL
         names = [_field_name(p.name) for p in parameters]

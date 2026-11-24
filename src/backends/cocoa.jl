@@ -1348,14 +1348,6 @@ function _destroy_window!(backend::CocoaBackend, platform::Platform, handle::Ptr
     return
 end
 
-struct MetalSurfaceCreateInfo       # VkMetalSurfaceCreateInfoEXT
-    sType::UInt32
-    pNext::Ptr{Cvoid}
-    flags::UInt32
-    pLayer::Ptr{Cvoid}
-end
-const METAL_SURFACE_CREATE_INFO = UInt32(1000217000)    # its VkStructureType
-
 # Give the view a Metal layer and hand that layer to Vulkan. This is done here
 # rather than by the caller because only the main thread may touch the view.
 # (_glfwCreateWindowSurfaceCocoa)
@@ -1385,16 +1377,8 @@ function _create_surface!(backend::CocoaBackend, request::Request)
             request.error = "could not create a Vulkan surface: the instance has no VK_EXT_metal_surface"
             return
         end
-        info = Ref(MetalSurfaceCreateInfo(METAL_SURFACE_CREATE_INFO, C_NULL, 0, layer))
-        surface = Ref{UInt64}(0)
-        code = ccall(create, Int32,
-                     (Ptr{Cvoid}, Ptr{MetalSurfaceCreateInfo}, Ptr{Cvoid}, Ptr{UInt64}),
-                     request.instance, info, C_NULL, surface)
-        if code == 0
-            request.surface = surface[]
-        else
-            request.error = "could not create a Vulkan surface for the window (VkResult $code)"
-        end
+        _vk_create_surface!(request, vkCreateMetalSurfaceEXT,
+                            @vkstruct VkMetalSurfaceCreateInfoEXT(pLayer = layer))
     end
     return
 end

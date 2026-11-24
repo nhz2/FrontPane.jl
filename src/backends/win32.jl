@@ -547,27 +547,8 @@ function _destroy_window!(backend::Win32Backend, platform::Platform, handle::Ptr
     return
 end
 
-struct VkWin32SurfaceCreateInfoKHR
-    sType::Int32
-    pNext::Ptr{Cvoid}
-    flags::UInt32
-    hinstance::Ptr{Cvoid}
-    hwnd::HWND
-end
-
-function _create_surface!(backend::Win32Backend, request::Request)
-    info = Ref(VkWin32SurfaceCreateInfoKHR(1000009000, C_NULL, 0, backend.instance, request.handle))
-    surface = Ref{UInt64}(0)
-    code = ccall(_vk_function(request.vk::VulkanFunctions, :vkCreateWin32SurfaceKHR), Int32,
-                 (Ptr{Cvoid}, Ptr{VkWin32SurfaceCreateInfoKHR}, Ptr{Cvoid}, Ptr{UInt64}),
-                 request.instance, info, C_NULL, surface)
-    if code == 0
-        request.surface = surface[]
-    else
-        request.error = "could not create a Vulkan surface for the window (VkResult $code)"
-    end
-    return
-end
+_create_surface!(backend::Win32Backend, request::Request) = _vk_create_surface!(request, vkCreateWin32SurfaceKHR,
+    @vkstruct VkWin32SurfaceCreateInfoKHR(hinstance = backend.instance, hwnd = request.handle))
 
 struct BITMAPINFOHEADER
     biSize::UInt32
