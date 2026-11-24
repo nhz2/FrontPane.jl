@@ -41,7 +41,9 @@
 #    but still calls `_take_use!`, so that another widget's `use_*!` given its
 #    ID is an error rather than lost.
 # 5. Square corners (`_draw_box!`), colors from `gui.style`, lengths through
-#    `_px` so they follow `window.scale`, and `String` for text.
+#    `_px` so they follow `window.scale`, and `String` for text. A widget that
+#    shows no text saying what it is for (a slider, unlike a checkbox) takes
+#    `name::String = ""`, for screen readers.
 # 6. No dynamic dispatch, so that `juliac --trim` can compile it: keyword
 #    arguments of a `Union` type, and calls that pick a method by a value,
 #    are the usual causes. JET's `@report_opt` finds them.

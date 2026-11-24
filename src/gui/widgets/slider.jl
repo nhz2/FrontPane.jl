@@ -24,7 +24,7 @@ _format_value(value::AbstractFloat) = string(round(value; sigdigits = 4))
 _format_value(value) = string(value)
 
 """
-    slider!(window, id::ID, rect, value, range; format = ...)
+    slider!(window, id::ID, rect, value, range; format = ..., name = "")
 
 A slider filling `rect`, showing its value. Returns the new value: `value`, or
 what the user chose by dragging along the slider, or with the Left and Right
@@ -37,13 +37,17 @@ number in between, which is returned as a floating-point number.
 `format` turns the value into the text shown on the slider. By default
 numbers are shown with up to four significant digits.
 
+`name` says what the slider is for, as a [`label!`](@ref) beside it says it
+to the eye. It is for screen readers, which OpenWindows does not support yet.
+
 ```julia
-gain = slider!(window, ID(AUDIO, 1), rect, gain, 0:0.1:2)
+gain = slider!(window, ID(AUDIO, 1), rect, gain, 0:0.1:2; name = "Gain")
 angle = slider!(window, ID(VIEW, 1), rect, angle, (0, 2π); format = a -> "\$(round(Int, rad2deg(a)))°")
 ```
 """
 function slider!(window::Window, id::ID, rect::Rect, value,
-                 range::Union{AbstractRange,Tuple{Real,Real}}; format = _format_value)
+                 range::Union{AbstractRange,Tuple{Real,Real}}; format = _format_value,
+                 name::String = "")
     _check_drawing(window)
     rect = pixel_rect(window, rect)
     gui = window.gui

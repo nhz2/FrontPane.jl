@@ -1620,12 +1620,13 @@ end
             row(i) = placed(window, 10, 10 + 30 * (i - 1), 200, 24)
             button!(window, ID(1), row(1), "Go") && (clicks += 1)
             checked = checkbox!(window, ID(2), row(2), "Check", checked)
-            level = slider!(window, ID(3), row(3), level, 0:3)
-            amount = slider!(window, ID(4), row(4), amount, (0, 1))
-            mode = choice!(window, ID(5), row(5), mode, (:a, :b))
-            text = text_field!(window, ID(6), row(6), text)
-            color = color_picker!(window, ID(7), row(7), color)
-            offset = scroll!(window, ID(8), placed(window, 220, 10, 70, 90), 2.0)
+            # Widgets that show no text saying what they are for take a name.
+            level = slider!(window, ID(3), row(3), level, 0:3; name = "Level")
+            amount = slider!(window, ID(4), row(4), amount, (0, 1); name = "Amount")
+            mode = choice!(window, ID(5), row(5), mode, (:a, :b); name = "Mode")
+            text = text_field!(window, ID(6), row(6), text; name = "Text")
+            color = color_picker!(window, ID(7), row(7), color; name = "Color")
+            offset = scroll!(window, ID(8), placed(window, 220, 10, 70, 90), 2.0; name = "List")
         end
         done_drawing!(window)
     end

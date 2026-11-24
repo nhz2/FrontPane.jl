@@ -66,7 +66,7 @@ function _arrow_steps(window::Window, plus::Button, minus::Button)
 end
 
 """
-    color_picker!(window, id::ID, rect, color) -> color
+    color_picker!(window, id::ID, rect, color; name = "") -> color
 
 A swatch of `color` filling `rect`, with its hex code on it. Clicking it, or
 pressing Enter or Space while it has keyboard focus, opens a popup under it
@@ -92,13 +92,17 @@ moves through its parts; the arrow keys turn the ring (Up and Right go
 counterclockwise) or move the mark in the square (Up and Down for value, Left
 and Right for saturation), ten times as far with Shift.
 
+`name` says what the color is for, as a [`label!`](@ref) beside the swatch
+says it to the eye. It is for screen readers, which OpenWindows does not
+support yet.
+
 ```julia
-state.color = color_picker!(window, ID(LOOK, 1), rect, state.color)
+state.color = color_picker!(window, ID(LOOK, 1), rect, state.color; name = "Fill")
 ```
 
 To choose a color in a test, use [`use_color_picker!`](@ref).
 """
-function color_picker!(window::Window, id::ID, rect::Rect, color::Colorant)
+function color_picker!(window::Window, id::ID, rect::Rect, color::Colorant; name::String = "")
     _check_drawing(window)
     rect = pixel_rect(window, rect)
     gui = window.gui

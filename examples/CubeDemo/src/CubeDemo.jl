@@ -111,15 +111,17 @@ function interface!(app::App)
     window, state = app.window, app.state
     at = layout(window)
     background!(window, at.panel)               # also keeps clicks on it from the scene
+    # Each control has a label beside it, and is given the same text as its
+    # `name`, which screen readers read out.
     label!(window, at.speed_name, "Speed")
-    state.speed = slider!(window, SPEED, at.speed, state.speed, 0:0.25:4)
+    state.speed = slider!(window, SPEED, at.speed, state.speed, 0:0.25:4; name = "Speed")
     label!(window, at.distance_name, "Distance")
-    state.distance = slider!(window, DISTANCE, at.distance, state.distance, (2.5, 50.0))
+    state.distance = slider!(window, DISTANCE, at.distance, state.distance, (2.5, 50.0); name = "Distance")
     label!(window, at.color_name, "Color")
     # Clicking the swatch opens a popup over the rest of the interface.
-    state.color = color_picker!(window, COLOR, at.color, state.color)
+    state.color = color_picker!(window, COLOR, at.color, state.color; name = "Color")
     label!(window, at.title_name, "Title")
-    state.title = text_field!(window, TITLE, at.title, state.title)
+    state.title = text_field!(window, TITLE, at.title, state.title; name = "Title")
     state.paused = checkbox!(window, PAUSED, at.paused, "Paused", state.paused)
     if button!(window, RESET, at.reset, "Reset view")
         state.angle, state.distance, state.speed, state.yaw, state.pitch = 0.0, 5.0, 1.0, 0.0, 0.0

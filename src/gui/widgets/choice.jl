@@ -1,7 +1,7 @@
 # `choice!`: one of a few options, side by side.
 
 """
-    choice!(window, id::ID, rect, value, options; format = string)
+    choice!(window, id::ID, rect, value, options; format = string, name = "")
 
 A row of buttons filling `rect`, one for each of `options` (a tuple or
 vector), of which the one equal to `value` is lit. Returns the new value:
@@ -11,12 +11,15 @@ keys while it has keyboard focus.
 Use it to pick one of a few alternatives that are all worth seeing at once.
 `format` turns an option into the text shown for it.
 
+`name` says what the choice is for, as a [`label!`](@ref) beside it says it
+to the eye. It is for screen readers, which OpenWindows does not support yet.
+
 ```julia
-mode = choice!(window, ID(VIEW, 2), rect, mode, (:orbit, :pan, :zoom))
+mode = choice!(window, ID(VIEW, 2), rect, mode, (:orbit, :pan, :zoom); name = "Mode")
 ```
 """
 function choice!(window::Window, id::ID, rect::Rect, value,
-                 options::Union{Tuple,AbstractVector}; format = string)
+                 options::Union{Tuple,AbstractVector}; format = string, name::String = "")
     _check_drawing(window)
     rect = pixel_rect(window, rect)
     gui = window.gui

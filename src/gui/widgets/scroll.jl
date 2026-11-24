@@ -1,7 +1,7 @@
 # `scroll!`: an area that scrolls with the mouse wheel.
 
 """
-    scroll!(window, id::ID, rect, content_height) -> offset
+    scroll!(window, id::ID, rect, content_height; name = "") -> offset
 
 Make `rect` a place that scrolls with the mouse wheel, and return how far its
 content, `content_height` tall, is currently scrolled down: a number between 0
@@ -12,9 +12,12 @@ This only keeps track of the scrolling and draws a thin bar on the right edge
 when there is more than fits. Showing the content is up to the caller: clip to
 the rectangle and draw everything `offset` higher.
 
+`name` says what is in the area, as a [`label!`](@ref) above it says it to
+the eye. It is for screen readers, which OpenWindows does not support yet.
+
 ```julia
 row = 0.04
-offset = scroll!(window, ID(LOG, 1), area, row * length(lines))
+offset = scroll!(window, ID(LOG, 1), area, row * length(lines); name = "Log")
 push_clip!(window, pixel_rect(window, area))
 for (i, line) in enumerate(lines)
     label!(window, Rect(area.x, area.y + row * (i - 1) - offset, area.width, row), line)
@@ -22,7 +25,7 @@ end
 pop_clip!(window)
 ```
 """
-function scroll!(window::Window, id::ID, rect::Rect, content_height::Real)
+function scroll!(window::Window, id::ID, rect::Rect, content_height::Real; name::String = "")
     _check_drawing(window)
     gui = window.gui
     gui.used = true

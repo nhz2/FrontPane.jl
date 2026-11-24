@@ -134,11 +134,12 @@ end
 # Text does not shrink with the window, so a row is at least as high as a line of text.
 row_height(window::Window) = max(0.05f0, Float32(fit_text(window, "")[2]))
 
-# A row split into a name on the left and the place for a control.
+# A row split into a name on the left and the place for a control. Returns
+# the place and the name, which the control is given too, for screen readers.
 function named(window::Window, rows::Rows, name::String)
     label, control = cut_left(row!(rows), 0.13; gap = 0.01)
     label!(window, label, name)
-    return control
+    return control, name
 end
 
 """
@@ -169,19 +170,27 @@ function widgets_page!(app::App, at)
     label!(window, rest, "clicked $(state.clicks) times")
 
     state.checked = checkbox!(window, ID(1, 2), row!(rows), "A checkbox", state.checked)
-    state.level = slider!(window, ID(1, 3), named(window, rows, "Whole steps"), state.level, 0:10)
-    state.amount = slider!(window, ID(1, 4), named(window, rows, "Any value"), state.amount, (0.0, 1.0);
-                           format = value -> "$(round(Int, 100 * value)) %")
-    state.fruit = choice!(window, ID(1, 5), named(window, rows, "One of"), state.fruit, FRUITS)
-    state.name = text_field!(window, ID(1, 6), named(window, rows, "Text"), state.name)
-    state.notes = text_field!(window, ID(1, 7), named(window, rows, "More text"), state.notes)
+    # A slider shows its value, not what it is for: that is the label beside
+    # it, and the `name` given to it for screen readers.
+    place, name = named(window, rows, "Whole steps")
+    state.level = slider!(window, ID(1, 3), place, state.level, 0:10; name)
+    place, name = named(window, rows, "Any value")
+    state.amount = slider!(window, ID(1, 4), place, state.amount, (0.0, 1.0);
+                           format = value -> "$(round(Int, 100 * value)) %", name)
+    place, name = named(window, rows, "One of")
+    state.fruit = choice!(window, ID(1, 5), place, state.fruit, FRUITS; name)
+    place, name = named(window, rows, "Text")
+    state.name = text_field!(window, ID(1, 6), place, state.name; name)
+    place, name = named(window, rows, "More text")
+    state.notes = text_field!(window, ID(1, 7), place, state.notes; name)
 
     # The style is a property of the window and can be changed at any time.
-    state.font_size = slider!(window, ID(1, 8), named(window, rows, "Font size"), state.font_size, 10:22)
+    place, name = named(window, rows, "Font size")
+    state.font_size = slider!(window, ID(1, 8), place, state.font_size, 10:22; name)
     window.gui.style.font_size = state.font_size
 
-    selectable_label!(window, ID(1, 9), named(window, rows, "Read only"),
-                      "Select and copy me, but no editing")
+    place, _ = named(window, rows, "Read only")
+    selectable_label!(window, ID(1, 9), place, "Select and copy me, but no editing")
 
     row = row!(rows)
     for (place, align) in zip(split_columns(row, 3; gap = 0.01), (:left, :center, :right))
@@ -196,7 +205,7 @@ function widgets_page!(app::App, at)
                                                          "Row $(state.row_clicked) was clicked.")
     list = rows.area
     line = rows.height + 0.006f0
-    offset = scroll!(window, ID(1, 100), list, 40 * line)
+    offset = scroll!(window, ID(1, 100), list, 40 * line; name = "Rows")
     push_clip!(window, pixel_rect(window, list))
     for index in 1:40
         place = Rect(list.x, list.y + (index - 1) * line - offset, list.width - 0.012, rows.height)
@@ -215,9 +224,12 @@ function drawing_page!(app::App, at)
     window, state = app.window, app.state
     rows = Rows(at.left, row_height(window), 0.012)
     label!(window, row!(rows), "Triangles, rectangles, text and images, placed in pixels."; color = window.gui.style.dim_text)
-    state.radius = slider!(window, ID(2, 1), named(window, rows, "Corners"), state.radius, (0.0, 40.0))
-    state.text_size = slider!(window, ID(2, 2), named(window, rows, "Text size"), state.text_size, (8.0, 72.0))
-    state.opacity = slider!(window, ID(2, 3), named(window, rows, "Opacity"), state.opacity, (0.0, 1.0))
+    place, name = named(window, rows, "Corners")
+    state.radius = slider!(window, ID(2, 1), place, state.radius, (0.0, 40.0); name)
+    place, name = named(window, rows, "Text size")
+    state.text_size = slider!(window, ID(2, 2), place, state.text_size, (8.0, 72.0); name)
+    place, name = named(window, rows, "Opacity")
+    state.opacity = slider!(window, ID(2, 3), place, state.opacity, (0.0, 1.0); name)
 
     area = pixel_rect(window, rows.area)
     x, y, unit = area.x, area.y + 8, min(area.width / 4, area.height / 3)
@@ -285,7 +297,8 @@ function input_page!(app::App, at)
                            (Cursors.arrow, Cursors.text, Cursors.hand, Cursors.crosshair,
                             Cursors.resize_horizontal, Cursors.resize_vertical);
                            format = cursor -> cursor === Cursors.resize_horizontal ? "↔" :
-                                              cursor === Cursors.resize_vertical ? "↕" : string(Symbol(cursor)))
+                                              cursor === Cursors.resize_vertical ? "↕" : string(Symbol(cursor)),
+                           name = "Pointer")
     pad = row!(rows)
     background!(window, pad; color = window.gui.style.field)
     label!(window, pad, "Move the mouse here to see the pointer"; align = :center)
@@ -295,7 +308,7 @@ function input_page!(app::App, at)
 
     # The clipboard, shared with every other program.
     buttons, field = cut_right(row!(rows), 0.16; gap = 0.01)
-    state.clipboard = text_field!(window, ID(3, 2), field, state.clipboard)
+    state.clipboard = text_field!(window, ID(3, 2), field, state.clipboard; name = "Clipboard")
     copy, paste = split_columns(buttons, 2; gap = 0.006)
     button!(window, ID(3, 3), copy, "Copy") && set_clipboard!(window, state.clipboard)
     button!(window, ID(3, 4), paste, "Paste") && (state.clipboard = get_clipboard(window))
@@ -304,7 +317,7 @@ function input_page!(app::App, at)
     rows = Rows(at.right, row_height(window), 0.0)
     label!(window, row!(rows), "Events (mouse moves are only counted)")
     list, line = rows.area, rows.height * 0.8f0
-    offset = scroll!(window, ID(3, 100), list, line * length(state.log))
+    offset = scroll!(window, ID(3, 100), list, line * length(state.log); name = "Events")
     push_clip!(window, pixel_rect(window, list))
     for (index, text) in enumerate(Iterators.reverse(state.log))
         top = list.y + (index - 1) * line - offset
@@ -326,9 +339,12 @@ function window_page!(app::App, at)
     label!(window, row!(rows), "Visible: $(window.visible)")
 
     # The background color can be assigned at any time.
-    state.red = slider!(window, ID(4, 1), named(window, rows, "Red"), state.red, (0.0, 1.0))
-    state.green = slider!(window, ID(4, 2), named(window, rows, "Green"), state.green, (0.0, 1.0))
-    state.blue = slider!(window, ID(4, 3), named(window, rows, "Blue"), state.blue, (0.0, 1.0))
+    place, name = named(window, rows, "Red")
+    state.red = slider!(window, ID(4, 1), place, state.red, (0.0, 1.0); name)
+    place, name = named(window, rows, "Green")
+    state.green = slider!(window, ID(4, 2), place, state.green, (0.0, 1.0); name)
+    place, name = named(window, rows, "Blue")
+    state.blue = slider!(window, ID(4, 3), place, state.blue, (0.0, 1.0); name)
     window.background = RGBA{Float32}(state.red, state.green, state.blue, 1)
     state.show_scene = checkbox!(window, ID(4, 4), row!(rows), "Draw the 3D scene behind", state.show_scene)
 
@@ -414,7 +430,7 @@ function step!(app::App)
 
     at = layout(window)
     state.page = choice!(window, ID(0, 1), at.tabs, state.page, PAGES;
-                         format = page -> uppercasefirst(string(page)))
+                         format = page -> uppercasefirst(string(page)), name = "Page")
     background!(window, at.panel)
     page = state.page
     page === :widgets ? widgets_page!(app, at) :

@@ -264,7 +264,7 @@ area = inset(area, 0.01, 0.015)
 row, area = cut_top(area, 0.05; gap = 0.012) # take a row off the top
 name, control = cut_left(row, 0.1; gap = 0.01)
 label!(window, name, "Speed")
-speed = slider!(window, ID(CONTROLS, 1), control, speed, 0:0.25:4)
+speed = slider!(window, ID(CONTROLS, 1), control, speed, 0:0.25:4; name = "Speed")
 
 row, area = cut_top(area, 0.05; gap = 0.012)
 paused = checkbox!(window, ID(CONTROLS, 2), row, "Paused", paused)
@@ -280,13 +280,19 @@ done_drawing!(window)
 | `selectable_label!(window, id, rect, text; align)` | Text like a label's that can be selected and copied, but not changed. |
 | `button!(window, id, rect, label)` | `true` in the frame it is clicked. |
 | `checkbox!(window, id, rect, label, checked)` | Returns the new state. |
-| `slider!(window, id, rect, value, range)` | `range` is a range (the result is one of its elements) or `(low, high)`. |
-| `choice!(window, id, rect, value, options)` | One of a few options, all visible. |
-| `text_field!(window, id, rect, text)` | One line of editable text, with selection and the clipboard. |
-| `color_picker!(window, id, rect, color)` | A swatch that opens a popup with a color wheel (a ring of hues around a saturation/value square) and a hex field. Returns the new color. |
+| `slider!(window, id, rect, value, range; name)` | `range` is a range (the result is one of its elements) or `(low, high)`. |
+| `choice!(window, id, rect, value, options; name)` | One of a few options, all visible. |
+| `text_field!(window, id, rect, text; name)` | One line of editable text, with selection and the clipboard. |
+| `color_picker!(window, id, rect, color; name)` | A swatch that opens a popup with a color wheel (a ring of hues around a saturation/value square) and a hex field. Returns the new color. |
 | `push_overlay!(window)` / `pop_overlay!(window)` | What is drawn between them goes over the rest of the frame, for the eye and the mouse: for popups, menus and tooltips. Overlays nest. |
 | `background!(window, rect)` | A rounded surface behind a group of widgets; the mouse on it belongs to the interface. |
-| `scroll!(window, id, rect, content_height)` | Tracks wheel scrolling over a rectangle; returns the offset to draw content at. |
+| `scroll!(window, id, rect, content_height; name)` | Tracks wheel scrolling over a rectangle; returns the offset to draw content at. |
+
+**Name what has no label.** A button or checkbox shows what it is for, but a
+slider shows its value, not "Speed". Widgets like it take a `name`, which says
+what the `label!` beside them says to the eye. It is for screen readers, which
+OpenWindows does not support yet; naming widgets now makes an interface ready
+for when it does.
 
 **Layout is yours.** Nothing is placed automatically; these only compute
 rectangles: `inset(rect, amount)`, `cut_top` / `cut_bottom` / `cut_left` /

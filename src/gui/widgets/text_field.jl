@@ -77,14 +77,17 @@ function _word_end(characters::Vector{Char}, position::Int)
 end
 
 """
-    text_field!(window, id::ID, rect, text::String) -> String
+    text_field!(window, id::ID, rect, text::String; name = "") -> String
 
 A one-line text field filling `rect`. Returns the new text: `text`, or
 what it became through the user's editing in this frame.
 
 ```julia
-name = text_field!(window, ID(FORM, 1), rect, name)
+title = text_field!(window, ID(FORM, 1), rect, title; name = "Title")
 ```
+
+`name` says what the field is for, as a [`label!`](@ref) beside it says it
+to the eye. It is for screen readers, which OpenWindows does not support yet.
 
 Click the field to put the caret there, or reach it with Tab, which selects
 all of its text. Then:
@@ -105,7 +108,7 @@ caret is (see [`start_text_input!`](@ref)), for input methods. Where what an
 input method is composing is the application's to show (`EventTags.composition`,
 see [`Event`](@ref)), it is shown underlined at the caret.
 """
-function text_field!(window::Window, id::ID, rect::Rect, text::String)
+function text_field!(window::Window, id::ID, rect::Rect, text::String; name::String = "")
     _check_drawing(window)
     field = pixel_rect(window, rect)
     gui = window.gui
