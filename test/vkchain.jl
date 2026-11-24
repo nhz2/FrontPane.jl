@@ -8,6 +8,10 @@
     @test VkBuffer(C_NULL) != VkImage(C_NULL)                   # different kinds of handle
     @test sizeof(VkBuffer) == sizeof(Ptr{Cvoid})
     @test isbitstype(VkCommandBuffer)
+    # What the window system is asked for carries handles of these types; the
+    # request that stops it, made at exit, has none.
+    stop = OpenWindows.Request(:stop)
+    @test stop.instance == C_NULL && stop.surface == C_NULL
     @test sprint(show, VkBuffer(Ptr{Cvoid}(UInt(0x10)))) == "VkBuffer(Ptr{Nothing}(0x0000000000000010))"
 end
 

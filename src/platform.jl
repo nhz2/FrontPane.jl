@@ -741,12 +741,19 @@ function _dispatch!(platform::Platform, request::Request)
     return false
 end
 
+# A request with what it takes; what it gives back starts out empty.
+Request(op::Symbol; title::String = "", width::Integer = 0, height::Integer = 0,
+        inbox::Union{Nothing,Inbox} = nothing, instance::VkInstance = VkInstance(C_NULL),
+        vk::Union{Nothing,VulkanFunctions} = nothing, pixels::Ptr{Cvoid} = C_NULL,
+        handle::Ptr{Cvoid} = C_NULL) =
+    Request(op, title, width, height, inbox, instance, vk, pixels, handle, VkSurfaceKHR(C_NULL), "",
+            nothing, nothing, Waker())
+
 function _request(platform::Platform, op::Symbol; title::String = "", width::Integer = 0,
                   height::Integer = 0, inbox::Union{Nothing,Inbox} = nothing,
                   instance::VkInstance = VkInstance(C_NULL), vk::Union{Nothing,VulkanFunctions} = nothing,
                   pixels::Ptr{Cvoid} = C_NULL, handle::Ptr{Cvoid} = C_NULL)
-    request = Request(op, title, width, height, inbox, instance, vk, pixels, handle, VkSurfaceKHR(C_NULL), "", nothing,
-                      nothing, Waker())
+    request = Request(op; title, width, height, inbox, instance, vk, pixels, handle)
     _dispatch!(platform, request) || _wait!(request.done)
     # With a window more or less, there may be something to watch, or no longer.
     (op === :create || op === :destroy) && _update_watch(platform)
@@ -766,7 +773,7 @@ function _stop_platform()
         end
     end
     _stop_watch(platform)
-    request = Request(:stop, "", 0, 0, nothing, C_NULL, nothing, C_NULL, C_NULL, 0, "", nothing, nothing, Waker())
+    request = Request(:stop)
     _dispatch!(platform, request) && return
     # Give the platform thread a moment to hand its windows back to the OS,
     # but never hold up process exit for it.
