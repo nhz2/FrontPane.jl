@@ -7,11 +7,17 @@
 # offsets are those of the 64-bit ABI, on which `long` and pointers are 8
 # bytes. Variadic functions are called with every argument passed as a
 # pointer-sized value, which is how the platforms Julia runs on pass them.
+#
+# The libraries are the system's copies, as with Wayland: the graphics driver
+# presents frames through the same `Display`, with the system's libX11, and
+# both must be one library. The system's libX11 also knows where this system
+# keeps its locale and compose tables, and its libXcursor where the cursor
+# themes are.
 
-const libX11 = Xorg_libX11_jll.libX11
-const libXcursor = Xorg_libXcursor_jll.libXcursor
-const libXi = Xorg_libXi_jll.libXi
-const libXext = Xorg_libXext_jll.libXext
+const libX11 = "libX11.so.6"
+const libXcursor = "libXcursor.so.1"
+const libXi = "libXi.so.6"
+const libXext = "libXext.so.6"
 
 # A 64-bit value as the Sync extension passes it.
 struct XSyncValue
