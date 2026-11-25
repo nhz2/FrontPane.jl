@@ -65,8 +65,13 @@ structures: `VkChain{H}(n)`, or what `@vklist` gives.
 
 The addresses in a chain are good for the call it is passed to. Where Vulkan
 keeps using what it was given after the call returns (a deferred operation),
-keep the chain alive until it is done. Do not pass the same chain to C from
-two threads at once: the addresses are written into it as it is passed.
+keep the chain alive until it is done.
+
+One chain can be passed from several threads at once: the addresses written
+into it as it is passed are the same every time, and are written atomically.
+As for any mutable object, what is not safe is changing it (`chain.field = x`)
+while another thread passes it, or two threads passing one that Vulkan
+writes its results into.
 """
 struct VkChain{H}
     data::Memory{UInt64}    # the structures and what they point at, then the patches
@@ -577,7 +582,9 @@ function Base.unsafe_convert(::Type{P}, c::_VkConvertedChain) where {P<:Ptr}
         patch = @inbounds data[i]
         where, target = Int(patch >> 32), Int(patch & 0xffffffff)
         (where + _VK_POINTER <= c.size && target <= c.size) || error("VkChain: a patch outside the chain")
-        unsafe_store!(Ptr{UInt}(base + where), UInt(base + target))
+        # Atomic, though plain on x86-64 and AArch64: two threads passing the
+        # same chain write the same addresses, and with this that is no race.
+        unsafe_store!(Ptr{UInt}(base + where), UInt(base + target), :monotonic)
     end
     return P(base)
 end

@@ -176,6 +176,21 @@ end
     @test @allocated(address(chain)) == 0                       # passing it costs nothing
 end
 
+@testset "one chain passed from several threads at once" begin
+    info = @vkstruct VkApplicationInfo(pApplicationName = "shared", apiVersion = 9)
+    seen = fetch.([Threads.@spawn begin
+        ok = true
+        for _ in 1:1000
+            with_pointer(Ptr{VkApplicationInfo}, info) do p
+                view = VkCView{VkApplicationInfo}(p)
+                ok &= view.pApplicationName == "shared" && view.apiVersion == 9
+            end
+        end
+        ok
+    end for _ in 1:4])
+    @test all(seen)
+end
+
 @testset "C's memory, and outputs" begin
     info = @vkstruct VkApplicationInfo(pApplicationName = "seen from C", apiVersion = 3)
     with_pointer(Ptr{VkApplicationInfo}, info) do p
