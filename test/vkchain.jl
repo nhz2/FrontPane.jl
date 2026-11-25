@@ -24,13 +24,30 @@ end
     @test VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT === UInt32(3)
     @test VK_ACCESS_2_SHADER_READ_BIT === UInt64(0x20)
     @test (@vkstruct VkImageViewCreateInfo(format = 43)).format === VK_FORMAT_R8G8B8A8_SRGB
-    # Features are found by name; `sType` is a UInt32 like a VkBool32, but not one.
+end
+
+@testset "VkBool32" begin
+    @test isprimitivetype(VkBool32) && sizeof(VkBool32) == 4 && !(VkBool32 <: Integer)
+    @test VkBool32(true) === VK_TRUE && VkBool32(false) === VK_FALSE
+    @test Bool(VK_TRUE) && !Bool(VK_FALSE)
+    @test sprint(show, VK_TRUE) == "VK_TRUE" && sprint(show, VK_FALSE) == "VK_FALSE"
+    @test VK_TRUE != VK_FALSE
+    @test convert(VkBool32, true) === VK_TRUE && convert(Bool, VK_FALSE) === false
+    @test VkPhysicalDeviceFeatures(ntuple(_ -> false, fieldcount(VkPhysicalDeviceFeatures))...).robustBufferAccess === VK_FALSE
+    @test_throws MethodError convert(VkBool32, 1)
+    @test_throws MethodError convert(UInt32, VK_TRUE)        # not taken where an integer is
+    @test VK_TRUE == 1 && 1 == VK_TRUE && VK_TRUE == true && VK_FALSE == 0 && VK_TRUE != 0
+    @test isequal(VK_TRUE, 1) && hash(VK_TRUE) == hash(1) == hash(true)
+    depth = @vkstruct VkPipelineDepthStencilStateCreateInfo(depthTestEnable = true)
+    @test depth.depthTestEnable === VK_TRUE && depth.depthWriteEnable === VK_FALSE
+    @test_throws MethodError @vkstruct VkPipelineDepthStencilStateCreateInfo(depthTestEnable = 1)
+    @test VkPhysicalDeviceFeatures(ntuple(_ -> VK_FALSE, fieldcount(VkPhysicalDeviceFeatures))...).samplerAnisotropy === VK_FALSE
+    # Features found by name, as the renderer does for its baseline.
     features = @vkstruct VkPhysicalDeviceFeatures2(pNext = VkPhysicalDeviceVulkan12Features())
     link = features[VkPhysicalDeviceVulkan12Features]
     OpenWindows._vk_set_bool!(link, :bufferDeviceAddress, true)
-    @test OpenWindows._vk_bool(link, :bufferDeviceAddress) && link.bufferDeviceAddress == VK_TRUE
+    @test OpenWindows._vk_bool(link, :bufferDeviceAddress) && link.bufferDeviceAddress === VK_TRUE
     @test_throws ArgumentError OpenWindows._vk_set_bool!(link, :sType, true)
-    @test_throws ArgumentError OpenWindows._vk_bool(link, :sType)
 end
 
 @testset "layouts" begin
@@ -125,7 +142,7 @@ end
     @test info.pVertexInputState.vertexAttributeDescriptionCount == 2
     @test info.pVertexInputState.pVertexAttributeDescriptions[2].offset == 4
     attachment = info.pColorBlendState.pAttachments[1]
-    @test attachment isa VkPipelineColorBlendAttachmentState && attachment.blendEnable == 1
+    @test attachment isa VkPipelineColorBlendAttachmentState && attachment.blendEnable === VK_TRUE
     @test info.basePipelineIndex == -1
     # A vector of chains built apart, whatever each holds, is of one type.
     writes = [@vkstruct(VkWriteDescriptorSet(descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
@@ -148,16 +165,16 @@ end
 @testset "pNext" begin
     features = @vkstruct VkPhysicalDeviceFeatures2(pNext = (
         VkPhysicalDeviceVulkan12Features(bufferDeviceAddress = true), VkPhysicalDeviceVulkan13Features()))
-    @test features[VkPhysicalDeviceVulkan12Features].bufferDeviceAddress == 1
-    @test features[VkPhysicalDeviceVulkan13Features].synchronization2 == 0
+    @test features[VkPhysicalDeviceVulkan12Features].bufferDeviceAddress === VK_TRUE
+    @test features[VkPhysicalDeviceVulkan13Features].synchronization2 === VK_FALSE
     @test_throws KeyError features[VkPhysicalDeviceVulkan11Features]
     @test_throws ArgumentError features.pNext                  # read through `features[...]`
     features[VkPhysicalDeviceVulkan13Features].synchronization2 = true
-    @test features[VkPhysicalDeviceVulkan13Features].synchronization2 == 1
+    @test features[VkPhysicalDeviceVulkan13Features].synchronization2 === VK_TRUE
     # A link built apart, and one chained to it: the order is kept.
     link = @vkstruct VkPhysicalDeviceVulkan11Features(multiview = true)
     more = @vkstruct VkPhysicalDeviceFeatures2(pNext = (link, VkPhysicalDeviceVulkan12Features()))
-    @test more[VkPhysicalDeviceVulkan11Features].multiview == 1
+    @test more[VkPhysicalDeviceVulkan11Features].multiview === VK_TRUE
     @test more[VkPhysicalDeviceVulkan12Features] isa VkView{VkPhysicalDeviceVulkan12Features}
     # A structure that does not extend the head: when the macro expands, or
     # when the chain is built for one made apart.
@@ -172,7 +189,7 @@ end
 
 @testset "plain structures" begin
     @test (@vkstruct VkExtent2D(width = 3)) === VkExtent2D(3, 0)
-    @test (@vkstruct VkPhysicalDeviceFeatures(samplerAnisotropy = true)).samplerAnisotropy == 1
+    @test (@vkstruct VkPhysicalDeviceFeatures(samplerAnisotropy = true)).samplerAnisotropy === VK_TRUE
 end
 
 @testset "type stability and allocations" begin
@@ -183,7 +200,7 @@ end
     @test pass(false).pDepthAttachment === nothing
     features = @vkstruct VkPhysicalDeviceFeatures2(pNext = VkPhysicalDeviceVulkan12Features())
     read12(f) = f[VkPhysicalDeviceVulkan12Features].bufferDeviceAddress
-    @test @inferred(read12(features)) == 0
+    @test @inferred(read12(features)) === VK_FALSE
     barrier() = @vkstruct VkImageMemoryBarrier(srcAccessMask = VK_ACCESS_SHADER_READ_BIT,
         image = VkImage(C_NULL), subresourceRange = VkImageSubresourceRange(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1))
     barrier()

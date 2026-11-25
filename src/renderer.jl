@@ -506,7 +506,7 @@ const SINGLE_FEATURE_STRUCTURES = (
 )
 
 # Whether the feature `name` is set in a feature structure.
-_has_feature(features::T, name::Symbol) where {T} = getfield(features, Base.fieldindex(T, name))::VkBool32 != 0
+_has_feature(features::T, name::Symbol) where {T} = Bool(getfield(features, Base.fieldindex(T, name))::VkBool32)
 
 # The same structure with the feature `name` set.
 function _with_feature(features::T, name::Symbol) where {T}
@@ -514,7 +514,7 @@ function _with_feature(features::T, name::Symbol) where {T}
     converted = Base.cconvert(Ptr{T}, changed)
     GC.@preserve converted unsafe_store!(
         Ptr{VkBool32}(Base.unsafe_convert(Ptr{T}, converted) + fieldoffset(T, Base.fieldindex(T, name))),
-        VkBool32(VK_TRUE))
+        VK_TRUE)
     return changed[]
 end
 

@@ -315,7 +315,6 @@ end
 # A value for a member that is not a pointer.
 @inline _vk_field(::Type{T}, value::T) where {T} = value
 @inline _vk_field(::Type{T}, value) where {T} = convert(T, value)
-@inline _vk_field(::Type{T}, value::Bool) where {T<:Integer} = T(value)
 # Text for a fixed-size array of `char`, with a NUL after it.
 function _vk_field(::Type{NTuple{N,Cchar}}, text::AbstractString) where {N}
     bytes = codeunits(String(text))
@@ -711,15 +710,13 @@ _vk_read_at(v::VkView, target::Int, ::Type{T}, ::Val{2}, n::Int) where {T<:VkStr
     return :(_vk_store!(v, getfield(v, :offset) + $(m.offset), _vk_field($(m.type), value)); value)
 end
 
-# For a field whose name is only known while running: a feature, which is a
-# `VkBool32`. That is a `UInt32`, as `sType` is, so `sType` is ruled out by name.
-_vk_is_feature(m::LibVulkan.VkMember, name::Symbol) =
-    m.name === name && name !== :sType && m.pointers == 0 && m.type === VkBool32
+# For a field whose name is only known while running: a feature, which is a `VkBool32`.
+_vk_is_feature(m::LibVulkan.VkMember, name::Symbol) = m.name === name && m.pointers == 0 && m.type === VkBool32
 
 function _vk_bool(v::VkView{T}, name::Symbol) where {T}
     for m in LibVulkan.members(T)
         _vk_is_feature(m, name) &&
-            return _vk_load(v, getfield(v, :offset) + m.offset, VkBool32) != 0
+            return Bool(_vk_load(v, getfield(v, :offset) + m.offset, VkBool32))
     end
     throw(ArgumentError("`$(nameof(T))` has no feature `$name`"))
 end
