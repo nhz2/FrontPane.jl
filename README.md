@@ -667,10 +667,8 @@ devices = @vklist VkPhysicalDevice vkEnumeratePhysicalDevices(window, window.ins
   `UInt32`, `VkResult` an `Int32`, and 64-bit flags such as `VkAccessFlags2`
   are `UInt64`. Bits combine with `|` and are tested with `&`:
   `properties.propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT != 0`.
-- **`VkBool32`**, Vulkan's boolean: a 32-bit type of its own, `VK_TRUE` or
-  `VK_FALSE`, not an integer. It converts to and from `Bool`, so `true` can be
-  given for one, and `Bool(features.samplerAnisotropy)` reads one. Like `Bool`,
-  it is equal to integers by value: `VK_TRUE == 1`.
+  `VkBool32` is a `UInt32` too, `VK_TRUE` or `VK_FALSE`: `true` can be given
+  for one, and one is read as `== VK_TRUE`.
 - **Plain structures**, with no pointers and no `sType` (`VkExtent2D`,
   `VkViewport`, `VkPhysicalDeviceFeatures`): ordinary Julia structs. Pass one
   where Vulkan takes a pointer to it as `Ref(x)`, as for any value. Names that

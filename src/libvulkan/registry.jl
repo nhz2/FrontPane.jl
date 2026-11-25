@@ -309,7 +309,7 @@ end
 function _define_scalars!(g::Generator)
     r = g.r
     for name in sort!(collect(g.needed))
-        (_named(name) && !(name in g.defined)) || continue
+        _named(name) || continue
         t = r.types[name]
         haskey(t.attributes, "alias") && continue
         category = attribute(t, "category")
@@ -673,9 +673,7 @@ function generate!(mod::Module, paths::Vector{String})
     for (name, value) in r.constants
         value isa Alias || (constants[name] = value)
     end
-    # Defined by hand in LibVulkan, before this runs.
-    by_hand = Set(["VkBool32", "VK_TRUE", "VK_FALSE"])
-    g = Generator(mod, r, _needed_types(r), constants, by_hand, Symbol[])
+    g = Generator(mod, r, _needed_types(r), constants, Set{String}(), Symbol[])
     _define_scalars!(g)
     _define_enums!(g)
     _define_constants!(g)

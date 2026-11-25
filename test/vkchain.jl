@@ -27,21 +27,10 @@ end
 end
 
 @testset "VkBool32" begin
-    @test isprimitivetype(VkBool32) && sizeof(VkBool32) == 4 && !(VkBool32 <: Integer)
-    @test VkBool32(true) === VK_TRUE && VkBool32(false) === VK_FALSE
-    @test Bool(VK_TRUE) && !Bool(VK_FALSE)
-    @test sprint(show, VK_TRUE) == "VK_TRUE" && sprint(show, VK_FALSE) == "VK_FALSE"
-    @test VK_TRUE != VK_FALSE
-    @test convert(VkBool32, true) === VK_TRUE && convert(Bool, VK_FALSE) === false
-    @test VkPhysicalDeviceFeatures(ntuple(_ -> false, fieldcount(VkPhysicalDeviceFeatures))...).robustBufferAccess === VK_FALSE
-    @test_throws MethodError convert(VkBool32, 1)
-    @test_throws MethodError convert(UInt32, VK_TRUE)        # not taken where an integer is
-    @test VK_TRUE == 1 && 1 == VK_TRUE && VK_TRUE == true && VK_FALSE == 0 && VK_TRUE != 0
-    @test isequal(VK_TRUE, 1) && hash(VK_TRUE) == hash(1) == hash(true)
+    @test VkBool32 === UInt32 && VK_TRUE === 0x00000001 && VK_FALSE === 0x00000000
     depth = @vkstruct VkPipelineDepthStencilStateCreateInfo(depthTestEnable = true)
     @test depth.depthTestEnable === VK_TRUE && depth.depthWriteEnable === VK_FALSE
-    @test_throws MethodError @vkstruct VkPipelineDepthStencilStateCreateInfo(depthTestEnable = 1)
-    @test VkPhysicalDeviceFeatures(ntuple(_ -> VK_FALSE, fieldcount(VkPhysicalDeviceFeatures))...).samplerAnisotropy === VK_FALSE
+    @test VkPhysicalDeviceFeatures(ntuple(_ -> false, fieldcount(VkPhysicalDeviceFeatures))...).robustBufferAccess === VK_FALSE
 end
 
 @testset "layouts" begin

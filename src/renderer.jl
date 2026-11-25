@@ -514,7 +514,7 @@ const SINGLE_FEATURE_STRUCTURES = (
 # call is written out, a field at a time: splatting all 55 into it cannot be
 # compiled ahead of time (`juliac --trim`).
 @generated function _either(a::VkPhysicalDeviceFeatures, b::VkPhysicalDeviceFeatures)
-    fields = (:(Bool(getfield(a, $i)) | Bool(getfield(b, $i))) for i in 1:fieldcount(VkPhysicalDeviceFeatures))
+    fields = (:(getfield(a, $i) | getfield(b, $i)) for i in 1:fieldcount(VkPhysicalDeviceFeatures))
     return :(VkPhysicalDeviceFeatures($(fields...)))
 end
 
@@ -529,7 +529,7 @@ function _baseline_missing(vk, physical_device::VkPhysicalDevice)
     vkGetPhysicalDeviceFeatures2(vk, physical_device, features)
     basic = features.features
     for i in 1:fieldcount(VkPhysicalDeviceFeatures)
-        Bool(getfield(BASELINE_10, i)) && !Bool(getfield(basic, i)) &&
+        getfield(BASELINE_10, i) == VK_TRUE && getfield(basic, i) != VK_TRUE &&
             push!(missing_features, String(fieldname(VkPhysicalDeviceFeatures, i)))
     end
     features12 = features[VkPhysicalDeviceVulkan12Features]

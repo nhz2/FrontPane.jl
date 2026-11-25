@@ -274,7 +274,6 @@ const ZEROS_16 = Tuple(zeros(UInt8, 16))
 @inline _vk_zero(::Type{T}) where {T<:Union{Integer,AbstractFloat}} = zero(T)
 @inline _vk_zero(::Type{T}) where {T<:Ptr} = T(0)
 @inline _vk_zero(::Type{T}) where {T<:VkHandle} = T(C_NULL)
-@inline _vk_zero(::Type{VkBool32}) = VK_FALSE
 @inline _vk_zero(::Type{NTuple{N,T}}) where {N,T} = ntuple(_ -> _vk_zero(T), Val(N))
 function _vk_zero(::Type{T}) where {T}
     isbitstype(T) || throw(ArgumentError("cannot make a zeroed value of this type"))

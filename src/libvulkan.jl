@@ -21,8 +21,8 @@ Its types come in four kinds:
 - **Enumerations and flags**, such as `VkFormat` and `VkBufferUsageFlags`:
   integer types (`UInt32`, or `Int32` for `VkResult`; `UInt64` for 64-bit
   flags), with their values as integer constants, as in C.
-- **`VkBool32`**, Vulkan's boolean, a 32-bit type of its own: see
-  [`VkBool32`](@ref LibVulkan.VkBool32).
+- **`VkBool32`**, Vulkan's boolean: a `UInt32`, `VK_TRUE` or `VK_FALSE`, as
+  in C.
 - **Plain structures**, such as `VkExtent2D`, with no pointers and no `sType`:
   ordinary Julia structs with the layout of the C ones.
 - **Structures that point at things or are chained**, such as
@@ -57,34 +57,6 @@ Whether `handle` is a null handle, such as `VkBuffer(C_NULL)`.
 isnull(h::VkHandle) = getfield(h, :handle) == C_NULL
 
 Base.show(io::IO, h::VkHandle) = print(io, nameof(typeof(h)), "(", getfield(h, :handle), ")")
-
-"""
-    LibVulkan.VkBool32
-
-Vulkan's boolean: 32 bits, `VK_TRUE` or `VK_FALSE`. A type of its own, not an
-integer: `VkBool32(true)` makes one, `Bool(x)` reads one, and the two convert
-to each other, so a `Bool` can be given wherever a `VkBool32` is taken. Like
-`Bool`, it is equal to integers by value: `VK_TRUE == 1 == true`.
-"""
-primitive type VkBool32 32 end
-
-VkBool32(x::Bool) = Core.Intrinsics.bitcast(VkBool32, UInt32(x))
-Base.Bool(x::VkBool32) = Core.Intrinsics.bitcast(UInt32, x) != 0
-Base.convert(::Type{VkBool32}, x::Bool) = VkBool32(x)
-Base.convert(::Type{Bool}, x::VkBool32) = Bool(x)
-# Equal to integers by value, as `Bool` is (`VK_TRUE == 1 == true`), and hashed to match.
-Base.:(==)(a::VkBool32, b::Integer) = Core.Intrinsics.bitcast(UInt32, a) == b
-Base.:(==)(a::Integer, b::VkBool32) = b == a
-Base.hash(x::VkBool32, h::UInt) = hash(Core.Intrinsics.bitcast(UInt32, x), h)
-
-"The `VkBool32` that is true."
-const VK_TRUE = VkBool32(true)
-"The `VkBool32` that is false."
-const VK_FALSE = VkBool32(false)
-
-Base.show(io::IO, x::VkBool32) =
-    x === VK_TRUE ? print(io, "VK_TRUE") : x === VK_FALSE ? print(io, "VK_FALSE") :
-    print(io, "VkBool32(", Core.Intrinsics.bitcast(UInt32, x), ")")
 
 """
     LibVulkan.VkStructure
@@ -209,7 +181,7 @@ returns, and its parameters' names and types.
 """
 COMMANDS
 
-export VkHandle, VkStructure, isnull, VkBool32, VK_TRUE, VK_FALSE
+export VkHandle, VkStructure, isnull
 for name in _NAMES
     @eval export $name
 end
