@@ -18,7 +18,9 @@ Its types come in four kinds:
 - **Handles**, such as `VkBuffer` and `VkDevice`: a struct of its own for each
   kind of object, around the driver's `Ptr{Cvoid}`. `VkBuffer(C_NULL)` is a
   null handle.
-- **Enumerations**, such as `VkFormat`: see [`VkEnum`](@ref LibVulkan.VkEnum).
+- **Enumerations and flags**, such as `VkFormat` and `VkBufferUsageFlags`:
+  integer types (`UInt32`, or `Int32` for `VkResult`; `UInt64` for 64-bit
+  flags), with their values as integer constants, as in C.
 - **Plain structures**, such as `VkExtent2D`, with no pointers and no `sType`:
   ordinary Julia structs with the layout of the C ones.
 - **Structures that point at things or are chained**, such as
@@ -132,7 +134,6 @@ registry's `structextends`. Empty for a structure that extends none.
 extends(::Type) = ()
 
 
-include("libvulkan/enums.jl")
 include("libvulkan/xml.jl")
 include("libvulkan/registry.jl")
 
@@ -178,7 +179,7 @@ returns, and its parameters' names and types.
 """
 COMMANDS
 
-export VkEnum, VkHandle, VkStructure, isnull
+export VkHandle, VkStructure, isnull
 for name in _NAMES
     @eval export $name
 end

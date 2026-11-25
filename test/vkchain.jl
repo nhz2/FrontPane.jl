@@ -17,6 +17,22 @@
     @test sprint(show, VkBuffer(Ptr{Cvoid}(UInt(0x10)))) == "VkBuffer(Ptr{Nothing}(0x0000000000000010))"
 end
 
+@testset "enumerations and flags are integers" begin
+    @test VkFormat === UInt32 && VK_FORMAT_R8G8B8A8_SRGB === UInt32(43)
+    @test VkResult === Int32 && VK_ERROR_DEVICE_LOST === Int32(-4)
+    @test VkBufferUsageFlags === UInt32 && VkAccessFlags2 === UInt64
+    @test VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT === UInt32(3)
+    @test VK_ACCESS_2_SHADER_READ_BIT === UInt64(0x20)
+    @test (@vkstruct VkImageViewCreateInfo(format = 43)).format === VK_FORMAT_R8G8B8A8_SRGB
+    # Features are found by name; `sType` is a UInt32 like a VkBool32, but not one.
+    features = @vkstruct VkPhysicalDeviceFeatures2(pNext = VkPhysicalDeviceVulkan12Features())
+    link = features[VkPhysicalDeviceVulkan12Features]
+    OpenWindows._vk_set_bool!(link, :bufferDeviceAddress, true)
+    @test OpenWindows._vk_bool(link, :bufferDeviceAddress) && link.bufferDeviceAddress == VK_TRUE
+    @test_throws ArgumentError OpenWindows._vk_set_bool!(link, :sType, true)
+    @test_throws ArgumentError OpenWindows._vk_bool(link, :sType)
+end
+
 @testset "layouts" begin
     L = OpenWindows.LibVulkan
     # Sizes from the C header, on 64-bit systems.

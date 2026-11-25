@@ -213,7 +213,6 @@ end
 # Small helpers.
 
 _flags(flags::Integer) = UInt32(flags)
-_flags(flags::VkEnum) = UInt32(flags)
 
 function _memory_type(vk, physical_device::VkPhysicalDevice, type_bits::Integer, flags)
     wanted = _flags(flags)

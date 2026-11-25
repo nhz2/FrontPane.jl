@@ -22,6 +22,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Each Vulkan handle is a type of its own, a struct around the driver's
   pointer: a `VkImage` given where a `VkBuffer` belongs is an error. A null
   handle is written `VkBuffer(C_NULL)`, and `isnull(handle)` tells one.
+- Vulkan's enumerations and flags are integers, as in C, and their values are
+  integer constants: `VkFormat` is `UInt32`, `VkResult` is `Int32`, and 64-bit
+  flags such as `VkAccessFlags2` are `UInt64`.
 - Vulkan structures that point at anything or have an `sType` are abstract
   types with no Julia values, laid out by `@vkstruct`. It returns an
   `OpenWindows.VkChain`: the structure, everything it points at and the

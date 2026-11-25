@@ -367,14 +367,12 @@ function _define_enums!(g::Generator)
                 v isa Alias || _define!(g, n, :(const $(Symbol(n)) = $(UInt64(v))))
             end
         else
+            # An enumeration is a 32-bit integer and its values are constants,
+            # as in C: signed if any value is negative.
             B = any(p -> p.second isa Integer && p.second < 0, values) ? Int32 : UInt32
-            pairs = [(Symbol(n), B(v)) for (n, v) in values if !(v isa Alias)]
-            _define!(g, name, Expr(:toplevel,
-                :(primitive type $T <: VkEnum{$B} 32 end),
-                :($T(x::Integer) = Core.Intrinsics.bitcast($T, convert($B, x))),
-                :(value_names(::Type{$T}) = $(Tuple(pairs)))))
-            for (n, v) in pairs
-                _define!(g, n, :(const $n = $T($v)))
+            _define!(g, name, :(const $T = $B))
+            for (n, v) in values
+                v isa Alias || _define!(g, n, :(const $(Symbol(n)) = $(B(v))))
             end
         end
         for (n, v) in values

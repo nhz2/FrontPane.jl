@@ -662,11 +662,13 @@ devices = @vklist VkPhysicalDevice vkEnumeratePhysicalDevices(window, window.ins
   driver's pointer. `VkBuffer(C_NULL)` is a null one, `isnull(handle)` tells
   whether a handle is null, and a `VkImage` given where a `VkBuffer` belongs
   is an error.
-- **Enumerations**, `VkFormat` and the rest, with their values as constants.
-  Bits combine with `|` into an integer, which is what `Flags` fields hold:
+- **Enumerations and flags**, `VkFormat`, `VkBufferUsageFlags` and the rest:
+  integers, as in C, with their values as integer constants. `VkFormat` is a
+  `UInt32`, `VkResult` an `Int32`, and 64-bit flags such as `VkAccessFlags2`
+  are `UInt64`. Bits combine with `|` and are tested with `&`:
   `properties.propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT != 0`.
-  `VkBool32` is a `UInt32`: `true` can be given for one, and one is read as
-  `!= 0` or `== VK_TRUE`.
+  `VkBool32` is a `UInt32` too: `true` can be given for one, and one is read
+  as `!= 0` or `== VK_TRUE`.
 - **Plain structures**, with no pointers and no `sType` (`VkExtent2D`,
   `VkViewport`, `VkPhysicalDeviceFeatures`): ordinary Julia structs. Pass one
   where Vulkan takes a pointer to it as `Ref(x)`, as for any value. Names that

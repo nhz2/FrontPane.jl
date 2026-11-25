@@ -711,17 +711,21 @@ _vk_read_at(v::VkView, target::Int, ::Type{T}, ::Val{2}, n::Int) where {T<:VkStr
     return :(_vk_store!(v, getfield(v, :offset) + $(m.offset), _vk_field($(m.type), value)); value)
 end
 
-# For a field whose name is only known while running: a feature, which is a `VkBool32`.
+# For a field whose name is only known while running: a feature, which is a
+# `VkBool32`. That is a `UInt32`, as `sType` is, so `sType` is ruled out by name.
+_vk_is_feature(m::LibVulkan.VkMember, name::Symbol) =
+    m.name === name && name !== :sType && m.pointers == 0 && m.type === VkBool32
+
 function _vk_bool(v::VkView{T}, name::Symbol) where {T}
     for m in LibVulkan.members(T)
-        m.name === name && m.pointers == 0 && m.type === VkBool32 &&
+        _vk_is_feature(m, name) &&
             return _vk_load(v, getfield(v, :offset) + m.offset, VkBool32) != 0
     end
     throw(ArgumentError("`$(nameof(T))` has no feature `$name`"))
 end
 function _vk_set_bool!(v::VkView{T}, name::Symbol, value::Bool) where {T}
     for m in LibVulkan.members(T)
-        if m.name === name && m.pointers == 0 && m.type === VkBool32
+        if _vk_is_feature(m, name)
             _vk_store!(v, getfield(v, :offset) + m.offset, VkBool32(value))
             return v
         end
@@ -927,7 +931,7 @@ end
 
 # A bit field's value, shifted into place in the integer of type `T` that stores it.
 function _vk_bits(::Type{T}, name::Symbol, value, shift::Int, width::Int) where {T<:Integer}
-    v = convert(UInt64, value isa VkEnum ? Integer(value) : value)
+    v = convert(UInt64, value)
     v < (UInt64(1) << width) || throw(ArgumentError("`$name` is $width bits; $value does not fit"))
     return T(v) << shift
 end

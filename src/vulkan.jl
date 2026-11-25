@@ -50,7 +50,6 @@ function vulkan_result_name(code::Integer)
     code == -1000069000 && return "VK_ERROR_OUT_OF_POOL_MEMORY"
     return string("VkResult ", Int(code))
 end
-vulkan_result_name(code::VkResult) = vulkan_result_name(Int32(code))
 
 @noinline _vk_fail(name::String, code::VkResult) =
     error(string("Vulkan: ", name, " failed with ", vulkan_result_name(code)))
@@ -275,7 +274,6 @@ const ZEROS_16 = Tuple(zeros(UInt8, 16))
 @inline _vk_zero(::Type{T}) where {T<:Union{Integer,AbstractFloat}} = zero(T)
 @inline _vk_zero(::Type{T}) where {T<:Ptr} = T(0)
 @inline _vk_zero(::Type{T}) where {T<:VkHandle} = T(C_NULL)
-@inline _vk_zero(::Type{T}) where {B,T<:VkEnum{B}} = reinterpret(T, zero(B))
 @inline _vk_zero(::Type{NTuple{N,T}}) where {N,T} = ntuple(_ -> _vk_zero(T), Val(N))
 function _vk_zero(::Type{T}) where {T}
     isbitstype(T) || throw(ArgumentError("cannot make a zeroed value of this type"))
