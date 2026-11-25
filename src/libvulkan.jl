@@ -3,7 +3,7 @@
 
 Vulkan's C API in Julia, with the names of the C header: its structures,
 enumerations, constants and functions. It is made from Vulkan's registry
-(`vk.xml` from `Vulkan_Headers_jll`) when OpenWindows is precompiled.
+(`vk.xml` from Vulkan-Headers) when OpenWindows is precompiled.
 
 A function takes, before its C arguments, the window whose driver the call
 goes to (see [`OpenWindows.VulkanFunctions`](@ref)):
@@ -37,7 +37,7 @@ together in a field named after all of them.
 """
 module LibVulkan
 
-using Vulkan_Headers_jll: Vulkan_Headers_jll
+using Artifacts: @artifact_str
 
 """
     LibVulkan.VkHandle
@@ -165,8 +165,12 @@ function _union_get(::Type{T}, data::D) where {T,D}
     return GC.@preserve bytes unsafe_load(Ptr{T}(Base.unsafe_convert(Ptr{D}, bytes)))
 end
 
-const REGISTRY = let xml = Vulkan_Headers_jll.vk_xml
-    [xml, joinpath(dirname(xml), "video.xml")]
+# The registry is the Vulkan_Headers artifact (see Artifacts.toml), the
+# archive Vulkan_Headers_jll is built from. That package is not used: it has
+# nothing but files, and it would bring Pkg, and with it libcurl, libgit2 and
+# OpenSSL, into every program built with OpenWindows.
+const REGISTRY = let registry = joinpath(artifact"Vulkan_Headers", "share", "vulkan", "registry")
+    [joinpath(registry, "vk.xml"), joinpath(registry, "video.xml")]
 end
 foreach(include_dependency, REGISTRY)
 

@@ -8,138 +8,150 @@ git-tree-sha1 = "593260a2736434f271a0f7eb6f9282b68cc0c4af"
     sha256 = "fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7"
     url = "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2"
 
-# Lavapipe, the software Vulkan driver of the Mesa project, version 26.2.4:
-# the archives that the Lavapipe_jll package is built from, one per kind of
-# machine. See src/drivers.jl for why they are listed here.
+# Lavapipe, the software Vulkan driver of the Mesa project, version 26.2.2,
+# built without window-system support: the archives that the
+# Lavapipe_headless_jll package (https://github.com/nhz2/Lavapipe_headless_jll.jl)
+# is built from, one per kind of machine. See src/drivers.jl for why they are
+# listed here.
 [[Lavapipe]]
 arch = "x86_64"
 cxxstring_abi = "cxx11"
-git-tree-sha1 = "ce0736f138c4cc72bbc51ce4d056afee7232cd84"
+git-tree-sha1 = "a571b35d03671f3677b5e646b664e0f5d5fd86bb"
 os = "windows"
 
     [[Lavapipe.download]]
-    sha256 = "fb6f303c6e8f9e3bc41b24843e17cfa3105cfe8e95c826d083f51aad978f9717"
-    url = "https://github.com/JuliaBinaryWrappers/Lavapipe_jll.jl/releases/download/Lavapipe-v26.2.4+0/Lavapipe.v26.2.4.x86_64-w64-mingw32-cxx11.tar.gz"
+    sha256 = "8d4138a2e40dda462a9ba6f6e61998d6ebd330cac98fce7cdfad976c4eb119de"
+    url = "https://github.com/nhz2/Lavapipe_headless_jll.jl/releases/download/Lavapipe_headless-v26.2.2+0/Lavapipe_headless.v26.2.2.x86_64-w64-mingw32-cxx11.tar.gz"
 [[Lavapipe]]
 arch = "aarch64"
-git-tree-sha1 = "b95f2c12758d2a6388998184f29cd8c7578f27e4"
+git-tree-sha1 = "be9dc8f64868bd30dea0b99a47b325fc99efec21"
 os = "macos"
 
     [[Lavapipe.download]]
-    sha256 = "9f4ede7f774f5f3fc63400ad65fdff9e3640b7e99f29666e7eebe7ddcb1fa839"
-    url = "https://github.com/JuliaBinaryWrappers/Lavapipe_jll.jl/releases/download/Lavapipe-v26.2.4+0/Lavapipe.v26.2.4.aarch64-apple-darwin.tar.gz"
+    sha256 = "f26eeda5a1cfe8074d6fdf5c9b13bc4394001ad1a913779d260c702c0dc249b4"
+    url = "https://github.com/nhz2/Lavapipe_headless_jll.jl/releases/download/Lavapipe_headless-v26.2.2+0/Lavapipe_headless.v26.2.2.aarch64-apple-darwin.tar.gz"
 [[Lavapipe]]
 arch = "aarch64"
 cxxstring_abi = "cxx11"
-git-tree-sha1 = "3dc82140a58a9e4122c39a1517b20913f67b5a3d"
+git-tree-sha1 = "b4faf0e9060432c98b9d3c0aa92e4c6c143bd47a"
 libc = "glibc"
 os = "linux"
 
     [[Lavapipe.download]]
-    sha256 = "8980751f9234c0f9e8af97385944715f4676b2989ecaef0d206d09de684d6cc8"
-    url = "https://github.com/JuliaBinaryWrappers/Lavapipe_jll.jl/releases/download/Lavapipe-v26.2.4+0/Lavapipe.v26.2.4.aarch64-linux-gnu-cxx11.tar.gz"
+    sha256 = "a66f8c41e31fbff933ec4b010567b580ef3269dfe1d48eac62e287a046d0a66a"
+    url = "https://github.com/nhz2/Lavapipe_headless_jll.jl/releases/download/Lavapipe_headless-v26.2.2+0/Lavapipe_headless.v26.2.2.aarch64-linux-gnu-cxx11.tar.gz"
 [[Lavapipe]]
 arch = "aarch64"
 cxxstring_abi = "cxx11"
-git-tree-sha1 = "ffc4741a62cc0365ff05aeff4f4550dc5dbeb3e4"
+git-tree-sha1 = "d5ccee5550578243d9201430e08eb574c6d561b9"
 libc = "musl"
 os = "linux"
 
     [[Lavapipe.download]]
-    sha256 = "d1064b413af1bd23c87dca1a681ec19a5a3a25c7158e48bf814b54e2a24577fb"
-    url = "https://github.com/JuliaBinaryWrappers/Lavapipe_jll.jl/releases/download/Lavapipe-v26.2.4+0/Lavapipe.v26.2.4.aarch64-linux-musl-cxx11.tar.gz"
+    sha256 = "825ed22b34ae16c2c55687946dd69d2e710227922677deda948896fce1ee42b0"
+    url = "https://github.com/nhz2/Lavapipe_headless_jll.jl/releases/download/Lavapipe_headless-v26.2.2+0/Lavapipe_headless.v26.2.2.aarch64-linux-musl-cxx11.tar.gz"
 [[Lavapipe]]
 arch = "armv6l"
 call_abi = "eabihf"
 cxxstring_abi = "cxx11"
-git-tree-sha1 = "bad923e8272db43a9eb1458b67e4a4634fe4e244"
+git-tree-sha1 = "6d0f818f6142f3ded1cf3b68f7733dcfdf3673e6"
 libc = "glibc"
 os = "linux"
 
     [[Lavapipe.download]]
-    sha256 = "7c6b17c52ba8c15c070e7addfe7c0a1907e99f2bf93d20a1bb6b93f5d10e08ef"
-    url = "https://github.com/JuliaBinaryWrappers/Lavapipe_jll.jl/releases/download/Lavapipe-v26.2.4+0/Lavapipe.v26.2.4.armv6l-linux-gnueabihf-cxx11.tar.gz"
+    sha256 = "433082e43dbc5276c473366a2e5d2ffec1246319d5967091f8dbd274ae2fd618"
+    url = "https://github.com/nhz2/Lavapipe_headless_jll.jl/releases/download/Lavapipe_headless-v26.2.2+0/Lavapipe_headless.v26.2.2.armv6l-linux-gnueabihf-cxx11.tar.gz"
 [[Lavapipe]]
 arch = "armv6l"
 call_abi = "eabihf"
 cxxstring_abi = "cxx11"
-git-tree-sha1 = "51473304d936eb6d13a111558da8c46ba333129a"
+git-tree-sha1 = "7665a1d2d59d1a57fcf94584b3e4e74ee155e438"
 libc = "musl"
 os = "linux"
 
     [[Lavapipe.download]]
-    sha256 = "27facae4d4504d78faea5f3d5701f0041ca871727d0cece871bf0eaa818be428"
-    url = "https://github.com/JuliaBinaryWrappers/Lavapipe_jll.jl/releases/download/Lavapipe-v26.2.4+0/Lavapipe.v26.2.4.armv6l-linux-musleabihf-cxx11.tar.gz"
+    sha256 = "94ffbc98d1f7e4d9093c2a367ae623af58a9ffacc567d1278abb7365dbd10b59"
+    url = "https://github.com/nhz2/Lavapipe_headless_jll.jl/releases/download/Lavapipe_headless-v26.2.2+0/Lavapipe_headless.v26.2.2.armv6l-linux-musleabihf-cxx11.tar.gz"
 [[Lavapipe]]
 arch = "armv7l"
 call_abi = "eabihf"
 cxxstring_abi = "cxx11"
-git-tree-sha1 = "6062dd131a8f3512ac3de026906b65521a64c21e"
+git-tree-sha1 = "8a4553698958afae0ce708e449117109110d7e77"
 libc = "glibc"
 os = "linux"
 
     [[Lavapipe.download]]
-    sha256 = "fb426919fcaafa67aa47d7249fd6e4a61e3425abaa3877b8065e2078cc59de91"
-    url = "https://github.com/JuliaBinaryWrappers/Lavapipe_jll.jl/releases/download/Lavapipe-v26.2.4+0/Lavapipe.v26.2.4.armv7l-linux-gnueabihf-cxx11.tar.gz"
+    sha256 = "afe8fe5f1d3d2ee58097bb8f0b73628755d6d7302c26b4a7191caade29a3b133"
+    url = "https://github.com/nhz2/Lavapipe_headless_jll.jl/releases/download/Lavapipe_headless-v26.2.2+0/Lavapipe_headless.v26.2.2.armv7l-linux-gnueabihf-cxx11.tar.gz"
 [[Lavapipe]]
 arch = "armv7l"
 call_abi = "eabihf"
 cxxstring_abi = "cxx11"
-git-tree-sha1 = "51712a32b9d0d548a436038a728621b8485d5315"
+git-tree-sha1 = "5ea83f4b54e3a92b82db506147da8c5e75b664d7"
 libc = "musl"
 os = "linux"
 
     [[Lavapipe.download]]
-    sha256 = "97c13889ae7e92216b8f639bfef3ee46cb44b739020d2dce971d26725bd53213"
-    url = "https://github.com/JuliaBinaryWrappers/Lavapipe_jll.jl/releases/download/Lavapipe-v26.2.4+0/Lavapipe.v26.2.4.armv7l-linux-musleabihf-cxx11.tar.gz"
+    sha256 = "b5aa7ce5351c0f7f80f59ce1a6cac4d087c5f4025b2de77cfcafb94054d8036f"
+    url = "https://github.com/nhz2/Lavapipe_headless_jll.jl/releases/download/Lavapipe_headless-v26.2.2+0/Lavapipe_headless.v26.2.2.armv7l-linux-musleabihf-cxx11.tar.gz"
 [[Lavapipe]]
 arch = "i686"
 cxxstring_abi = "cxx11"
-git-tree-sha1 = "6b63ddff21b27b7acc92cae5ef399cf8fdddeb8a"
+git-tree-sha1 = "dab2e3646e805d91e630b59b68c01bd6fb9c0b37"
 libc = "glibc"
 os = "linux"
 
     [[Lavapipe.download]]
-    sha256 = "dfb74b408d9aebba4b92c99c5698d0c6f74083860967486190ace7044fb8938a"
-    url = "https://github.com/JuliaBinaryWrappers/Lavapipe_jll.jl/releases/download/Lavapipe-v26.2.4+0/Lavapipe.v26.2.4.i686-linux-gnu-cxx11.tar.gz"
+    sha256 = "afda32acdceb7f1ddbfc4ba1e343fbd7886640a06e791bc4c9ae4a6100e83eac"
+    url = "https://github.com/nhz2/Lavapipe_headless_jll.jl/releases/download/Lavapipe_headless-v26.2.2+0/Lavapipe_headless.v26.2.2.i686-linux-gnu-cxx11.tar.gz"
 [[Lavapipe]]
 arch = "powerpc64le"
 cxxstring_abi = "cxx11"
-git-tree-sha1 = "da1443380e7750e59f51e5c3f5dca6a326d75578"
+git-tree-sha1 = "56a1c16d19a92f4fb461a87a1c60fdf26f195642"
 libc = "glibc"
 os = "linux"
 
     [[Lavapipe.download]]
-    sha256 = "2911ce332f5ef4ddc6ebc81e87ff809c5b78821263fd2103d4e1aced18e2a4b0"
-    url = "https://github.com/JuliaBinaryWrappers/Lavapipe_jll.jl/releases/download/Lavapipe-v26.2.4+0/Lavapipe.v26.2.4.powerpc64le-linux-gnu-cxx11.tar.gz"
+    sha256 = "11cf8aa2ce64889d3524d0d7a81d7d5f66e69e80b8a4aa0bee199678976c5426"
+    url = "https://github.com/nhz2/Lavapipe_headless_jll.jl/releases/download/Lavapipe_headless-v26.2.2+0/Lavapipe_headless.v26.2.2.powerpc64le-linux-gnu-cxx11.tar.gz"
 [[Lavapipe]]
 arch = "x86_64"
-git-tree-sha1 = "7250139fbcaae371f523201c19dd8fc2b0cbd4da"
+git-tree-sha1 = "df0047db6d35014a0d19705605e8edb4f447baa2"
 os = "macos"
 
     [[Lavapipe.download]]
-    sha256 = "0e31ca77397fc6492a18bf8409e194450923d601e716ed5b221873130e36a6a7"
-    url = "https://github.com/JuliaBinaryWrappers/Lavapipe_jll.jl/releases/download/Lavapipe-v26.2.4+0/Lavapipe.v26.2.4.x86_64-apple-darwin.tar.gz"
+    sha256 = "314bad21b92a93c56f144d9388ccbc1f9d39e0d2792ab15d4435f81ef1da4c45"
+    url = "https://github.com/nhz2/Lavapipe_headless_jll.jl/releases/download/Lavapipe_headless-v26.2.2+0/Lavapipe_headless.v26.2.2.x86_64-apple-darwin.tar.gz"
 [[Lavapipe]]
 arch = "x86_64"
 cxxstring_abi = "cxx11"
-git-tree-sha1 = "5e2334355b95594f21e9fdfc7e2f8f6e15dd2eb6"
+git-tree-sha1 = "d30a52528454b81caf9a55e02e3cc5d76fa26e22"
 libc = "glibc"
 os = "linux"
 
     [[Lavapipe.download]]
-    sha256 = "ddee47d90670255769bc900abd7293c34f109f7c6234d8cee226b6c279e12a56"
-    url = "https://github.com/JuliaBinaryWrappers/Lavapipe_jll.jl/releases/download/Lavapipe-v26.2.4+0/Lavapipe.v26.2.4.x86_64-linux-gnu-cxx11.tar.gz"
+    sha256 = "afd650da9710133c7d976fd9d2d067420fa9f4128800a5b5a19b435d52260a9a"
+    url = "https://github.com/nhz2/Lavapipe_headless_jll.jl/releases/download/Lavapipe_headless-v26.2.2+0/Lavapipe_headless.v26.2.2.x86_64-linux-gnu-cxx11.tar.gz"
 [[Lavapipe]]
 arch = "x86_64"
 cxxstring_abi = "cxx11"
-git-tree-sha1 = "76af04856d8845accc7d5061de526816d0b8c086"
+git-tree-sha1 = "9326cb34c6475ff3ff07a086eac08da3010aa3c0"
 libc = "musl"
 os = "linux"
 
     [[Lavapipe.download]]
-    sha256 = "ea956615420895f31aec2ccbf258250c22db169a161d82731084f11c45bf1a0d"
-    url = "https://github.com/JuliaBinaryWrappers/Lavapipe_jll.jl/releases/download/Lavapipe-v26.2.4+0/Lavapipe.v26.2.4.x86_64-linux-musl-cxx11.tar.gz"
+    sha256 = "d0fcf573aac1584db207bc06ee3a4376b597b8cee08d695268f4e141730b29be"
+    url = "https://github.com/nhz2/Lavapipe_headless_jll.jl/releases/download/Lavapipe_headless-v26.2.2+0/Lavapipe_headless.v26.2.2.x86_64-linux-musl-cxx11.tar.gz"
+
+# Vulkan-Headers, version 1.4.321, for Vulkan's registry (vk.xml and
+# video.xml), read when OpenWindows is precompiled: the archive that the
+# Vulkan_Headers_jll package is built from. See src/libvulkan.jl.
+[Vulkan_Headers]
+git-tree-sha1 = "cc37117d9c7d0a0a58a7fb995e7c8907f9b121dd"
+
+    [[Vulkan_Headers.download]]
+    sha256 = "45d366f702f8c13160c0f9467a56885b4692a17a328c3e784d83cd26fcf870b4"
+    url = "https://github.com/JuliaBinaryWrappers/Vulkan_Headers_jll.jl/releases/download/Vulkan_Headers-v1.4.321+0/Vulkan_Headers.v1.4.321.any.tar.gz"
 
 # MoltenVK, the Vulkan driver for Apple GPUs, version 1.4.1: the archives that
 # the MoltenVK_jll package is built from.

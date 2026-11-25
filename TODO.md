@@ -1,1 +1,0 @@
-struct macro vs namedtuple?

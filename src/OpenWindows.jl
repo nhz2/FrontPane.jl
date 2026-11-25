@@ -26,18 +26,10 @@ using Base.ScopedValues: ScopedValue
 using Colors: Colors, Colorant, Color, TransparentColor, RGB, RGBA, HSV, Gray, gray, N0f8
 using Colors.FixedPointNumbers: Normed
 using FreeType: FreeType
-# Only the libraries of the window system in use are loaded. Loading a binary
-# package runs its start-up code and that of everything it depends on, which
-# a program should not pay for, or have compiled in, when it never uses it.
-#
 # Whether this system's windows are X11 or Wayland ones: Linux and the BSDs,
-# but not macOS, which `Sys.isbsd()` counts as a BSD.
+# but not macOS, which `Sys.isbsd()` counts as a BSD. Both use the system's
+# own libraries, which nothing loads until a window is opened.
 const X11_OR_WAYLAND = Sys.islinux() || (Sys.isbsd() && !Sys.isapple())
-@static if X11_OR_WAYLAND
-    using Xorg_libX11_jll: Xorg_libX11_jll
-    using Xorg_libXcursor_jll: Xorg_libXcursor_jll
-    using Xorg_libXi_jll: Xorg_libXi_jll
-end
 using FileWatching: FileWatching
 using glslang_jll: glslang_jll      # only while compiling code that has shaders in it
 using Libdl: Libdl

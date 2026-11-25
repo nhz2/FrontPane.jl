@@ -381,7 +381,6 @@ function _open_window(title::String, width::Int, height::Int, headless::Bool, so
                       device_extensions::Vector{String}, basic::Base.RefValue{VkPhysicalDeviceFeatures},
                       chain::Vector{_VkLink}, configure_device::F,
                       instance_extensions::Vector{String}, version::UInt32) where {F}
-    _prepare_environment()
     platform = headless ? nothing : _platform()
     inbox = Inbox(width, height, headless)
     handle = C_NULL

@@ -866,8 +866,8 @@ The one rule for applications: use a given window from one task at a time.
   of a notch, and fractional display scales are drawn at their true
   resolution. Resizing does not flicker: a window only takes a new size
   together with a frame drawn for it. Input methods are not supported yet.
-- **Linux: X11**, spoken to directly through Xlib, with no window library in
-  between, where there is no such compositor. Text input goes
+- **Linux: X11**, spoken to directly through the system's Xlib, with no window
+  library in between, where there is no such compositor. Text input goes
   through the X input method, so keyboard layouts, dead keys and compose
   sequences work, and an input method that can be told where the caret is gets
   told by `start_text_input!`. Mouse input comes through the XInput extension,

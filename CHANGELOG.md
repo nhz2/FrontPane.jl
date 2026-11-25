@@ -16,6 +16,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - The software renderer, Lavapipe, is used without a Vulkan loader, unless
   `validation = true` asks for the validation layers. It no longer needs a
   loader of version 1.3.234 or newer.
+- Lavapipe is the headless build of Lavapipe_headless_jll, which links against
+  no window-system libraries, so OpenWindows no longer depends on Expat_jll,
+  Xorg_libxcb_jll, Xorg_libxshmfence_jll or Xorg_libXrandr_jll.
+- The X11 backend uses the system's libX11, libXext, libXi and libXcursor, as
+  the Wayland backend uses the system's libwayland, so OpenWindows no longer
+  depends on Xorg_libX11_jll, Xorg_libXext_jll, Xorg_libXi_jll or
+  Xorg_libXcursor_jll. `XLOCALEDIR` is no longer set.
+- Vulkan's registry is an artifact of OpenWindows, the archive
+  Vulkan_Headers_jll is built from, rather than that package, which brought
+  Pkg (and libcurl, libgit2 and OpenSSL) into programs built with OpenWindows.
 - On macOS without the Vulkan SDK, MoltenVK is used without a loader.
 - `configure_device` is called with the instance's Vulkan functions and the
   physical device, and `device_extension_names` takes the two.

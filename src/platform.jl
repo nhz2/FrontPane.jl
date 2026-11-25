@@ -643,27 +643,6 @@ end
 # ---------------------------------------------------------------------------
 # The interface used by the rest of the package, callable from any task.
 
-# Help the libraries we bundle find the pieces that live on this system.
-# Cheap and idempotent, so it simply runs every time a window is opened; a
-# "done" flag would be frozen as true by the precompile workload.
-function _prepare_environment()
-    if X11_OR_WAYLAND
-        # The bundled xkbcommon looks for keyboard data where its build machine
-        # kept it. Point it at this system's copy, so that dead keys and
-        # compose sequences work and it does not print errors about a missing
-        # Compose file.
-        if !haskey(ENV, "XLOCALEDIR")
-            for dir in ("/usr/share/X11/locale", "/usr/local/share/X11/locale", "/usr/lib/X11/locale")
-                if isdir(dir)
-                    ENV["XLOCALEDIR"] = dir
-                    break
-                end
-            end
-        end
-    end
-    return
-end
-
 # Which backend to use: there is one for each kind of system.
 function _backend_type()
     @static if X11_OR_WAYLAND
@@ -687,7 +666,6 @@ function _platform()
             ccall(:jl_generating_output, Cint, ()) == 1 && error(
                 "on-screen windows cannot be opened while precompiling; " *
                 "use `open_window(headless = true, software = true)` in precompile workloads.")
-            _prepare_environment()
             # On Linux the window system does not care which thread uses it, so
             # it is used by the task that draws.
             linux = X11_OR_WAYLAND

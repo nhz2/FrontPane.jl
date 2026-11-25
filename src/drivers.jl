@@ -5,8 +5,9 @@
 # - MoltenVK, on macOS, is the driver for Apple GPUs. macOS has none of its own.
 #
 # Both are artifacts of this package (see Artifacts.toml): the archives that
-# the Lavapipe_jll and MoltenVK_jll packages are built from, used here without
-# those packages.
+# the Lavapipe_headless_jll and MoltenVK_jll packages are built from, used here
+# without those packages. The headless build of Lavapipe links against no
+# window-system libraries.
 #
 # No Vulkan loader comes with OpenWindows. Where one of these drivers is all an
 # instance needs, it is called directly, without a loader: its own
@@ -23,14 +24,9 @@
 # The libraries Lavapipe links against have to be loaded before it is.
 using Zlib_jll: Zlib_jll
 using Zstd_jll: Zstd_jll
-using Expat_jll: Expat_jll
 using CompilerSupportLibraries_jll: CompilerSupportLibraries_jll
 @static if X11_OR_WAYLAND
     using libdrm_jll: libdrm_jll
-    using Xorg_libxcb_jll: Xorg_libxcb_jll
-    using Xorg_libxshmfence_jll: Xorg_libxshmfence_jll
-    using Xorg_libXext_jll: Xorg_libXext_jll
-    using Xorg_libXrandr_jll: Xorg_libXrandr_jll
 end
 
 # Which artifacts are for this kind of machine is worked out when the package
@@ -66,7 +62,6 @@ end
 function _load_lavapipe_dependencies()
     @static isdefined(Zlib_jll, :eager_mode) && Zlib_jll.eager_mode()
     @static isdefined(Zstd_jll, :eager_mode) && Zstd_jll.eager_mode()
-    @static isdefined(Expat_jll, :eager_mode) && Expat_jll.eager_mode()
     @static isdefined(CompilerSupportLibraries_jll, :eager_mode) &&
         CompilerSupportLibraries_jll.eager_mode()
     return
