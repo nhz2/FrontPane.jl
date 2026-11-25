@@ -199,7 +199,7 @@ end
 # The global functions, of the entry point `vkGetInstanceProcAddr`.
 VulkanFunctions(entry::Ptr{Cvoid}) =
     _vk_fill!(VulkanFunctions(entry, fill!(Memory{Ptr{Cvoid}}(undef, length(VK_COMMANDS)), C_NULL)), VK_GLOBAL,
-              name -> ccall(entry, Ptr{Cvoid}, (VkInstance, Cstring), C_NULL, name))
+              name -> ccall(entry, Ptr{Cvoid}, (VkInstance, Cstring), VkInstance(C_NULL), name))
 
 # Those of the instance. The device's are looked up through it too, for now:
 # `vkGetDeviceProcAddr` is one of them.

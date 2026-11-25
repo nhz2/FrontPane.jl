@@ -17,7 +17,7 @@ Its types come in four kinds:
 
 - **Handles**, such as `VkBuffer` and `VkDevice`: a struct of its own for each
   kind of object, around the driver's `Ptr{Cvoid}`. `VkBuffer(C_NULL)` is a
-  null handle, and `C_NULL` converts to any of them.
+  null handle.
 - **Enumerations**, such as `VkFormat`: see [`VkEnum`](@ref LibVulkan.VkEnum).
 - **Plain structures**, such as `VkExtent2D`, with no pointers and no `sType`:
   ordinary Julia structs with the layout of the C ones.
@@ -41,12 +41,17 @@ using Vulkan_Headers_jll: Vulkan_Headers_jll
 The supertype of Vulkan's handles: `VkInstance`, `VkBuffer`, `VkPipeline` and
 the rest. Each is a struct around the driver's `Ptr{Cvoid}`, so that one kind
 of handle is not taken for another, nor for a pointer to Julia's memory.
+`VkBuffer(C_NULL)` is a null handle; see [`isnull`](@ref LibVulkan.isnull).
 """
 abstract type VkHandle end
 
-Base.convert(::Type{H}, p::Ptr{Cvoid}) where {H<:VkHandle} = H(p)
-Base.:(==)(a::VkHandle, b::Ptr) = getfield(a, :handle) == b
-Base.:(==)(a::Ptr, b::VkHandle) = a == getfield(b, :handle)
+"""
+    isnull(handle::VkHandle) -> Bool
+
+Whether `handle` is a null handle, such as `VkBuffer(C_NULL)`.
+"""
+isnull(h::VkHandle) = getfield(h, :handle) == C_NULL
+
 Base.show(io::IO, h::VkHandle) = print(io, nameof(typeof(h)), "(", getfield(h, :handle), ")")
 
 """
@@ -173,7 +178,7 @@ returns, and its parameters' names and types.
 """
 COMMANDS
 
-export VkEnum, VkHandle, VkStructure
+export VkEnum, VkHandle, VkStructure, isnull
 for name in _NAMES
     @eval export $name
 end

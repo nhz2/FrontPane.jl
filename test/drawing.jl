@@ -282,7 +282,7 @@ end
 
 @testset "3D scene underneath" begin
     window = headless(size = (40, 20))
-    @test window.device isa VkDevice && window.device != C_NULL
+    @test window.device isa VkDevice && !isnull(window.device)
     @test window.queue isa VkQueue && window.queue_family_index >= 0
     @test window.color_format == VK_FORMAT_R8G8B8A8_SRGB
     @test_throws ArgumentError begin_commands!(window)             # not in a frame
@@ -298,7 +298,7 @@ end
     commands = begin_commands!(window)
     @test commands isa Commands && commands.window === window
     @test (commands.width, commands.height) == (40, 20)
-    @test commands.image != C_NULL && commands.view != C_NULL && commands.depth_view != C_NULL
+    @test !isnull(commands.image) && !isnull(commands.view) && !isnull(commands.depth_view)
     @test_throws ArgumentError rect!(window, 0, 0, 1, 1, WHITE)  # the interface is complete
     @test_throws ErrorException screenshot(window)              # the frame is not
     @test_throws ArgumentError end_pass!(commands)                 # none has begun
@@ -403,8 +403,8 @@ end
                 pMapEntries = Ref(VkSpecializationMapEntry(0, 0, 4)), dataSize = 4, pData = Ref(UInt32(7)))))))
     @test info.stage.pName == "main"
     @test info.stage.pSpecializationInfo.pData == collect(reinterpret(UInt8, [UInt32(7)]))
-    pipeline = @vkout VkPipeline vkCreateComputePipelines(window, device, C_NULL, 1, info, C_NULL)
-    @test pipeline != C_NULL
+    pipeline = @vkout VkPipeline vkCreateComputePipelines(window, device, VkPipelineCache(C_NULL), 1, info, C_NULL)
+    @test !isnull(pipeline)
     vkDestroyPipeline(window, device, pipeline, C_NULL)
     # The same written in place, with the counts left to `@vkstruct`.
     info = @vkstruct VkComputePipelineCreateInfo(layout = layout,
@@ -413,8 +413,8 @@ end
                 pMapEntries = VkSpecializationMapEntry(0, 0, 4), pData = UInt32(7))))
     @test info.stage.pSpecializationInfo.mapEntryCount == 1
     @test info.stage.pSpecializationInfo.dataSize == 4
-    pipeline = @vkout VkPipeline vkCreateComputePipelines(window, device, C_NULL, 1, info, C_NULL)
-    @test pipeline != C_NULL
+    pipeline = @vkout VkPipeline vkCreateComputePipelines(window, device, VkPipelineCache(C_NULL), 1, info, C_NULL)
+    @test !isnull(pipeline)
     vkDestroyPipeline(window, device, pipeline, C_NULL)
     vkDestroyPipelineLayout(window, device, layout, C_NULL)
     vkDestroyShaderModule(window, device, shader, C_NULL)
@@ -424,7 +424,7 @@ end
 @testset "device features" begin
     # Structures of whole Vulkan versions, in which what OpenWindows needs
     # itself has to be turned on, next to a feature of Vulkan 1.0.
-    seen = Ref{VkPhysicalDevice}(C_NULL)
+    seen = Ref(VkPhysicalDevice(C_NULL))
     window = headless(size = (8, 8);
         device_features = (@vkstruct(VkPhysicalDeviceFeatures(samplerAnisotropy = true)),
                            @vkstruct(VkPhysicalDeviceVulkan12Features(scalarBlockLayout = true))),
@@ -608,7 +608,7 @@ end
     # A picture as it is: `image[1, 1]` at the top-left.
     plain = GPUTexture(window, quarters; filter = :nearest, mipmaps = false)
     @test plain.index == 2 && (plain.width, plain.height) == (2, 2) && isopen(plain)
-    @test plain.handle != C_NULL && plain.view != C_NULL && plain.format == VK_FORMAT_R8G8B8A8_SRGB
+    @test !isnull(plain.handle) && !isnull(plain.view) && plain.format == VK_FORMAT_R8G8B8A8_SRGB
     @test quartered(shot(plain), red, green, blue, white)
 
     # A second one, of other colors and another kind, next to it.
@@ -693,9 +693,9 @@ end
 
     target = GPUTexture(window, 8, 4; filter = :nearest)
     @test target.index == 3 && (target.width, target.height) == (8, 4) && isopen(target)
-    @test target.format == window.color_format && target.depth_view != C_NULL
+    @test target.format == window.color_format && !isnull(target.depth_view)
     @test target.depth_format == window.depth_format
-    @test quarters.depth_view == C_NULL
+    @test isnull(quarters.depth_view)
     @test all(==(nothing_there), shot(Returns(nothing), target))        # transparent until drawn to
 
     # Drawn to and shown in the same frame.
@@ -761,7 +761,7 @@ end
 
     # Without a depth image, and of another format: the pipelines say so.
     bright = GPUTexture(window, 4, 4; filter = :nearest, format = VK_FORMAT_R16G16B16A16_SFLOAT, depth = false)
-    @test bright.depth_view == C_NULL && bright.depth_format == VK_FORMAT_UNDEFINED
+    @test isnull(bright.depth_view) && bright.depth_format == VK_FORMAT_UNDEFINED
     to_bright = GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; depth = false,
                             color_format = bright.format, depth_format = VK_FORMAT_UNDEFINED)
     image = shot(bright) do commands
@@ -793,7 +793,7 @@ end
     pipeline = GPUPipeline(window, SCENE_VERTEX, SCENE_FRAGMENT)
     buffer = GPUBuffer(window, covering(green))
     @test buffer.address != 0 && buffer.size == 3 * sizeof(SceneVertex)
-    @test buffer.handle != C_NULL && pipeline.handle != C_NULL && pipeline.layout != C_NULL
+    @test !isnull(buffer.handle) && !isnull(pipeline.handle) && !isnull(pipeline.layout)
     @test isopen(buffer) && isopen(pipeline)
     function frame(draws)
         begin_drawing!(window)

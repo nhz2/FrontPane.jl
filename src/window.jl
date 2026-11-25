@@ -397,13 +397,13 @@ function _open_window(title::String, width::Int, height::Int, headless::Bool, so
         _create_instance!(graphics, title,
             union(swapchain ? platform.vulkan_extensions : String[], instance_extensions),
             validation, software, version)
-        if swapchain && graphics.instance != C_NULL
+        if swapchain && !isnull(graphics.instance)
             graphics.surface = _request(platform::Platform, :surface; handle, instance = graphics.instance,
                                         vk = graphics.vk::VulkanFunctions).surface
             pushfirst!(device_extensions, "VK_KHR_swapchain")
         end
         physical_device, family, seen = _find_device(graphics, software, device_extensions)
-        if physical_device == C_NULL && swapchain
+        if isnull(physical_device) && swapchain
             # No GPU will do. Start over with the software renderer.
             _warn_software_fallback(seen)
             _release!(graphics)
@@ -413,8 +413,8 @@ function _open_window(title::String, width::Int, height::Int, headless::Bool, so
             _create_instance!(graphics, title, instance_extensions, validation, software, version)
             physical_device, family, seen = _find_device(graphics, software, device_extensions)
         end
-        physical_device == C_NULL && _no_device_error(software, seen)
-        offscreen = graphics.surface == C_NULL
+        isnull(physical_device) && _no_device_error(software, seen)
+        offscreen = isnull(graphics.surface)
         graphics.physical_device = physical_device
         configure_device === nothing ||
             _add_request!(device_extensions, basic, chain, configure_device(graphics.vk::VulkanFunctions, physical_device))
@@ -506,7 +506,7 @@ function Base.close(window::Window)
     _retire_inbox!(window.inbox)
     graphics = window.graphics
     try
-        graphics.device == C_NULL || vkDeviceWaitIdle(graphics, graphics.device)
+        isnull(graphics.device) || vkDeviceWaitIdle(graphics, graphics.device)
         window.target === nothing || _destroy(graphics, window.target)
         window.target = nothing
         window.texture === nothing || _destroy(graphics, window.texture)
@@ -1653,7 +1653,7 @@ function begin_pass!(commands::Commands, texture::GPUTexture;
         VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
         keep ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, color_stage)
-    has_depth = texture.depth_view != C_NULL
+    has_depth = !isnull(texture.depth_view)
     if has_depth
         depth_stages = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
         _transition!(window, cmd, texture.depth_handle, 0,

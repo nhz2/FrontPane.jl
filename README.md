@@ -659,8 +659,9 @@ devices = @vklist VkPhysicalDevice vkEnumeratePhysicalDevices(window, window.ins
 `OpenWindows.LibVulkan` has four kinds of types:
 
 - **Handles**, `VkBuffer`, `VkDevice` and the rest: a struct each, around the
-  driver's pointer. `C_NULL` converts to any of them, `handle == C_NULL` tells
-  a null one, and a `VkImage` given where a `VkBuffer` belongs is an error.
+  driver's pointer. `VkBuffer(C_NULL)` is a null one, `isnull(handle)` tells
+  whether a handle is null, and a `VkImage` given where a `VkBuffer` belongs
+  is an error.
 - **Enumerations**, `VkFormat` and the rest, with their values as constants.
   Bits combine with `|` into an integer, which is what `Flags` fields hold:
   `properties.propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT != 0`.
@@ -694,7 +695,7 @@ info = @vkstruct VkGraphicsPipelineCreateInfo(
     pDynamicState = VkPipelineDynamicStateCreateInfo(
         pDynamicStates = (VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR)),
     layout = layout)                                          # ... and the rest of the state
-pipeline = @vkout VkPipeline vkCreateGraphicsPipelines(window, window.device, C_NULL, 1, info, C_NULL)
+pipeline = @vkout VkPipeline vkCreateGraphicsPipelines(window, window.device, VkPipelineCache(C_NULL), 1, info, C_NULL)
 ```
 
 - Arrays: a `Vector`, a tuple, a `Ref`, or one value. Strings: a `String`, or

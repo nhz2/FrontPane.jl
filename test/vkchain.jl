@@ -2,16 +2,18 @@
 # reading what Vulkan wrote, and that none of it costs type stability.
 
 @testset "handles" begin
-    @test VkBuffer(C_NULL) == C_NULL
-    @test C_NULL == VkImage(C_NULL)
-    @test convert(VkFence, C_NULL) === VkFence(C_NULL)
+    @test isnull(VkBuffer(C_NULL))
+    @test !isnull(VkBuffer(Ptr{Cvoid}(UInt(0x10))))
+    @test VkBuffer(C_NULL) == VkBuffer(C_NULL)
     @test VkBuffer(C_NULL) != VkImage(C_NULL)                   # different kinds of handle
+    @test_throws MethodError convert(VkFence, C_NULL)           # a null handle is written VkFence(C_NULL)
+    @test_throws MethodError isnull(C_NULL)
     @test sizeof(VkBuffer) == sizeof(Ptr{Cvoid})
     @test isbitstype(VkCommandBuffer)
     # What the window system is asked for carries handles of these types; the
     # request that stops it, made at exit, has none.
     stop = OpenWindows.Request(:stop)
-    @test stop.instance == C_NULL && stop.surface == C_NULL
+    @test isnull(stop.instance) && isnull(stop.surface)
     @test sprint(show, VkBuffer(Ptr{Cvoid}(UInt(0x10)))) == "VkBuffer(Ptr{Nothing}(0x0000000000000010))"
 end
 

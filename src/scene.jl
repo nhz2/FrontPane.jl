@@ -402,7 +402,7 @@ function _create_scene_pipeline(vk, device::VkDevice, layout::VkPipelineLayout,
         pDynamicState = VkPipelineDynamicStateCreateInfo(
             pDynamicStates = (VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR)),
         layout = layout, basePipelineIndex = -1)
-    return @vkout VkPipeline vkCreateGraphicsPipelines(vk, device, C_NULL, 1, info, C_NULL)
+    return @vkout VkPipeline vkCreateGraphicsPipelines(vk, device, VkPipelineCache(C_NULL), 1, info, C_NULL)
 end
 
 """

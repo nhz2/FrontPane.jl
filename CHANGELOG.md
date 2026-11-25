@@ -20,8 +20,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - `configure_device` is called with the instance's Vulkan functions and the
   physical device, and `device_extension_names` takes the two.
 - Each Vulkan handle is a type of its own, a struct around the driver's
-  pointer: a `VkImage` given where a `VkBuffer` belongs is an error. `C_NULL`
-  converts to any of them, and `handle == C_NULL` still tells a null one.
+  pointer: a `VkImage` given where a `VkBuffer` belongs is an error. A null
+  handle is written `VkBuffer(C_NULL)`, and `isnull(handle)` tells one.
 - Vulkan structures that point at anything or have an `sType` are abstract
   types with no Julia values, laid out by `@vkstruct`. It returns an
   `OpenWindows.VkChain`: the structure, everything it points at and the
