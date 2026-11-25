@@ -118,8 +118,8 @@ mutable struct X11Window
     const inbox::Inbox
     input_context::Ptr{Cvoid}           # for text input; C_NULL if there is none
     positions_preedit::Bool             # the input method can be told where the caret is
-    caret::NTuple{4,Float32}
-    mouse::Tuple{Float32,Float32}       # the position last reported
+    caret::NTuple{4,Float64}
+    mouse::Tuple{Float64,Float64}       # the position last reported
     mapped::Bool                        # on a screen, as opposed to minimized or withdrawn
     obscured::Bool                      # completely covered by other windows
     hidden::Bool                        # the window manager says it is hidden
@@ -133,7 +133,7 @@ mutable struct X11Window
     # Locking the mouse, see `_set_mouse_lock!`.
     focused::Bool                       # the window has the keyboard
     want_lock::Bool                     # the application wants the mouse locked
-    lock_at::Tuple{Float32,Float32}     # where to put the pointer back, in pixels
+    lock_at::Tuple{Float64,Float64}     # where to put the pointer back, in pixels
     locked::Bool                        # the pointer is grabbed
     lock_tried::UInt64                  # when grabbing it was last tried
 end
@@ -145,7 +145,7 @@ mutable struct X11Backend <: Backend
     const wake_write::Cint
     const root::XID
     const helper::XID                   # an invisible window that owns the clipboard
-    const scale::Float32
+    const scale::Float64
     const input_method::Ptr{Cvoid}      # C_NULL if there is none
     const input_style::Culong           # the style its input contexts are made with
     const font_set::Ptr{Cvoid}          # needed by input contexts that position the preedit
@@ -226,10 +226,10 @@ function _start_backend(::Type{X11Backend}, platform::Platform)
           display, 1, supported)
 
     # The scale of the display is the "Xft.dpi" setting, relative to 96.
-    scale = 1.0f0
+    scale = 1.0
     dpi = ccall((:XGetDefault, libX11), Cstring, (Ptr{Cvoid}, Cstring, Cstring), display, "Xft", "dpi")
     if dpi != C_NULL
-        value = tryparse(Float32, unsafe_string(dpi))
+        value = tryparse(Float64, unsafe_string(dpi))
         value !== nothing && 48 <= value <= 960 && (scale = value / 96)
     end
 
@@ -381,7 +381,7 @@ function _x11_with_spot(f::F, spot::NTuple{2,Int16}, font_set::Ptr{Cvoid} = C_NU
 end
 
 function _set_text_input!(backend::X11Backend, handle::Ptr{Cvoid}, inbox::Inbox, active::Bool,
-                          caret::NTuple{4,Float32})
+                          caret::NTuple{4,Float64})
     window = get(backend.windows, _window_id(handle), nothing)
     window === nothing && return
     (active && window.positions_preedit && caret != window.caret) || return
@@ -448,9 +448,9 @@ function _create_window!(backend::X11Backend, platform::Platform, request::Reque
     @atomic inbox.framebuffer = _pack_size(width, height)
     @atomic inbox.scale = backend.scale
     context, positions = _x11_create_input_context(backend, id)
-    backend.windows[id] = X11Window(id, inbox, context, positions, (NaN32, NaN32, NaN32, NaN32),
-                                    (NaN32, NaN32), true, false, false, sync_counter, -1, 0, 0, 0, zeros(Culong, 256),
-                                    false, false, (NaN32, NaN32), false, 0)
+    backend.windows[id] = X11Window(id, inbox, context, positions, (NaN, NaN, NaN, NaN),
+                                    (NaN, NaN), true, false, false, sync_counter, -1, 0, 0, 0, zeros(Culong, 256),
+                                    false, false, (NaN, NaN), false, 0)
     # Without this the window shows whatever pointer the screen behind it has.
     _set_cursor!(backend, _handle(id), Cursors.arrow)
     ccall((:XMapWindow, libX11), Cint, (Ptr{Cvoid}, XID), display, id)
@@ -699,9 +699,9 @@ function _x11_handle!(backend::X11Backend, filtered::Bool)
     elseif type == X_ButtonPress || type == X_ButtonRelease
         pressed = type == X_ButtonPress
         _x11_mouse_button!(window, Int(_field(event, Cuint, 84)), pressed,
-                           Float32(_field(event, Cint, 64)), Float32(_field(event, Cint, 68)))
+                           Float64(_field(event, Cint, 64)), Float64(_field(event, Cint, 68)))
     elseif type == X_MotionNotify || type == X_EnterNotify
-        window.mouse = (Float32(_field(event, Cint, 64)), Float32(_field(event, Cint, 68)))
+        window.mouse = (Float64(_field(event, Cint, 64)), Float64(_field(event, Cint, 68)))
         _post!(inbox, EventTags.motion; x = window.mouse[1], y = window.mouse[2])
         # What a wheel did while the mouse was elsewhere is not for this window.
         type == X_EnterNotify && _x11_forget_scroll_positions!(backend)
@@ -709,7 +709,7 @@ function _x11_handle!(backend::X11Backend, filtered::Bool)
         # Mode 1 and 2 are a pointer grab starting and ending, as when a button
         # is held down: the mouse has not really left.
         if _field(event, Cint, 80) == 0
-            window.mouse = (NaN32, NaN32)
+            window.mouse = (NaN, NaN)
             _post!(inbox, EventTags.motion)
         end
     elseif type == X_FocusIn
@@ -875,7 +875,7 @@ function _x11_acknowledge_frames!(backend::X11Backend)
     return
 end
 
-function _x11_mouse_button!(window::X11Window, number::Int, pressed::Bool, x::Float32, y::Float32)
+function _x11_mouse_button!(window::X11Window, number::Int, pressed::Bool, x::Float64, y::Float64)
     inbox = window.inbox
     if (x, y) != window.mouse
         window.mouse = (x, y)
@@ -888,8 +888,8 @@ function _x11_mouse_button!(window::X11Window, number::Int, pressed::Bool, x::Fl
     elseif pressed && 4 <= number <= 7
         # A wheel that is reported as presses of buttons 4 to 7, one per notch.
         _post!(inbox, EventTags.scroll;
-               x = number == 7 ? 1.0f0 : number == 6 ? -1.0f0 : 0.0f0,
-               y = number == 4 ? 1.0f0 : number == 5 ? -1.0f0 : 0.0f0)
+               x = number == 7 ? 1.0 : number == 6 ? -1.0 : 0.0,
+               y = number == 4 ? 1.0 : number == 5 ? -1.0 : 0.0)
     end
     return
 end
@@ -962,8 +962,8 @@ function _x11_xinput_event!(backend::X11Backend, type::Cint, data::Ptr{Cvoid})
     (type == XI_Motion || type == XI_ButtonPress || type == XI_ButtonRelease) || return
     window = get(backend.windows, unsafe_load(Ptr{XID}(data + 72)), nothing)
     window === nothing && return
-    x = Float32(unsafe_load(Ptr{Cdouble}(data + 104)))
-    y = Float32(unsafe_load(Ptr{Cdouble}(data + 112)))
+    x = unsafe_load(Ptr{Cdouble}(data + 104))
+    y = unsafe_load(Ptr{Cdouble}(data + 112))
     if type != XI_Motion
         # A wheel also arrives as made-up button presses, for programs that do
         # not know better; those are marked, and left out here.
@@ -998,7 +998,7 @@ function _x11_xinput_event!(backend::X11Backend, type::Cint, data::Ptr{Cvoid})
         end
     end
     (scroll_x != 0 || scroll_y != 0) &&
-        _post!(window.inbox, EventTags.scroll; x = Float32(scroll_x), y = Float32(scroll_y))
+        _post!(window.inbox, EventTags.scroll; x = scroll_x, y = scroll_y)
     return
 end
 
@@ -1098,7 +1098,7 @@ end
 const X11_LOCK_RETRY_NS = 20_000_000
 
 function _set_mouse_lock!(backend::X11Backend, handle::Ptr{Cvoid}, inbox::Inbox, locked::Bool,
-                          at::Tuple{Float32,Float32})
+                          at::Tuple{Float64,Float64})
     window = get(backend.windows, _window_id(handle), nothing)
     window === nothing && return
     window.want_lock = locked
@@ -1156,7 +1156,7 @@ function _x11_unlock!(backend::X11Backend, window::X11Window, warp::Bool = true)
         ccall((:XWarpPointer, libX11), Cint,
               (Ptr{Cvoid}, XID, XID, Cint, Cint, Cuint, Cuint, Cint, Cint),
               display, 0, window.id, 0, 0, 0, 0,
-              round(Cint, clamp(x, -32768.0f0, 32767.0f0)), round(Cint, clamp(y, -32768.0f0, 32767.0f0)))
+              round(Cint, clamp(x, -32768, 32767)), round(Cint, clamp(y, -32768, 32767)))
         window.mouse = (x, y)
     end
     ccall((:XUngrabPointer, libX11), Cint, (Ptr{Cvoid}, Culong), display, 0)
@@ -1238,7 +1238,7 @@ function _x11_raw_motion!(backend::X11Backend, data::Ptr{Cvoid})
     mask & 0x01 != 0 && (dx = unsafe_load(values, index += 1))
     mask & 0x02 != 0 && (dy = unsafe_load(values, index += 1))
     (dx != 0 || dy != 0) &&
-        _post!(window.inbox, EventTags.motion; x = Float32(dx), y = Float32(dy), relative = true)
+        _post!(window.inbox, EventTags.motion; x = dx, y = dy, relative = true)
     return
 end
 

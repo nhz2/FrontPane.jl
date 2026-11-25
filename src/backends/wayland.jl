@@ -247,7 +247,7 @@ mutable struct WaylandWindow
     # What the application says of entering text: whether it is being entered,
     # and where the caret is, in pixels.
     text_active::Bool
-    caret::NTuple{4,Float32}
+    caret::NTuple{4,Float64}
 end
 
 mutable struct WaylandBackend <: Backend
@@ -521,9 +521,9 @@ function _wl_apply_size!(window::WaylandWindow, width::Int32, height::Int32, sca
     size = _pack_size(pixels(width), pixels(height))
     inbox.logical_width, inbox.logical_height = width, height
     changed = size != @atomic inbox.framebuffer
-    changed |= scale / 120.0f0 != @atomic inbox.scale
+    changed |= scale / 120 != @atomic inbox.scale
     @atomic inbox.framebuffer = size
-    @atomic inbox.scale = scale / 120.0f0
+    @atomic inbox.scale = scale / 120
     # Frames are drawn at the size in pixels, and shown at the size in units.
     window.viewport == C_NULL ||
         _wl_send(window.viewport, WP_VIEWPORT_SET_DESTINATION, _wl_int(width), _wl_int(height))
@@ -534,7 +534,7 @@ function _wl_apply_size!(window::WaylandWindow, width::Int32, height::Int32, sca
 end
 
 # Positions arrive in the compositor's units.
-_wl_pixels(window::WaylandWindow, position::Float64) = Float32(position * window.scale / 120)
+_wl_pixels(window::WaylandWindow, position::Float64) = position * window.scale / 120
 
 function _wl_seat_capabilities!(backend::WaylandBackend, capabilities::UInt32)
     if capabilities & 1 != 0 && backend.pointer == C_NULL
@@ -602,7 +602,7 @@ function _wl_lock_hint!(window::WaylandWindow)
     window.pointer_locked || return
     x, y = last(_lock_request(window.inbox))
     (isfinite(x) && isfinite(y)) || return
-    units(position::Float32, limit::Int32) = clamp(position * 120 / window.scale, 0, limit)
+    units(position::Float64, limit::Int32) = clamp(position * 120 / window.scale, 0, limit)
     _wl_send(window.locked_pointer, ZWP_LOCKED_POINTER_SET_CURSOR_POSITION_HINT,
              _wl_fixed(units(x, window.width)), _wl_fixed(units(y, window.height)))
     return
@@ -666,9 +666,9 @@ function _wl_pointer_event!(backend::WaylandBackend, opcode::Int, arguments::Ptr
     elseif opcode == 4          # axis: time, axis, value
         # Ten units are one notch of a wheel; touchpads send fractions. The
         # wheel turning away from the user is negative here and positive for us.
-        amount = Float32(_arg_fixed(arguments, 3) / 10)
-        _arg_uint(arguments, 2) == 0 ? _post!(inbox, EventTags.scroll; x = 0.0f0, y = -amount) :
-                                       _post!(inbox, EventTags.scroll; x = amount, y = 0.0f0)
+        amount = _arg_fixed(arguments, 3) / 10
+        _arg_uint(arguments, 2) == 0 ? _post!(inbox, EventTags.scroll; x = 0.0, y = -amount) :
+                                       _post!(inbox, EventTags.scroll; x = amount, y = 0.0)
     end
     return
 end
@@ -844,7 +844,7 @@ function _wl_text_sync!(backend::WaylandBackend, window::WaylandWindow)
         _wl_text_stop!(backend)
         return
     end
-    units(pixels::Float32) = round(Int32, clamp(pixels * 120 / window.scale, -1.0f6, 1.0f6))
+    units(pixels::Float64) = round(Int32, clamp(pixels * 120 / window.scale, -1.0e6, 1.0e6))
     x, y, width, height = window.caret
     caret = (units(x), units(y), max(units(width), Int32(1)), max(units(height), Int32(1)))
     (backend.text_enabled && caret == backend.text_caret) && return
@@ -1109,7 +1109,7 @@ function _create_window!(backend::WaylandBackend, platform::Platform, request::R
     window = WaylandWindow(surface, xdg_surface, toplevel, decoration, viewport, fractional_scale, inbox,
                            request.width, request.height, 120, request.width, request.height,
                            false, false, C_NULL, WaylandFrame[], Cursors.arrow, C_NULL, false,
-                           false, (0.0f0, 0.0f0, 0.0f0, 0.0f0))
+                           false, (0.0, 0.0, 0.0, 0.0))
     backend.windows[surface] = window
     _wl_apply_size!(window, window.width, window.height, window.scale)
     # A first commit with nothing to show asks the compositor how it wants the
@@ -1272,7 +1272,7 @@ end
 # `at` is not needed here: it is where the lock was asked for, which the
 # compositor is told each time the lock takes effect (see `_wl_lock_hint!`).
 function _set_mouse_lock!(backend::WaylandBackend, handle::Ptr{Cvoid}, inbox::Inbox, locked::Bool,
-                          at::Tuple{Float32,Float32})
+                          at::Tuple{Float64,Float64})
     window = get(backend.windows, handle, nothing)
     window === nothing && return
     locked ? _wl_lock!(backend, window) : _wl_unlock!(backend, window)
@@ -1281,7 +1281,7 @@ function _set_mouse_lock!(backend::WaylandBackend, handle::Ptr{Cvoid}, inbox::In
 end
 
 function _set_text_input!(backend::WaylandBackend, handle::Ptr{Cvoid}, inbox::Inbox, active::Bool,
-                          caret::NTuple{4,Float32})
+                          caret::NTuple{4,Float64})
     window = get(backend.windows, handle, nothing)
     window === nothing && return
     (window.text_active == active && (!active || window.caret == caret)) && return

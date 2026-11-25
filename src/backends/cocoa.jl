@@ -268,9 +268,9 @@ mutable struct CocoaWindow
     height::Float64
     framebuffer_width::Float64      # of the view, in pixels
     framebuffer_height::Float64
-    scale::Float32
+    scale::Float64
     text_input::Bool                # text is being entered
-    caret::NTuple{4,Float32}        # where, in pixels from the top-left corner
+    caret::NTuple{4,Float64}        # where, in pixels from the top-left corner
     marked_length::Int              # of the text an input method is composing
     inside::Bool                    # the mouse is over the view
     # Locking the mouse (see `_set_mouse_lock!`): whether the application
@@ -344,7 +344,7 @@ function _cocoa_update_size!(w::CocoaWindow)
     content = @msg NSRect w.view "frame"
     pixels = @msg NSRect w.view "convertRectToBacking:" NSRect => content
     changed = false
-    scale = content.width > 0 ? Float32(pixels.width / content.width) : w.scale
+    scale = content.width > 0 ? pixels.width / content.width : w.scale
     if scale != w.scale
         # The layer has to be told; nothing else does.
         w.layer == nil || @msg Cvoid w.layer "setContentsScale:" Cdouble =>
@@ -374,8 +374,8 @@ function _cocoa_motion!(w::CocoaWindow, event::id)
     position = @msg NSPoint event "locationInWindow"
     scale_x = content.width > 0 ? w.framebuffer_width / content.width : 1.0
     scale_y = content.height > 0 ? w.framebuffer_height / content.height : 1.0
-    _post!(w.inbox, EventTags.motion; x = Float32(position.x * scale_x),
-           y = Float32((content.height - position.y) * scale_y))
+    _post!(w.inbox, EventTags.motion; x = position.x * scale_x,
+           y = (content.height - position.y) * scale_y)
     return
 end
 
@@ -426,7 +426,7 @@ end
 # corner. GLFW subtracts one pixel on the way to the window's coordinates
 # and one on the way back; they cancel, and are left out here.
 # (_glfwSetCursorPosCocoa and _glfwTransformYCocoa)
-function _cocoa_warp!(w::CocoaWindow, at::Tuple{Float32,Float32})
+function _cocoa_warp!(w::CocoaWindow, at::Tuple{Float64,Float64})
     content = @msg NSRect w.view "frame"
     # The inverse of `_cocoa_motion!`.
     scale_x = content.width > 0 ? w.framebuffer_width / content.width : 1.0
@@ -452,10 +452,10 @@ function _cocoa_lock!(backend::CocoaBackend, w::CocoaWindow)
     # the mouse is, and inside it if the view has become smaller since.
     width, height = w.framebuffer_width, w.framebuffer_height
     x, y = isnan(at[1]) || isnan(at[2]) ? (width / 2, height / 2) :
-           (clamp(Float64(at[1]), 0.0, max(width - 1, 0.0)),
-            clamp(Float64(at[2]), 0.0, max(height - 1, 0.0)))
+           (clamp(at[1], 0.0, max(width - 1, 0.0)),
+            clamp(at[2], 0.0, max(height - 1, 0.0)))
     # Warped while still attached, as GLFW does.
-    _cocoa_warp!(w, (Float32(x), Float32(y)))
+    _cocoa_warp!(w, (x, y))
     _cocoa_associate_mouse(false)
     w.locked = true
     _cocoa_hide_cursor!(backend, true)
@@ -465,7 +465,7 @@ end
 
 # Let go of the mouse, putting the pointer back at `at` unless that is `nothing`.
 function _cocoa_unlock!(backend::CocoaBackend, w::CocoaWindow,
-                        at::Union{Nothing,Tuple{Float32,Float32}})
+                        at::Union{Nothing,Tuple{Float64,Float64}})
     w.locked || return
     w.locked = false
     if at !== nothing && !isnan(at[1]) && !isnan(at[2])
@@ -495,8 +495,8 @@ function _cocoa_motion_amount!(w::CocoaWindow, event::id, warp_dx::Float64, warp
     dy = (@msg Cdouble event "deltaY") - warp_dy
     scale_x = w.width > 0 ? w.framebuffer_width / w.width : 1.0
     scale_y = w.height > 0 ? w.framebuffer_height / w.height : 1.0
-    (dx != 0 || dy != 0) && _post!(w.inbox, EventTags.motion; x = Float32(dx * scale_x),
-                                   y = Float32(dy * scale_y), relative = true)
+    (dx != 0 || dy != 0) && _post!(w.inbox, EventTags.motion; x = dx * scale_x,
+                                   y = dy * scale_y, relative = true)
     return
 end
 
@@ -702,7 +702,7 @@ function _view_scroll_wheel(self::id, selector::id, event::id)::Cvoid
             x *= 0.1
             y *= 0.1
         end
-        (x != 0 || y != 0) && _post!(w.inbox, EventTags.scroll; x = Float32(x), y = Float32(y))
+        (x != 0 || y != 0) && _post!(w.inbox, EventTags.scroll; x, y)
     catch
     end
     return
@@ -760,8 +760,8 @@ function _view_first_rect(self::id, selector::id, range::NSRange, actual::Ptr{NS
     try
         w = _cocoa_window(:view, self)
         w === nothing && return NSRect(0, 0, 0, 0)
-        scale = w.scale > 0 ? Float64(w.scale) : 1.0
-        x, y, width, height = w.text_input ? Float64.(w.caret) : (0.0, 0.0, 0.0, 0.0)
+        scale = w.scale > 0 ? w.scale : 1.0
+        x, y, width, height = w.text_input ? w.caret : (0.0, 0.0, 0.0, 0.0)
         # From pixels below the top-left corner to points above the bottom-left one.
         in_view = NSRect(x / scale, w.height - (y + height) / scale, width / scale, height / scale)
         in_window = @msg NSRect self "convertRect:toView:" NSRect => in_view id => nil
@@ -1291,8 +1291,8 @@ function _create_window!(backend::CocoaBackend, platform::Platform, request::Req
             =# Clong => NSApplicationActivationPolicyRegular
         view = _objc_new(backend.view_class)
         w = CocoaWindow(window, view, delegate, request.inbox::Inbox, nil, nil, nil,
-                        fill(false, _BUTTON_COUNT), 0.0, 0.0, 0.0, 0.0, 0.0f0,
-                        false, (0.0f0, 0.0f0, 0.0f0, 0.0f0), 0, false, false, false, 0.0, 0.0)
+                        fill(false, _BUTTON_COUNT), 0.0, 0.0, 0.0, 0.0, 0.0,
+                        false, (0.0, 0.0, 0.0, 0.0), 0, false, false, false, 0.0, 0.0)
         backend.windows[window] = backend.views[view] = backend.delegates[delegate] = w
         @msg Cvoid view "updateTrackingAreas"
 
@@ -1489,7 +1489,7 @@ end
 # the window has the keyboard, and otherwise when it gets it (see
 # `_delegate_did_become_key`). (_glfwSetCursorModeCocoa)
 function _set_mouse_lock!(backend::CocoaBackend, handle::Ptr{Cvoid}, inbox::Inbox, locked::Bool,
-                          at::Tuple{Float32,Float32})
+                          at::Tuple{Float64,Float64})
     w = get(backend.windows, handle, nothing)
     w === nothing && return
     @autoreleasepool begin
@@ -1507,7 +1507,7 @@ end
 # The view answers its questions (see `_view_first_rect`); all there is to do
 # here is to say that the answers have changed.
 function _set_text_input!(backend::CocoaBackend, handle::Ptr{Cvoid}, inbox::Inbox, active::Bool,
-                          caret::NTuple{4,Float32})
+                          caret::NTuple{4,Float64})
     w = get(backend.windows, handle, nothing)
     w === nothing && return
     (w.text_input == active && w.caret == caret) && return

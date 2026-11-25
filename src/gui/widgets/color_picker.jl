@@ -137,7 +137,7 @@ function color_picker!(window::Window, id::ID, rect::Rect, color::Colorant; name
 
     _draw_box!(window, rect, held || hovered || open ? style.hover : style.widget; focused,
                outline = style.border)
-    edge = max(2.0f0, _px(window, 3))
+    edge = max(2.0, _px(window, 3))
     draw_rect!(window, inset(rect, edge), current)
     _draw_label!(window, _hex(current), rect, _text_on(current); align = :center)
 
@@ -184,12 +184,12 @@ function _color_popup!(window::Window, id::ID, anchor::Rect, current::RGB{Float3
     diameter, thickness = _px(window, 220), _px(window, 22)
     row = ceil(font_metrics(gui.font, _font_px(window)).line_height) + 2 * _px(window, style.padding)
     width, height = pad + diameter + pad, pad + diameter + gap + row + pad
-    window_width, window_height = Float32.(window.size)
-    x = clamp(anchor.x, 0.0f0, max(0.0f0, window_width - width))
+    window_width, window_height = window.size
+    x = clamp(anchor.x, 0.0, max(0.0, window_width - width))
     y = anchor.y + anchor.height + _px(window, 4)
     if y + height > window_height
         above = anchor.y - _px(window, 4) - height
-        y = above >= 0 ? above : max(0.0f0, window_height - height)
+        y = above >= 0 ? above : max(0.0, window_height - height)
     end
     panel = Rect(x, y, width, height)
     hex_focused = gui.focus == _PICKER_HEX
@@ -207,7 +207,7 @@ function _color_popup!(window::Window, id::ID, anchor::Rect, current::RGB{Float3
     cx, cy = wheel.x + diameter / 2, wheel.y + diameter / 2
     outer = diameter / 2
     inner = outer - thickness
-    side = floor(sqrt(2.0f0) * (inner - _px(window, 6)))       # the square, inside the ring
+    side = floor(sqrt(2.0) * (inner - _px(window, 6)))       # the square, inside the ring
     square = Rect(round(cx - side / 2), round(cy - side / 2), side, side)
     preview, field = cut_left(Rect(x + pad, y + pad + diameter + gap, diameter, row), _px(window, 64);
                               gap = gap)
@@ -226,14 +226,14 @@ function _color_popup!(window::Window, id::ID, anchor::Rect, current::RGB{Float3
                        RGBA{Float32}(0, 0, 0, 0.07))
         end
         draw_rect!(window, panel, style.border)
-        draw_rect!(window, inset(panel, max(1.0f0, _px(window, 1))), background)
+        draw_rect!(window, inset(panel, max(1.0, _px(window, 1))), background)
 
         # The ring: the hue is the angle around the middle, red to the right
         # and counterclockwise from there, as on a color wheel. The whole
         # wheel takes the mouse, except for the square, which is drawn over it.
         over, pressing, _ = _interact!(window, _PICKER_HUE, wheel)
         if pressing && !isnan(gui.mouse[1])
-            h = mod(rad2deg(atan(cy - gui.mouse[2], gui.mouse[1] - cx)), 360.0f0)
+            h = Float32(mod(rad2deg(atan(cy - gui.mouse[2], gui.mouse[1] - cx)), 360))
             chosen = _from_hsv(h, s, v)
         elseif gui.focus == _PICKER_HUE
             steps = _arrow_steps(window, Buttons.key_up, Buttons.key_down) +
@@ -248,8 +248,8 @@ function _color_popup!(window::Window, id::ID, anchor::Rect, current::RGB{Float3
         # The square: saturation across, value up, for the hue on the ring.
         over, pressing, _ = _interact!(window, _PICKER_SV, square)
         if pressing && !isnan(gui.mouse[1]) && side > 0
-            s = clamp((gui.mouse[1] - square.x) / side, 0.0f0, 1.0f0)
-            v = 1 - clamp((gui.mouse[2] - square.y) / side, 0.0f0, 1.0f0)
+            s = Float32(clamp((gui.mouse[1] - square.x) / side, 0, 1))
+            v = Float32(1 - clamp((gui.mouse[2] - square.y) / side, 0, 1))
             chosen = _from_hsv(h, s, v)
         elseif gui.focus == _PICKER_SV
             across = _arrow_steps(window, Buttons.key_right, Buttons.key_left)
@@ -321,12 +321,12 @@ function _draw_picker!(window::Window, cx, cy, inner, outer, square::Rect, previ
     shape = empty!(gui.shape)
     segments = 120
     for k in 0:segments - 1
-        a0, a1 = 2Float32(π) * k / segments, 2Float32(π) * (k + 1) / segments
+        a0, a1 = 2π * k / segments, 2π * (k + 1) / segments
         c0 = RGBA{Float32}(_from_hsv(360.0f0 * k / segments, 1, 1))
         c1 = RGBA{Float32}(_from_hsv(360.0f0 * (k + 1) / segments, 1, 1))
-        _ring_band!(shape, cx, cy, inner - 0.5f0, inner + 0.5f0, a0, a1, c0, c1, 0, 1)
-        _ring_band!(shape, cx, cy, inner + 0.5f0, outer - 0.5f0, a0, a1, c0, c1, 1, 1)
-        _ring_band!(shape, cx, cy, outer - 0.5f0, outer + 0.5f0, a0, a1, c0, c1, 1, 0)
+        _ring_band!(shape, cx, cy, inner - 0.5, inner + 0.5, a0, a1, c0, c1, 0, 1)
+        _ring_band!(shape, cx, cy, inner + 0.5, outer - 0.5, a0, a1, c0, c1, 1, 1)
+        _ring_band!(shape, cx, cy, outer - 0.5, outer + 0.5, a0, a1, c0, c1, 1, 0)
     end
     draw_tri!(window, shape)
 
@@ -344,7 +344,7 @@ function _draw_picker!(window::Window, cx, cy, inner, outer, square::Rect, previ
 
     # The marks: rings, white with a dark edge, so that they show on any color.
     shadow, white = RGBA{Float32}(0, 0, 0, 0.45), RGBA{Float32}(1, 1, 1, 1)
-    line = max(1.0f0, _px(window, 1))
+    line = max(1.0, _px(window, 1))
     ring = _px(window, 2)
     dot(x, y, radius, color) = draw_rect!(window, Rect(x - radius, y - radius, 2radius, 2radius), color; radius)
     function mark(x, y, radius, color)

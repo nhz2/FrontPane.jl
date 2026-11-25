@@ -6,15 +6,15 @@
 function _layout(place::F, atlas::GlyphAtlas, font::Font, text::String,
                  size_key::Int32) where {F}
     _set_size!(font, size_key)
-    pen = 0.0f0
-    widest = 0.0f0
+    pen = 0.0
+    widest = 0.0
     line = 0
     previous = UInt32(0)
     kerning = Ref(FT.FT_Vector(0, 0))
     for character in text
         if character == '\n'
             widest = max(widest, pen)
-            pen = 0.0f0
+            pen = 0.0
             line += 1
             previous = UInt32(0)
             continue
@@ -25,7 +25,7 @@ function _layout(place::F, atlas::GlyphAtlas, font::Font, text::String,
             _set_size!(font, size_key)
             FT.FT_Get_Kerning(font.face, previous, index, FT.FT_KERNING_UNFITTED, kerning)
             # Rounded up like the advances, to keep the pen on whole pixels.
-            pen += Float32(_whole_pixels(kerning[].x, 64))
+            pen += _whole_pixels(kerning[].x, 64)
         end
         glyph = _glyph(atlas, font, size_key, index)
         place(glyph, pen, line)
@@ -82,8 +82,8 @@ function draw_text!(window::Window, text::String, x::Real, y::Real; size::Real,
     rgba = convert(RGBA{Float32}, color)
     # Snap the origin; the pen moves by whole pixels from there, so a string
     # is the same pixels wherever it is drawn.
-    origin_x = round(Float32(x))
-    baseline = round(Float32(y) + metrics.ascent)
+    origin_x = round(Float64(x))
+    baseline = round(y + metrics.ascent)
     line_height = round(metrics.line_height)
     vertices = empty!(atlas.vertices)
     width, lines = _layout(atlas, font, text, key) do glyph, pen, line

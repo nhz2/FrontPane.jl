@@ -51,7 +51,7 @@ function choice!(window::Window, id::ID, rect::Rect, value,
     hovered && (gui.cursor = Cursors.hand)
 
     _draw_box!(window, rect, style.widget; focused)
-    edge = focused ? max(1.0f0, _px(window, 1.5)) : 0.0f0
+    edge = focused ? max(1.0, _px(window, 1.5)) : 0.0
     inner = inset(rect, edge)
     for (index, option) in enumerate(options)
         # Segment edges are shared, so that rounding never leaves a gap.

@@ -252,7 +252,7 @@ type; `tag` says which kind it is and which other fields are meaningful.
 - `buttons::ButtonSet`: an estimate of every button that is held down after
   this event. It is an estimate because presses and releases that happen
   while the window does not have input focus are not seen.
-- `mouse::Tuple{Float32,Float32}`: `(x, y)` of the mouse after this event, in
+- `mouse::Tuple{Float64,Float64}`: `(x, y)` of the mouse after this event, in
   the same pixel coordinates that [`Vertex`](@ref) uses: the origin is the
   top-left corner of the window, `x` grows to the right and `y` grows
   downward. Every event carries this, so a button press says where it
@@ -264,11 +264,11 @@ type; `tag` says which kind it is and which other fields are meaningful.
   outside the window, and can then be negative or exceed `window.size`.
   While the mouse is locked (see [`lock_mouse!`](@ref)), it stays where it
   was when the lock was asked for.
-- `motion::Tuple{Float32,Float32}`: for `EventTags.motion` events while the
+- `motion::Tuple{Float64,Float64}`: for `EventTags.motion` events while the
   mouse is locked, the `(x, y)` amount the mouse moved in this one event, in
   about pixels, without the system's acceleration where the system can say
   that (not on macOS); `(0, 0)` otherwise. Like `scroll`, add them up.
-- `scroll::Tuple{Float32,Float32}`: for `EventTags.scroll` events, the `(x, y)`
+- `scroll::Tuple{Float64,Float64}`: for `EventTags.scroll` events, the `(x, y)`
   amount the user scrolled in this one event; `(0, 0)` otherwise. One notch of
   a mouse wheel is 1.0, and touchpads and smooth wheels send many small
   fractional amounts. Positive `y` is the wheel turning away from the user,
@@ -335,9 +335,9 @@ struct Event
     pressed::Bool
     repeat::Bool
     buttons::ButtonSet
-    mouse::Tuple{Float32,Float32}
-    motion::Tuple{Float32,Float32}
-    scroll::Tuple{Float32,Float32}
+    mouse::Tuple{Float64,Float64}
+    motion::Tuple{Float64,Float64}
+    scroll::Tuple{Float64,Float64}
     text::String
     visible::Bool
     focused::Bool
@@ -446,7 +446,7 @@ mutable struct Inbox
     const pending::Vector{Event}
     const wake::Waker
     buttons::ButtonSet          # guarded by `lock`
-    mouse::Tuple{Float32,Float32}   # guarded by `lock`; in pixels
+    mouse::Tuple{Float64,Float64}   # guarded by `lock`; in pixels
     visible::Bool               # guarded by `lock`: some of the window can be seen
     focused::Bool               # guarded by `lock`: the window has the keyboard
     closed::Bool                # guarded by `lock`
@@ -455,7 +455,7 @@ mutable struct Inbox
     # which the backend reports with `_set_locked!`. `swallowed` holds mouse
     # buttons whose press was not reported, so that their release is not either.
     want_lock::Bool             # guarded by `lock`
-    lock_at::Tuple{Float32,Float32}     # guarded by `lock`: where the mouse stays, in pixels
+    lock_at::Tuple{Float64,Float64}     # guarded by `lock`: where the mouse stays, in pixels
     locked::Bool                # guarded by `lock`
     swallowed::ButtonSet        # guarded by `lock`
     # What the application has asked of the OS window. Written under `lock`
@@ -463,7 +463,7 @@ mutable struct Inbox
     # applies it the next time it runs.
     cursor::Cursor
     text_input::Bool
-    text_caret::NTuple{4,Float32}   # x, y, width, height of the caret, in pixels
+    text_caret::NTuple{4,Float64}   # x, y, width, height of the caret, in pixels
     @atomic requests_pending::Bool
     # The window's size in the window system's own units, which mouse
     # positions arrive in. Platform thread only.
@@ -472,7 +472,7 @@ mutable struct Inbox
     applied_cursor::Cursor          # platform thread only
     applied_lock::Bool              # platform thread only: what the backend was last told
     @atomic framebuffer::UInt64 # width << 32 | height, in pixels
-    @atomic scale::Float32
+    @atomic scale::Float64
     @atomic should_close::Bool  # see `should_close(window)`
     # The size of the newest frame that was handed over for display, packed
     # like `framebuffer`; zero before the first. Written by the task that draws.
@@ -490,10 +490,10 @@ function Inbox(width::Integer, height::Integer, headless::Bool)
     # and to be without the keyboard until it says so: window systems may not
     # give it to a new window (KDE's focus stealing prevention, for one).
     # A headless window has nothing to share the keyboard with.
-    return Inbox(Threads.SpinLock(), Event[], Waker(), ButtonSet(), (NaN32, NaN32),
-                 true, headless, false, false, (NaN32, NaN32), false, ButtonSet(),
-                 Cursors.arrow, false, (0.0f0, 0.0f0, 0.0f0, 0.0f0), false,
-                 width, height, Cursors.arrow, false, _pack_size(width, height), 1.0f0, false,
+    return Inbox(Threads.SpinLock(), Event[], Waker(), ButtonSet(), (NaN, NaN),
+                 true, headless, false, false, (NaN, NaN), false, ButtonSet(),
+                 Cursors.arrow, false, (0.0, 0.0, 0.0, 0.0), false,
+                 width, height, Cursors.arrow, false, _pack_size(width, height), 1.0, false,
                  UInt64(0), UInt64(0), time_ns(), headless, Int64(0))
 end
 
@@ -517,7 +517,7 @@ _unpack_size(packed::UInt64) = (Int(packed >> 32), Int(packed % UInt32))
 # not posted, nor its release: that is the click that gives the window back
 # the keyboard, after which the lock takes effect again.
 function _post!(inbox::Inbox, tag::EventTag; button::Int = 0, pressed::Bool = false,
-                repeat::Bool = false, x::Float32 = NaN32, y::Float32 = NaN32,
+                repeat::Bool = false, x::Real = NaN, y::Real = NaN,
                 text::String = "", state::Bool = false, relative::Bool = false)
     button_index = button
     posted = false
@@ -538,11 +538,12 @@ function _post!(inbox::Inbox, tag::EventTag; button::Int = 0, pressed::Bool = fa
                 inbox.buttons = _with(inbox.buttons, button_index % UInt8, pressed)
                 which = Button(button_index)
             end
-            scroll = motion = (0.0f0, 0.0f0)
+            scroll = motion = (0.0, 0.0)
+            amount = (Float64(x), Float64(y))
             if tag === EventTags.motion
-                relative ? (motion = (x, y)) : (inbox.mouse = (x, y))
+                relative ? (motion = amount) : (inbox.mouse = amount)
             elseif tag === EventTags.scroll
-                scroll = (x, y)
+                scroll = amount
             end
             push!(inbox.pending, Event(tag, _clock(inbox), which, pressed, repeat, inbox.buttons,
                                        inbox.mouse, motion, scroll, text, inbox.visible,
@@ -612,7 +613,7 @@ function _start_events!(inbox::Inbox)
         empty!(pending)
         now = _clock(inbox)
         start(tag::EventTag, visible::Bool) = Event(tag, now, Buttons.none, false, false,
-            inbox.buttons, inbox.mouse, (0.0f0, 0.0f0), (0.0f0, 0.0f0), "", visible,
+            inbox.buttons, inbox.mouse, (0.0, 0.0), (0.0, 0.0), "", visible,
             inbox.focused, inbox.locked)
         push!(pending, start(EventTags.resize, true))
         inbox.visible || push!(pending, start(EventTags.visibility, false))

@@ -106,7 +106,7 @@ mutable struct Win32Window
     want_lock::Bool                 # what `_set_mouse_lock!` was last told
     locked::Bool                    # the lock is in effect: clipped, hidden, raw input on
     activating_click::Bool          # the window was activated by a click that is not over yet
-    raw_last::Tuple{Float32,Float32}    # an absolute pointing device's last position; NaN for none
+    raw_last::Tuple{Float64,Float64}    # an absolute pointing device's last position; NaN for none
 end
 
 mutable struct Win32Backend <: Backend
@@ -315,7 +315,7 @@ function _win32_handle!(backend::Win32Backend, window::Win32Window, message::UIn
     elseif message == WM_DPICHANGED
         # The window moved to a monitor with another scale. Windows suggests a
         # new position and size (a RECT of four Int32s) to keep its apparent size.
-        @atomic inbox.scale = _loword(wparam) / 96.0f0
+        @atomic inbox.scale = _loword(wparam) / 96
         rect = unsafe_load(Ptr{NTuple{4,Int32}}(lparam))
         ccall((:SetWindowPos, user32), Cint, (HWND, HWND, Cint, Cint, Cint, Cint, UInt32),
               hwnd, C_NULL, rect[1], rect[2], rect[3] - rect[1], rect[4] - rect[2], 0x0014)
@@ -336,8 +336,8 @@ function _win32_handle!(backend::Win32Backend, window::Win32Window, message::UIn
             track = Ref((UInt32(24), UInt32(2), hwnd, UInt32(0)))
             ccall((:TrackMouseEvent, user32), Cint, (Ptr{Cvoid},), track)
         end
-        _post!(inbox, EventTags.motion; x = Float32(_signed16(_loword(lparam))),
-               y = Float32(_signed16(_hiword(lparam))))
+        _post!(inbox, EventTags.motion; x = _signed16(_loword(lparam)),
+               y = _signed16(_hiword(lparam)))
         return 0
     elseif message == WM_MOUSELEAVE
         window.mouse_inside = false
@@ -351,8 +351,8 @@ function _win32_handle!(backend::Win32Backend, window::Win32Window, message::UIn
                  message in (WM_RBUTTONDOWN, WM_RBUTTONUP) ? Buttons.mouse_right :
                  message in (WM_MBUTTONDOWN, WM_MBUTTONUP) ? Buttons.mouse_middle :
                  _hiword(wparam) == 1 ? Buttons.mouse_4 : Buttons.mouse_5
-        _post!(inbox, EventTags.motion; x = Float32(_signed16(_loword(lparam))),
-               y = Float32(_signed16(_hiword(lparam))))
+        _post!(inbox, EventTags.motion; x = _signed16(_loword(lparam)),
+               y = _signed16(_hiword(lparam)))
         _post!(inbox, EventTags.button; button = Int(button), pressed)
         # While a button is held, keep getting the mouse even outside the
         # window, so that a drag can go on there and its end is seen.
@@ -374,9 +374,9 @@ function _win32_handle!(backend::Win32Backend, window::Win32Window, message::UIn
         return message in (WM_XBUTTONDOWN, WM_XBUTTONUP) ? 1 : 0
     elseif message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL
         # 120 is one notch; touchpads and fine wheels send smaller amounts.
-        amount = _signed16(_hiword(wparam)) / 120.0f0
-        _post!(inbox, EventTags.scroll; x = message == WM_MOUSEHWHEEL ? amount : 0.0f0,
-               y = message == WM_MOUSEWHEEL ? amount : 0.0f0)
+        amount = _signed16(_hiword(wparam)) / 120
+        _post!(inbox, EventTags.scroll; x = message == WM_MOUSEHWHEEL ? amount : 0.0,
+               y = message == WM_MOUSEWHEEL ? amount : 0.0)
         return 0
     elseif message == WM_SETCURSOR
         if _loword(lparam) == HTCLIENT  # the mouse is over the drawable area
@@ -504,7 +504,7 @@ function _create_window!(backend::Win32Backend, platform::Platform, request::Req
     # scale. Find the scale, then the size of the whole window around it.
     dpi = ccall((:GetDpiForSystem, user32), UInt32, ())
     dpi == 0 && (dpi = UInt32(96))
-    scale = dpi / 96.0f0
+    scale = dpi / 96
     width = max(Int32(1), round(Int32, request.width * scale))
     height = max(Int32(1), round(Int32, request.height * scale))
     rect = Ref((Int32(0), Int32(0), width, height))
@@ -519,12 +519,12 @@ function _create_window!(backend::Win32Backend, platform::Platform, request::Req
     hwnd == C_NULL && error(_win32_error("creating a window"))
     inbox = request.inbox::Inbox
     window = Win32Window(hwnd, inbox, _win32_cursor(backend, Cursors.arrow), false, 0, 0,
-                         false, false, false, false, (NaN32, NaN32))
+                         false, false, false, false, (NaN, NaN))
     backend.windows[hwnd] = window
 
     # The scale of the monitor it actually landed on, and its real size.
     window_dpi = ccall((:GetDpiForWindow, user32), UInt32, (HWND,), hwnd)
-    @atomic inbox.scale = (window_dpi == 0 ? dpi : window_dpi) / 96.0f0
+    @atomic inbox.scale = (window_dpi == 0 ? dpi : window_dpi) / 96
     client = Ref((Int32(0), Int32(0), Int32(0), Int32(0)))
     ccall((:GetClientRect, user32), Cint, (HWND, Ptr{Cvoid}), hwnd, client)
     @atomic inbox.framebuffer = _pack_size(client[][3], client[][4])
@@ -615,7 +615,7 @@ function _set_cursor!(backend::Win32Backend, handle::Ptr{Cvoid}, cursor::Cursor)
 end
 
 function _set_text_input!(::Win32Backend, handle::Ptr{Cvoid}, inbox::Inbox, active::Bool,
-                          caret::NTuple{4,Float32})
+                          caret::NTuple{4,Float64})
     # Give the window its default input context while text is being entered,
     # and none otherwise, so that keys reach the application as plain key
     # presses when no text field is active. 0x0010 is IACE_DEFAULT.
@@ -652,7 +652,7 @@ end
 # over; those only put off its start.
 
 function _set_mouse_lock!(backend::Win32Backend, handle::Ptr{Cvoid}, inbox::Inbox, locked::Bool,
-                          at::Tuple{Float32,Float32})
+                          at::Tuple{Float64,Float64})
     window = get(backend.windows, handle, nothing)
     window === nothing && return
     window.want_lock = locked
@@ -677,7 +677,7 @@ function _win32_lock!(backend::Win32Backend, window::Win32Window)
         return                          # with no way to tell how far the mouse moves, leave it free
     end
     window.locked = true
-    window.raw_last = (NaN32, NaN32)
+    window.raw_last = (NaN, NaN)
     _win32_clip!(window)
     ccall((:SetCursor, user32), Ptr{Cvoid}, (Ptr{Cvoid},), _win32_blank_cursor(backend))
     _set_locked!(window.inbox, true)
@@ -779,19 +779,19 @@ function _win32_raw_input!(backend::Win32Backend, window::Win32Window, lparam::I
             width = ccall((:GetSystemMetrics, user32), Cint, (Cint,), SM_CXSCREEN)
             height = ccall((:GetSystemMetrics, user32), Cint, (Cint,), SM_CYSCREEN)
         end
-        x = left + last_x / 65535.0f0 * width
-        y = top + last_y / 65535.0f0 * height
+        x = left + last_x / 65535 * width
+        y = top + last_y / 65535 * height
         previous_x, previous_y = window.raw_last
         window.raw_last = (x, y)
         # The first position since the lock only says where the device is.
         (isnan(previous_x) || isnan(previous_y)) && return
         dx, dy = x - previous_x, y - previous_y
     else
-        dx, dy = Float32(last_x), Float32(last_y)
+        dx, dy = Float64(last_x), Float64(last_y)
     end
     # Reports of buttons and the wheel come this way as well, with no movement.
     (dx == 0 && dy == 0) && return
-    _post!(window.inbox, EventTags.motion; x = Float32(dx), y = Float32(dy), relative = true)
+    _post!(window.inbox, EventTags.motion; x = dx, y = dy, relative = true)
     return
 end
 

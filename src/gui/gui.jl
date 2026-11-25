@@ -17,9 +17,9 @@ can be assigned.
   `border`, `text`, `dim_text`.
 """
 Base.@kwdef mutable struct Style
-    font_size::Float32 = 14
-    padding::Float32 = 6
-    scrollbar_width::Float32 = 10
+    font_size::Float64 = 14
+    padding::Float64 = 6
+    scrollbar_width::Float64 = 10
     double_click::Int64 = 400_000_000
     panel::RGBA{Float32} = RGBA{Float32}(0.11, 0.12, 0.15, 0.94)
     widget::RGBA{Float32} = RGBA{Float32}(0.22, 0.24, 0.29, 1)
@@ -98,13 +98,13 @@ struct ScrollFrame
     id::ID
     area::Rect                  # in pixels
     bar::Rect                   # in pixels
-    view_height::Float32        # relative, like the area it was given
-    top::Float32                # where the content starts when not scrolled, relative
+    view_height::Float64        # relative, like the area it was given
+    top::Float64                # where the content starts when not scrolled, relative
     layer::Int32                # the overlay it was begun in
     clips::Int                  # how many clips there were, its own included
     rows::Rows
-    offset::Float32             # what the user and the application asked for, not yet clamped
-    drawn::Float32              # the offset the content is drawn at
+    offset::Float64             # what the user and the application asked for, not yet clamped
+    drawn::Float64              # the offset the content is drawn at
     hovered::Bool               # the mouse is over the bar
 end
 
@@ -129,7 +129,7 @@ Base.@kwdef mutable struct Gui
     const atlas::GlyphAtlas = GlyphAtlas()
 
     # Input: what the widgets make of `window.frame_events`.
-    mouse::Tuple{Float32,Float32} = (NaN32, NaN32)
+    mouse::Tuple{Float64,Float64} = (NaN, NaN)
     mouse_down::Bool = false
     mouse_pressed::Bool = false         # the left button went down since the last frame
     mouse_released::Bool = false
@@ -139,7 +139,7 @@ Base.@kwdef mutable struct Gui
     # Dragging the scene: from a press of the left button that is not on the
     # interface to its release.
     scene_drag::Bool = false
-    drag::Tuple{Float32,Float32} = (0, 0)   # how far it was dragged in this frame's events
+    drag::Tuple{Float64,Float64} = (0, 0)   # how far it was dragged in this frame's events
 
     # Widgets are known by the `ID` they are given.
     const drawn::Set{ID} = Set{ID}()    # the ids used so far in this frame
@@ -167,10 +167,10 @@ Base.@kwdef mutable struct Gui
     # Scroll areas: those begun and not yet ended (see `begin_scroll!`), and
     # how high each one's content was in the last frame it was drawn.
     const scroll_stack::Vector{ScrollFrame} = ScrollFrame[]
-    const scroll_heights::Dict{ID,Float32} = Dict{ID,Float32}()
+    const scroll_heights::Dict{ID,Float64} = Dict{ID,Float64}()
     scroll_focus::Rect = Rect(0, 0, 0, 0)   # where the focused widget was drawn, in pixels,
     scroll_focus_owner::ID = NO_ID          # ... in this scroll area, in this frame
-    scroll_grab::Float32 = 0            # where on the thumb it is being dragged, in pixels
+    scroll_grab::Float64 = 0            # where on the thumb it is being dragged, in pixels
 
     # The text field or selectable label that has focus.
     caret_owner::ID = NO_ID
@@ -179,9 +179,9 @@ Base.@kwdef mutable struct Gui
     dragging_text::Bool = false         # the mouse is extending the selection
     click_widget::ID = NO_ID            # for double and triple clicks
     click_time::Int64 = 0
-    click_x::Float32 = 0
+    click_x::Float64 = 0
     click_count::Int = 0
-    text_offset::Float32 = 0            # how far the text is scrolled to the left
+    text_offset::Float64 = 0            # how far the text is scrolled to the left
     composing::String = ""              # what an input method is composing at the caret
     text_field_active::Bool = false     # a focused text field was drawn this frame
     started_text_input::Bool = false
@@ -217,13 +217,13 @@ Base.@kwdef mutable struct Gui
     cursor::Cursor = Cursors.arrow      # the pointer shape the frame's widgets ask for
     requested_cursor::Union{Nothing,Cursor} = nothing   # what `set_cursor!` asked for during the frame
     used::Bool = false                  # any widget was drawn this frame
-    const positions::Vector{Float32} = Float32[]    # scratch: pen positions in a string
+    const positions::Vector{Float64} = Float64[]    # scratch: pen positions in a string
     const shape::Vector{Vertex} = Vertex[]          # scratch: one rounded rectangle
 end
 
 Gui(font::Font) = Gui(; font)
 
-_contains(rect::Rect, (x, y)::Tuple{Float32,Float32}) =
+_contains(rect::Rect, (x, y)::Tuple{Float64,Float64}) =
     rect.x <= x < rect.x + rect.width && rect.y <= y < rect.y + rect.height
 
 function _set_focus!(gui::Gui, id::ID)

@@ -10,7 +10,7 @@ struct Glyph
     height::Int32
     left::Int32         # from the pen to the left edge of the bitmap
     top::Int32          # from the baseline up to the top edge of the bitmap
-    advance::Float32
+    advance::Float64
 end
 
 const ATLAS_WIDTH = 1024
@@ -97,7 +97,7 @@ function _rasterize!(atlas::GlyphAtlas, font::Font, size_key::Int32, index::UInt
     # Glyphs are drawn on whole pixels, so the advance is a whole number of
     # them: the same letters are then evenly spaced. It is the unhinted
     # advance, which is in 1/65536 pixel.
-    advance = Float32(_whole_pixels(slot.linearHoriAdvance, 65536))
+    advance = Float64(_whole_pixels(slot.linearHoriAdvance, 65536))
     width, height = Int(bitmap.width), Int(bitmap.rows)
     if width == 0 || height == 0 || bitmap.pixel_mode != FT_PIXEL_MODE_GRAY
         return Glyph(0, 0, 0, 0, 0, 0, advance)

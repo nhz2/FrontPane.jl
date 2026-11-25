@@ -13,9 +13,9 @@ Vertical measurements of a font at one size, in pixels, as returned by
 - `line_height`: from one baseline to the next.
 """
 struct FontMetrics
-    ascent::Float32
-    descent::Float32
-    line_height::Float32
+    ascent::Float64
+    descent::Float64
+    line_height::Float64
 end
 
 """

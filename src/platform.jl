@@ -304,7 +304,7 @@ end
 # not, and the click that brings the window back, so a backend need not
 # be exact about which it reports around those moments.
 _set_mouse_lock!(::Backend, handle::Ptr{Cvoid}, inbox::Inbox, locked::Bool,
-                 at::Tuple{Float32,Float32}) = nothing
+                 at::Tuple{Float64,Float64}) = nothing
 
 # Called by the task that draws, after a frame, whether or not one was shown.
 function _frame_done()

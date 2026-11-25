@@ -26,6 +26,9 @@ One corner of a triangle for [`draw_tri!`](@ref).
   image, add it with [`append_texture!`](@ref) and use coordinates inside the
   rectangle that returns.
 - `color`: any `Colors.jl` color. Colors without an alpha channel are opaque.
+
+A `Vertex` is what the GPU reads, so its fields are `Float32` and its color is
+an `RGBA{Float32}`, whatever numbers it was made from.
 """
 struct Vertex
     x::Float32
@@ -42,10 +45,10 @@ end
 An axis-aligned rectangle in pixels, with `(x, y)` its top-left corner.
 """
 struct Rect
-    x::Float32
-    y::Float32
-    width::Float32
-    height::Float32
+    x::Float64
+    y::Float64
+    width::Float64
+    height::Float64
 end
 
 # A run of vertices drawn with one scissor rectangle (x, y, width, height).

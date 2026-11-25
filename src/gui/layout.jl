@@ -17,8 +17,8 @@ and right and `vertical` on the top and bottom. Negative amounts make it larger.
 inset(rect::Rect, amount::Real) = inset(rect, amount, amount)
 inset(rect::Rect, horizontal::Real, vertical::Real) =
     Rect(rect.x + horizontal, rect.y + vertical,
-         max(0.0f0, rect.width - 2 * Float32(horizontal)),
-         max(0.0f0, rect.height - 2 * Float32(vertical)))
+         max(0.0, rect.width - 2 * horizontal),
+         max(0.0, rect.height - 2 * vertical))
 
 """
     cut_top(rect, height; gap = 0) -> (piece, rest)
@@ -40,29 +40,29 @@ A piece is never larger than what is there, and the rest is empty once
 everything has been taken.
 """
 function cut_top(rect::Rect, height::Real; gap::Real = 0)
-    taken = clamp(Float32(height), 0.0f0, rect.height)
-    used = min(rect.height, taken + Float32(gap))
+    taken = clamp(height, 0.0, rect.height)
+    used = min(rect.height, taken + gap)
     return Rect(rect.x, rect.y, rect.width, taken),
            Rect(rect.x, rect.y + used, rect.width, rect.height - used)
 end
 
 function cut_bottom(rect::Rect, height::Real; gap::Real = 0)
-    taken = clamp(Float32(height), 0.0f0, rect.height)
-    used = min(rect.height, taken + Float32(gap))
+    taken = clamp(height, 0.0, rect.height)
+    used = min(rect.height, taken + gap)
     return Rect(rect.x, rect.y + rect.height - taken, rect.width, taken),
            Rect(rect.x, rect.y, rect.width, rect.height - used)
 end
 
 function cut_left(rect::Rect, width::Real; gap::Real = 0)
-    taken = clamp(Float32(width), 0.0f0, rect.width)
-    used = min(rect.width, taken + Float32(gap))
+    taken = clamp(width, 0.0, rect.width)
+    used = min(rect.width, taken + gap)
     return Rect(rect.x, rect.y, taken, rect.height),
            Rect(rect.x + used, rect.y, rect.width - used, rect.height)
 end
 
 function cut_right(rect::Rect, width::Real; gap::Real = 0)
-    taken = clamp(Float32(width), 0.0f0, rect.width)
-    used = min(rect.width, taken + Float32(gap))
+    taken = clamp(width, 0.0, rect.width)
+    used = min(rect.width, taken + gap)
     return Rect(rect.x + rect.width - taken, rect.y, taken, rect.height),
            Rect(rect.x, rect.y, rect.width - used, rect.height)
 end
@@ -80,14 +80,14 @@ of equal size, with `gap` between neighbors.
 """
 function split_columns(rect::Rect, count::Integer; gap::Real = 0)
     count >= 0 || throw(ArgumentError("the number of columns cannot be negative"))
-    width = count == 0 ? 0.0f0 : max(0.0f0, (rect.width - (count - 1) * Float32(gap)) / count)
-    return [Rect(rect.x + (i - 1) * (width + Float32(gap)), rect.y, width, rect.height) for i in 1:count]
+    width = count == 0 ? 0.0 : max(0.0, (rect.width - (count - 1) * gap) / count)
+    return [Rect(rect.x + (i - 1) * (width + gap), rect.y, width, rect.height) for i in 1:count]
 end
 
 function split_rows(rect::Rect, count::Integer; gap::Real = 0)
     count >= 0 || throw(ArgumentError("the number of rows cannot be negative"))
-    height = count == 0 ? 0.0f0 : max(0.0f0, (rect.height - (count - 1) * Float32(gap)) / count)
-    return [Rect(rect.x, rect.y + (i - 1) * (height + Float32(gap)), rect.width, height) for i in 1:count]
+    height = count == 0 ? 0.0 : max(0.0, (rect.height - (count - 1) * gap) / count)
+    return [Rect(rect.x, rect.y + (i - 1) * (height + gap), rect.width, height) for i in 1:count]
 end
 
 @doc (@doc split_columns) split_rows
@@ -111,10 +111,10 @@ name, control = cut_left(row!(rows), 0.1; gap = 0.01)   # a row splits like any 
 """
 mutable struct Rows
     area::Rect
-    const height::Float32
-    const gap::Float32
+    const height::Float64
+    const gap::Float64
 end
-Rows(area::Rect, height::Real; gap::Real = 0) = Rows(area, Float32(height), Float32(gap))
+Rows(area::Rect, height::Real; gap::Real = 0) = Rows(area, height, gap)
 
 """
     row!(rows::Rows, height = rows.height) -> Rect

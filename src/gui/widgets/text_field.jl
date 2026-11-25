@@ -4,7 +4,7 @@
 
 # Fill `positions` with where the pen is before each character of `text`, and
 # at its end.
-function _pen_positions!(positions::Vector{Float32}, window::Window, text::String, size)
+function _pen_positions!(positions::Vector{Float64}, window::Window, text::String, size)
     empty!(positions)
     width, _ = _layout((glyph, pen, line) -> push!(positions, pen), window.gui.atlas,
                        window.gui.font, text, _size_key(size))
@@ -16,9 +16,9 @@ _in_word(character::Char) = isletter(character) || isnumeric(character) || chara
 
 # The pen position at caret position `caret`, and the caret position whose pen
 # position is nearest to `target`.
-_pen_at(positions::Vector{Float32}, caret::Int) =
+_pen_at(positions::Vector{Float64}, caret::Int) =
     positions[clamp(caret, 0, length(positions) - 1) + 1]
-function _nearest_boundary(positions::Vector{Float32}, target::Real)
+function _nearest_boundary(positions::Vector{Float64}, target::Real)
     nearest = 1
     for i in eachindex(positions)
         abs(positions[i] - target) < abs(positions[nearest] - target) && (nearest = i)
@@ -126,8 +126,8 @@ end
 # How far text `width` wide is moved to the right to align it in `room`; 0 if
 # it does not fit, when it starts at the left edge and scrolls.
 function _align_shift(width::Real, room::Real, align::Symbol)
-    align === :left && return 0.0f0
-    spare = max(0.0f0, Float32(room - width))
+    align === :left && return 0.0
+    spare = max(0.0, room - width)
     return align === :center ? spare / 2 : spare
 end
 
@@ -286,8 +286,8 @@ function _draw_line!(window::Window, inner::Rect, text::String, focused::Bool; e
     stops = _pen_positions!(gui.positions, window, text, size)
     # Scroll just far enough to keep the caret inside the line.
     caret_x = _pen_at(stops, gui.caret + composed)
-    offset = clamp(gui.text_offset, max(0.0f0, caret_x - inner.width), caret_x)
-    offset = min(offset, max(0.0f0, last(stops) - inner.width))
+    offset = clamp(gui.text_offset, max(0.0, caret_x - inner.width), caret_x)
+    offset = min(offset, max(0.0, last(stops) - inner.width))
     gui.text_offset = offset
     offset -= _align_shift(last(stops), inner.width, align)    # text that fits does not scroll
     metrics = font_metrics(gui.font, size)
@@ -304,13 +304,13 @@ function _draw_line!(window::Window, inner::Rect, text::String, focused::Bool; e
     if composed > 0
         # Underlined, as text that is not finished is.
         from = _pen_at(stops, gui.caret)
-        thickness = max(1.0f0, round(_px(window, 1)))
+        thickness = max(1.0, round(_px(window, 1)))
         push_clip!(window, inner)
         draw_rect!(window, Rect(round(inner.x + from - offset), top + metrics.line_height - thickness,
                                 round(caret_x - from), thickness), color)
         pop_clip!(window)
     end
-    caret = Rect(round(inner.x + caret_x - offset), top, max(1.0f0, _px(window, 1)),
+    caret = Rect(round(inner.x + caret_x - offset), top, max(1.0, _px(window, 1)),
                  metrics.line_height)
     draw_rect!(window, caret, color)
     if editable

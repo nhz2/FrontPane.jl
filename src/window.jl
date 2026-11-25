@@ -40,7 +40,7 @@ happens; a wait on it ends when enough time has been fed.
   event taken in; `true` for a new window. It is `false` while the window is
   minimized, and frames are not drawn then. See `EventTags.visibility` under
   [`Event`](@ref).
-- `mouse::Tuple{Float32,Float32}`: `(x, y)` of the mouse in pixels, as of that
+- `mouse::Tuple{Float64,Float64}`: `(x, y)` of the mouse in pixels, as of that
   same event; both `NaN` while the mouse is not over the window. While the
   mouse is locked, it stays where it was locked.
 - `focused::Bool`: whether the window has the keyboard, as of the newest
@@ -48,7 +48,7 @@ happens; a wait on it ends when enough time has been fed.
   system gives it the keyboard; a headless window starts with it. See `EventTags.focus` under [`Event`](@ref).
 - `mouse_locked::Bool`: whether the application has locked the mouse, with
   [`lock_mouse!`](@ref).
-- `scale::Float32`: how many pixels correspond to one unit of the size that
+- `scale::Float64`: how many pixels correspond to one unit of the size that
   was requested from the OS (2.0 on a typical high-DPI display). Updated
   together with `size`.
 - `time::Int64`: the window's clock when this frame began, in nanoseconds.
@@ -81,10 +81,10 @@ mutable struct Window
     const events::Vector{Event}
     const frame_events::Vector{Event}
     buttons::ButtonSet
-    mouse::Tuple{Float32,Float32}
+    mouse::Tuple{Float64,Float64}
     visible::Bool
     size::Tuple{Int,Int}
-    scale::Float32
+    scale::Float64
     time::Int64
     dt::Int64
     background::RGBA{Float32}
@@ -134,7 +134,7 @@ mutable struct Window
     # Where the mouse was before this frame's first event: where the last
     # frame's events left it. Events give positions, so movement is the
     # difference from the one before, and the first one's is from this.
-    frame_start_mouse::Tuple{Float32,Float32}
+    frame_start_mouse::Tuple{Float64,Float64}
     focused::Bool
     mouse_locked::Bool
 
@@ -434,7 +434,7 @@ function _open_window(title::String, width::Int, height::Int, headless::Bool, so
         _create_gui_objects!(graphics, family, color_format, depth_format)
         properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(graphics, physical_device)
 
-        window = Window(Event[], Event[], ButtonSet(), (NaN32, NaN32), true,
+        window = Window(Event[], Event[], ButtonSet(), (NaN, NaN), true,
             _unpack_size(@atomic inbox.framebuffer), (@atomic inbox.scale), Int64(0), Int64(0),
             background, Cursors.arrow, nothing, Gui(font),
             graphics.instance, physical_device, device, queue, family,
@@ -444,7 +444,7 @@ function _open_window(title::String, width::Int, height::Int, headless::Bool, so
             nothing, nothing, nothing,
             UInt8[0xff], (1, 1), true, 0,
             false, Vertex[], Batch[], FrameImage[], UInt8[], Tuple{Int,Int}[], (0, 0),
-            NTuple{4,Int32}[], frames_left, (NaN32, NaN32), headless, false, 0, 0, false, nothing)
+            NTuple{4,Int32}[], frames_left, (NaN, NaN), headless, false, 0, 0, false, nothing)
     finally
         if window === nothing
             # Opening failed part-way: undo what was done.
@@ -751,7 +751,7 @@ mouse to `(x, y)` in pixels. Pass `NaN, NaN` for the mouse leaving the window.
 May be called from any task or thread. See also [`feed_button!`](@ref).
 """
 function feed_motion!(window::Window, x::Real, y::Real)
-    _post!(window.inbox, EventTags.motion; x = Float32(x), y = Float32(y))
+    _post!(window.inbox, EventTags.motion; x, y)
     return nothing
 end
 
@@ -786,7 +786,7 @@ that amount; one notch of a mouse wheel is 1.0. May be called from any task or
 thread. See also [`feed_button!`](@ref).
 """
 function feed_scroll!(window::Window, scroll_x::Real, scroll_y::Real)
-    _post!(window.inbox, EventTags.scroll; x = Float32(scroll_x), y = Float32(scroll_y))
+    _post!(window.inbox, EventTags.scroll; x = scroll_x, y = scroll_y)
     return nothing
 end
 
@@ -823,7 +823,7 @@ while the mouse is not locked, as such motion would be. May be called from any
 task or thread. See also [`feed_motion!`](@ref).
 """
 function feed_mouse_moved!(window::Window, dx::Real, dy::Real)
-    _post!(window.inbox, EventTags.motion; x = Float32(dx), y = Float32(dy), relative = true)
+    _post!(window.inbox, EventTags.motion; x = dx, y = dy, relative = true)
     return nothing
 end
 
@@ -923,7 +923,7 @@ function lock_mouse!(window::Window, locked::Bool)
         # The mouse stays where the application knows it to be, or in the
         # middle if it is not over the window.
         x, y = window.mouse
-        inbox.lock_at = isnan(x) || isnan(y) ? (Float32(window.size[1] / 2), Float32(window.size[2] / 2)) :
+        inbox.lock_at = isnan(x) || isnan(y) ? (window.size[1] / 2, window.size[2] / 2) :
                         (x, y)
     end
     focused = inbox.focused
@@ -1336,7 +1336,7 @@ function draw_image!(window::Window, image::AbstractMatrix{<:Colorant}, x::Real,
     _append_rgba!(window.image_bytes, image)
     # Texture coordinates are relative to the image for now; where it goes in
     # the texture it shares with the frame's other images is decided at the end.
-    left, top = round(Float32(x)), round(Float32(y))
+    left, top = round(Float64(x)), round(Float64(y))
     right, bottom = left + width, top + height
     color = RGBA{Float32}(1, 1, 1, clamp(Float32(opacity), 0, 1))
     a, b = Vertex(left, top, 0, 0, color), Vertex(right, top, width, 0, color)

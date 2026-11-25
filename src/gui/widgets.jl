@@ -79,7 +79,7 @@ end
 
 # Whether `point` is on the interface of the last frame drawn. While a frame is
 # being drawn, its own regions are not all known yet; those of the last are.
-function _on_interface(window::Window, point::Tuple{Float32,Float32})
+function _on_interface(window::Window, point::Tuple{Float64,Float64})
     gui = window.gui
     regions = window.drawing ? gui.regions_before : gui.regions
     return any(region -> _contains(region[2], point), regions)
@@ -87,7 +87,7 @@ end
 
 # The scroll area that the wheel at `point` goes to, as of the last frame
 # drawn: that of the topmost region there (see `begin_scroll!`), or NO_ID.
-function _wheel_owner_at(window::Window, point::Tuple{Float32,Float32})
+function _wheel_owner_at(window::Window, point::Tuple{Float64,Float64})
     gui = window.gui
     regions = window.drawing ? gui.regions_before : gui.regions
     index = findlast(region -> _contains(region[2], point), regions)
@@ -98,7 +98,7 @@ function _begin_gui_frame!(window::Window)
     gui = window.gui
     # A locked mouse is the application's: to the widgets it is not there.
     locked = window.mouse_locked
-    gui.mouse = locked ? (NaN32, NaN32) : window.mouse
+    gui.mouse = locked ? (NaN, NaN) : window.mouse
     gui.mouse_down = !locked && Buttons.mouse_left in window.buttons
     gui.mouse_pressed = gui.mouse_released = gui.press_taken = false
     for event in window.frame_events
@@ -119,7 +119,7 @@ function _begin_gui_frame!(window::Window)
 
     # Dragging the scene, through the frame's events in order: from a press of
     # the left button that is not on the interface to its release.
-    drag = (0.0f0, 0.0f0)
+    drag = (0.0, 0.0)
     previous = window.frame_start_mouse
     for event in window.frame_events
         tag = event.tag
@@ -400,9 +400,9 @@ end
 # Helpers shared by the widgets.
 
 # A length from the style, in pixels on this window.
-_px(window::Window, length::Real) = round(Float32(length) * window.scale)
+_px(window::Window, length::Real) = round(length * window.scale)
 
-_font_px(window::Window) = max(1.0f0, _px(window, window.gui.style.font_size))
+_font_px(window::Window) = max(1.0, _px(window, window.gui.style.font_size))
 
 # Note that a widget with this id is drawn in this frame. An id may be used
 # once per frame: two widgets with one identity would share what is
@@ -434,7 +434,7 @@ function pixel_rect(window::Window, rect::Rect)
     width, height = window.size
     x0, y0 = round(rect.x * width), round(rect.y * height)
     x1, y1 = round((rect.x + rect.width) * width), round((rect.y + rect.height) * height)
-    return Rect(x0, y0, max(0.0f0, x1 - x0), max(0.0f0, y1 - y0))
+    return Rect(x0, y0, max(0.0, x1 - x0), max(0.0, y1 - y0))
 end
 
 """
@@ -504,7 +504,7 @@ function _visible(window::Window, rect::Rect)
     x, y, width, height = _current_clip(window)
     x0, y0 = max(rect.x, x), max(rect.y, y)
     x1, y1 = min(rect.x + rect.width, x + width), min(rect.y + rect.height, y + height)
-    return Rect(x0, y0, max(0.0f0, x1 - x0), max(0.0f0, y1 - y0))
+    return Rect(x0, y0, max(0.0, x1 - x0), max(0.0, y1 - y0))
 end
 
 # Mouse handling common to all widgets. Returns whether the mouse is over the
@@ -572,7 +572,7 @@ function _draw_box!(window::Window, rect::Rect, color::RGBA{Float32}; focused::B
     if edge === nothing
         draw_rect!(window, rect, color; radius)
     else
-        width = max(1.0f0, _px(window, focused ? 1.5 : 1))
+        width = max(1.0, _px(window, focused ? 1.5 : 1))
         draw_rect!(window, rect, edge; radius)
         draw_rect!(window, inset(rect, width), color; radius = max(0, radius - width))
     end
@@ -587,7 +587,7 @@ function _draw_label!(window::Window, text::String, rect::Rect, color::RGBA{Floa
     line = font_metrics(window.gui.font, size).line_height
     x = rect.x - offset
     if align !== :left
-        spare = max(0.0f0, rect.width - measure_text(window, text; size)[1])
+        spare = max(0.0, rect.width - measure_text(window, text; size)[1])
         x = rect.x + (align === :center ? spare / 2 : spare)
     end
     push_clip!(window, rect)
@@ -690,7 +690,7 @@ lands on the interface; this is for an application that goes through
 interface's only over a scroll area (see [`scrolled`](@ref)).
 """
 over_gui(window::Window, point = window.mouse) =
-    _on_interface(window, (Float32(point[1]), Float32(point[2])))
+    _on_interface(window, (Float64(point[1]), Float64(point[2])))
 
 """
     wants_mouse(window) -> Bool
@@ -767,7 +767,7 @@ zoom *= 1.1^dy
 """
 function scrolled(window::Window)
     _check_drawing(window)
-    dx = dy = 0.0f0
+    dx = dy = 0.0
     for event in window.frame_events
         if event.tag === EventTags.scroll && (event.locked || _wheel_owner_at(window, event.mouse) == NO_ID)
             dx, dy = dx + event.scroll[1], dy + event.scroll[2]
@@ -811,7 +811,7 @@ camera.pitch = clamp(camera.pitch - 0.003 * dy, -1.5, 1.5)
 """
 function mouse_moved(window::Window)
     _check_drawing(window)
-    dx = dy = 0.0f0
+    dx = dy = 0.0
     for event in window.frame_events
         if event.tag === EventTags.motion && event.locked
             dx, dy = dx + event.motion[1], dy + event.motion[2]

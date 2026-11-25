@@ -6,11 +6,11 @@ _scroll_row_gap(window::Window) = _px(window, 2) / max(window.size[2], 1)
 
 # The thumb of a bar for content `content` high, `view` of which can be seen,
 # scrolled `offset` of at most `limit` down: its top and length, in pixels.
-function _scroll_thumb(bar::Rect, view::Float32, content::Float32, offset::Float32, limit::Float32)
+function _scroll_thumb(bar::Rect, view::Float64, content::Float64, offset::Float64, limit::Float64)
     shortest = min(bar.height, 2 * bar.width)
     length_ = clamp(bar.height * view / max(content, view), shortest, bar.height)
     travel = bar.height - length_
-    return bar.y + (limit > 0 ? travel * offset / limit : 0.0f0), length_
+    return bar.y + (limit > 0 ? travel * offset / limit : 0.0), length_
 end
 
 """
@@ -51,16 +51,16 @@ function begin_scroll!(window::Window, id::ID, area::Rect, offset::Real;
     gui = window.gui
     gui.used = true
     _claim_id!(gui, id)
-    window_height = Float32(max(window.size[2], 1))
+    window_height = max(window.size[2], 1)
     pixels = pixel_rect(window, area)
-    width = min(pixels.width, max(1.0f0, _px(window, gui.style.scrollbar_width)))
+    width = min(pixels.width, max(1.0, _px(window, gui.style.scrollbar_width)))
     bar = Rect(pixels.x + pixels.width - width, pixels.y, width, pixels.height)
-    inner = Rect(pixels.x, pixels.y, max(0.0f0, pixels.width - width - _px(window, 2)), pixels.height)
-    view = Float32(area.height)
+    inner = Rect(pixels.x, pixels.y, max(0.0, pixels.width - width - _px(window, 2)), pixels.height)
+    view = area.height
     # The content's height in the last frame; a new area's is not known yet.
-    content = get(gui.scroll_heights, id, Inf32)
-    limit = max(0.0f0, content - view)
-    offset = min(Float32(offset), limit)
+    content = get(gui.scroll_heights, id, Inf)
+    limit = max(0.0, content - view)
+    offset = min(Float64(offset), limit)
 
     line = font_metrics(gui.font, _font_px(window)).line_height
     for event in window.frame_events
@@ -75,7 +75,7 @@ function begin_scroll!(window::Window, id::ID, area::Rect, offset::Real;
     _add_region!(gui, id, visible_bar; owner = id)
     hovered = gui.hovered == id && _contains(visible_bar, gui.mouse) &&
               (gui.active == NO_ID || gui.active == id)
-    top, length_ = _scroll_thumb(bar, view, content, clamp(offset, 0.0f0, limit), limit)
+    top, length_ = _scroll_thumb(bar, view, content, clamp(offset, 0.0, limit), limit)
     travel = bar.height - length_
     if gui.mouse_pressed && hovered && !gui.press_taken
         gui.press_taken = true
@@ -84,8 +84,8 @@ function begin_scroll!(window::Window, id::ID, area::Rect, offset::Real;
         if top <= gui.mouse[2] < top + length_
             gui.scroll_grab = gui.mouse[2] - top
         else                                            # above or below the thumb: a page
-            offset = clamp(offset, 0.0f0, limit) + (gui.mouse[2] < top ? -view : view)
-            gui.scroll_grab = NaN32
+            offset = clamp(offset, 0.0, limit) + (gui.mouse[2] < top ? -view : view)
+            gui.scroll_grab = NaN
         end
     end
     if gui.active == id
@@ -97,15 +97,15 @@ function begin_scroll!(window::Window, id::ID, area::Rect, offset::Real;
     end
     use = _take_use!(gui, id, :scroll)
     if use !== nothing      # `flag`: by that much from where it is
-        offset = use.flag ? clamp(offset, 0.0f0, limit) + Float32(use.number) : Float32(use.number)
+        offset = use.flag ? clamp(offset, 0.0, limit) + use.number : use.number
     end
 
-    offset = max(offset, 0.0f0)
-    drawn = clamp(offset, 0.0f0, limit)
-    drawn = isfinite(drawn) ? round(drawn * window_height) / window_height : 0.0f0
+    offset = max(offset, 0.0)
+    drawn = clamp(offset, 0.0, limit)
+    drawn = isfinite(drawn) ? round(drawn * window_height) / window_height : 0.0
     push_clip!(window, inner)
     inner = relative_rect(window, inner)
-    rows = Rows(Rect(inner.x, area.y - drawn, inner.width, Inf32), height; gap)
+    rows = Rows(Rect(inner.x, area.y - drawn, inner.width, Inf), height; gap)
     push!(gui.scroll_stack, ScrollFrame(id, pixels, bar, view, area.y, last(gui.layer_stack),
                                         length(window.clips), rows, offset, drawn, hovered))
     return rows
@@ -132,9 +132,9 @@ function end_scroll!(window::Window)
         "`end_scroll!` with $open_clips `push_clip!` not yet popped in the scroll area"))
     pop!(gui.scroll_stack)
     pop_clip!(window)
-    window_height = Float32(max(window.size[2], 1))
+    window_height = max(window.size[2], 1)
     rows = frame.rows
-    content = max(0.0f0, rows.area.y - (frame.top - frame.drawn) - rows.gap)
+    content = max(0.0, rows.area.y - (frame.top - frame.drawn) - rows.gap)
     offset = frame.offset
 
     # Tab moved to a widget in the area that is out of view: just enough to show it.
@@ -147,8 +147,8 @@ function end_scroll!(window::Window)
             offset = frame.drawn + below / window_height
         end
     end
-    limit = max(0.0f0, content - frame.view_height)
-    offset = round(clamp(offset, 0.0f0, limit) * window_height) / window_height
+    limit = max(0.0, content - frame.view_height)
+    offset = round(clamp(offset, 0.0, limit) * window_height) / window_height
     gui.scroll_heights[frame.id] = content
 
     # The bar shows what is drawn.

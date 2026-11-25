@@ -314,7 +314,7 @@ end
         events, _ = events_after(() -> mouse(0, W._wl_uint(7), surface, fixed(10), fixed(20)))
         @test [(e.tag, e.mouse) for e in events] == [(EventTags.motion, (10 * scale, 20 * scale))]
         events, _ = events_after(() -> mouse(2, W._wl_uint(0), fixed(30.5), fixed(40)))
-        @test only(events).mouse == (30.5f0 * scale, 40 * scale)
+        @test only(events).mouse == (30.5 * scale, 40 * scale)
         events, _ = events_after() do
             mouse(3, W._wl_uint(8), W._wl_uint(0), W._wl_uint(0x110), W._wl_uint(1))
             mouse(3, W._wl_uint(9), W._wl_uint(0), W._wl_uint(0x110), W._wl_uint(0))

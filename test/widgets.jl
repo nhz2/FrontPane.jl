@@ -120,9 +120,9 @@ end
         draw()
         pixels = pixel_rect(window, spot)
         width, height = size
-        @test pixels == Rect(round(0.25f0 * width), round(0.5f0 * height),
-                             round(0.75f0 * width) - round(0.25f0 * width),
-                             round(0.75f0 * height) - round(0.5f0 * height))
+        @test pixels == Rect(round(0.25 * width), round(0.5 * height),
+                             round(0.75 * width) - round(0.25 * width),
+                             round(0.75 * height) - round(0.5 * height))
         image = screenshot(window)
         columns = Int(pixels.x) + 1:Int(pixels.x + pixels.width)
         rows = Int(pixels.y) + 1:Int(pixels.y + pixels.height)
@@ -520,7 +520,7 @@ end
     draw()
     width = measure_text(window, text[]; size = 14)[1]
     start = window.text_input.x - width       # the caret is at the end
-    click!(window, start + 0.52f0 * width, y)
+    click!(window, start + 0.52 * width, y)
     feed_text!(window, "|")
     @test draw() == "iiiii|iiiii"
 
@@ -686,7 +686,7 @@ end
     draw()
     width = measure_text(window, text[]; size = 14)[1]
     start = window.text_input.x - width
-    at(n) = start + (n + 0.02f0) * width / 10    # just right of the boundary after n characters
+    at(n) = start + (n + 0.02) * width / 10    # just right of the boundary after n characters
     press!(window, at(2), y)
     draw()
     feed_motion!(window, at(6), y)
@@ -1016,7 +1016,7 @@ end
     # Offsets are fractions of the window's height; the window is 200 pixels
     # high, and the checks below are in pixels. Rows are 20 pixels high, with
     # no gap, so ten of them are 200 pixels: 140 more than fit.
-    offset, clicked, outside = 0.0f0, Int[], (0.0f0, 0.0f0)
+    offset, clicked, outside = 0.0, Int[], (0.0, 0.0)
     function list(count = 10)
         gui_frame(window) do
             offset = scroll!(window, ID(1), area, offset; height = 20 / 200, gap = 0) do rows
@@ -1045,9 +1045,9 @@ end
     @test list() == 0 && outside == (0, -1)
 
     # The offset is the application's: anything it sets is brought within the content.
-    offset = Inf32
+    offset = Inf
     @test list() == 140
-    offset = -1.0f0
+    offset = -1.0
     @test list() == 0
     use_scroll!(window, ID(1), 0.25)
     @test list() == 50
@@ -1093,7 +1093,7 @@ end
     @test isempty(clicked)                              # the rows did not see any of that
 
     # A click on the bar above or below the thumb moves a page.
-    offset = 0.0f0
+    offset = 0.0
     list()
     click!(window, 115, 70)
     @test list() == 60
@@ -1107,14 +1107,14 @@ end
     click!(window, 60, 30)
     list()
     @test clicked == [1]
-    offset = Inf32
+    offset = Inf
     list(); list()
     click!(window, 60, 70)
     list()
     @test clicked == [1, 10]
 
     # Tab to a widget out of view scrolls just enough to show it, from the next frame.
-    offset = 0.0f0
+    offset = 0.0
     list()
     key!(window, Buttons.key_tab; repeat = 4)           # to item 5, at 100 to 120
     @test list() == 40 && window.gui.focus == ID(2, 5)
@@ -1131,7 +1131,7 @@ end
     list()
 
     # Areas nest; the wheel goes to the innermost under the mouse.
-    outer, inner = 0.0f0, 0.0f0
+    outer, inner = 0.0, 0.0
     nested() = gui_frame(window) do
         outer = scroll!(window, ID(1), area, outer; height = 20 / 200, gap = 0) do rows
             inner = scroll!(window, ID(3), row!(rows, 40 / 200), inner; height = 20 / 200, gap = 0) do rows
@@ -1700,7 +1700,7 @@ end
 @testset "using widgets" begin
     window = headless(size = (300, 300))
     clicks, checked, level, amount, mode = 0, false, 1, 0.5, :a
-    text, color, offset = "text", RGBA{Float32}(1, 0, 0, 0.5), 0.0f0
+    text, color, offset = "text", RGBA{Float32}(1, 0, 0, 0.5), 0.0
     drawn = true
     function frame()
         begin_drawing!(window)

@@ -45,7 +45,7 @@ Base.@kwdef mutable struct State
     name::String = "Type here"
     notes::String = "Tab moves between fields"
     row_clicked::Int = 0
-    list_offset::Float32 = 0
+    list_offset::Float64 = 0
     font_size::Int = 14
     # The drawing page.
     radius::Float64 = 12.0
@@ -53,9 +53,9 @@ Base.@kwdef mutable struct State
     opacity::Float64 = 1.0
     # The input page.
     log::Vector{String} = String[]
-    log_offset::Float32 = 0
+    log_offset::Float64 = 0
     moves::Int = 0
-    scrolled::Tuple{Float32,Float32} = (0.0f0, 0.0f0)
+    scrolled::Tuple{Float64,Float64} = (0.0, 0.0)
     typed::String = ""
     cursor::Cursor = Cursors.crosshair
     clipboard::String = "Copy me"
@@ -125,7 +125,7 @@ end
 # --- Layout. Widgets are placed in fractions of the window's width and height.
 
 # Text does not shrink with the window, so a row is at least as high as a line of text.
-row_height(window::Window) = max(0.05f0, Float32(fit_text(window, "")[2]))
+row_height(window::Window) = max(0.05, fit_text(window, "")[2])
 
 # A row split into a name on the left and the place for a control. Returns
 # the place and the name, which the control is given too, for screen readers.
@@ -304,7 +304,7 @@ function input_page!(app::App, at)
     rows = Rows(at.right, row_height(window); gap = 0.0)
     label!(window, row!(rows), "Events (mouse moves are only counted)")
     state.log_offset = scroll!(window, ID(3, 100), rows.area, state.log_offset;
-                               height = rows.height * 0.8f0, gap = 0, name = "Events") do list
+                               height = rows.height * 0.8, gap = 0, name = "Events") do list
         for text in Iterators.reverse(state.log)
             label!(window, row!(list), text)
         end

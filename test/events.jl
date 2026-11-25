@@ -83,7 +83,7 @@ end
     @test [event.tag for event in events] == [EventTags.motion, EventTags.button, EventTags.motion,
                                               EventTags.button, EventTags.motion, EventTags.close]
     @test [event.mouse for event in events[1:4]] ==
-          [(12.5f0, 7.0f0), (12.5f0, 7.0f0), (-3.0f0, 40.0f0), (-3.0f0, 40.0f0)]
+          [(12.5, 7.0), (12.5, 7.0), (-3.0, 40.0), (-3.0, 40.0)]
     @test Buttons.mouse_right in events[3].buttons && events[3].button === Buttons.none
     # The window keeps the state as of the newest polled event. The left mouse
     # button has been held since the start of this test.
@@ -93,10 +93,10 @@ end
     feed_button!(window, Buttons.key_w, true)
     @test held(Buttons.mouse_left) && all(isnan, window.mouse)   # unchanged until polled
     poll_events!(window)
-    @test held(Buttons.key_w, Buttons.mouse_left) && window.mouse === (5.0f0, 6.0f0)
+    @test held(Buttons.key_w, Buttons.mouse_left) && window.mouse === (5.0, 6.0)
     resize!(window.events, 6)                                    # removing events changes nothing
     poll_events!(window)                                         # ... nor does an empty poll
-    @test held(Buttons.key_w, Buttons.mouse_left) && window.mouse === (5.0f0, 6.0f0)
+    @test held(Buttons.key_w, Buttons.mouse_left) && window.mouse === (5.0, 6.0)
     feed_button!(window, Buttons.key_w, false)
     feed_motion!(window, NaN, NaN)
     wait_events!(window)
@@ -118,10 +118,10 @@ end
     @test [event.tag for event in events] ==
           [EventTags.motion, EventTags.scroll, EventTags.scroll, EventTags.motion]
     @test [event.scroll for event in events] ==
-          [(0.0f0, 0.0f0), (0.0f0, 1.0f0), (-0.25f0, 0.5f0), (0.0f0, 0.0f0)]
-    @test events[2].mouse === (9.0f0, 8.0f0)
+          [(0.0, 0.0), (0.0, 1.0), (-0.25, 0.5), (0.0, 0.0)]
+    @test events[2].mouse === (9.0, 8.0)
     @test Buttons.mouse_left in events[2].buttons && events[2].button === Buttons.none
-    @test sum(event.scroll[2] for event in events) == 1.5f0
+    @test sum(event.scroll[2] for event in events) == 1.5
     @test sprint(show, events[3]) == "Event(scroll, -0.25, 0.5)"
 
     # A held key repeats: more presses, flagged, with no release in between.

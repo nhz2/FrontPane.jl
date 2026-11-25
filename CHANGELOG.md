@@ -60,6 +60,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Inside `@vkstruct`, arrays of structures can be comprehensions,
   `pBindings = [VkDescriptorSetLayoutBinding(binding = i, ...) for i in 0:2]`,
   and unions are written with the member meant, `VkClearValue(color = ...)`.
+- Positions, lengths and amounts are `Float64` instead of `Float32`:
+  `Event`'s `mouse`, `motion` and `scroll`, `window.mouse`, `window.scale`, the
+  fields of `Rect` and `Rows`, `Style`'s `font_size`, `padding` and
+  `scrollbar_width`, `FontMetrics`, and what `measure_text`, `draw_text!`,
+  `scrolled`, `dragged` and `mouse_moved` return. `Vertex` and colors stay
+  `Float32`, as the GPU reads them.
 
 ### Added
 
