@@ -7,10 +7,15 @@ const _PICKER_HUE = ID(2, 0, 0, _POPUP)         # the ring of hues around it
 const _PICKER_HEX = ID(3, 0, 0, _POPUP)         # the field for the hex code
 const _PICKER_ORIGINAL = ID(4, 0, 0, _POPUP)    # the color it had when opened, to go back to
 
-# Six digits, as `hex` writes an opaque color. (`hex(color, :RRGGBB)` would
-# say the same, but picks the format from the value of a symbol, which the
-# compiler cannot follow.)
-_hex(color::RGB{Float32}) = "#" * Colors.hex(color)
+# Six digits, as `hex` writes an opaque color. Written out rather than with
+# `Colors.hex`, whose formats are chosen by types passed as values, and whose
+# conversion to 8 bits can throw an error message that prints a type: neither
+# can be compiled ahead of time (`juliac --trim`).
+function _hex(color::RGB{Float32})
+    byte(x) = UInt32(round(UInt8, clamp(x, 0.0f0, 1.0f0) * 255))
+    value = byte(color.r) << 16 | byte(color.g) << 8 | byte(color.b)
+    return "#" * uppercase(string(value; base = 16, pad = 6))
+end
 
 # The color written as `#RRGGBB` or `#RGB`, with or without the `#`, or
 # `nothing` if that is not what the text is.
@@ -18,8 +23,10 @@ function _parse_hex(text::String)
     digits = strip(text)
     startswith(digits, '#') && (digits = chop(digits; head = 1, tail = 0))
     (length(digits) in (3, 6) && all(isxdigit, digits)) || return nothing
-    length(digits) == 3 && (digits = join(c^2 for c in digits))
     value = parse(UInt32, digits; base = 16)
+    # `#RGB` is `#RRGGBB` with each digit twice.
+    length(digits) == 3 &&
+        (value = (value & 0xf00) * 0x1100 | (value & 0x0f0) * 0x110 | (value & 0x00f) * 0x11)
     return convert(RGB{Float32}, RGB{N0f8}(reinterpret(N0f8, UInt8(value >> 16)),
                                             reinterpret(N0f8, UInt8((value >> 8) & 0xff)),
                                             reinterpret(N0f8, UInt8(value & 0xff))))

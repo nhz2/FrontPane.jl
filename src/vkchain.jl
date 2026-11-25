@@ -265,7 +265,7 @@ const _VK_NEXT_OFFSET = 8       # where `pNext` is, in every structure that has 
             for (n, _, name) in arrays
                 j = findfirst(==(name), names)
                 push!(code, :(values[$j] isa Ptr && values[$j] != C_NULL &&
-                              _vk_raw_array_error($(QuoteNode(T)), $(QuoteNode(name)), $(QuoteNode(count)))))
+                              _vk_raw_array_error($(QuoteNode(nameof(T))), $(QuoteNode(name)), $(QuoteNode(count)))))
             end
         end
         for (n, bytes, name) in arrays
@@ -273,7 +273,7 @@ const _VK_NEXT_OFFSET = 8       # where `pNext` is, in every structure that has 
                 push!(code, :($n === nothing || _vk_store!(b, $at, convert($C, $n))))
             else
                 push!(code, :($n === nothing || convert(Int, values[$i]) == $n ||
-                              _vk_count_error($(QuoteNode(T)), $(QuoteNode(count)), values[$i],
+                              _vk_count_error($(QuoteNode(nameof(T))), $(QuoteNode(count)), values[$i],
                                               $(QuoteNode(name)), $n)))
             end
         end
@@ -285,7 +285,7 @@ const _VK_NEXT_OFFSET = 8       # where `pNext` is, in every structure that has 
                 (other.count === count && !other.optional && !(other.name in names)) || continue
                 for (n, _, name) in arrays
                     push!(code, :(($n === nothing || $n == 0) ||
-                                  _vk_missing_array_error($(QuoteNode(T)), $(QuoteNode(other.name)), $(QuoteNode(name)))))
+                                  _vk_missing_array_error($(QuoteNode(nameof(T))), $(QuoteNode(other.name)), $(QuoteNode(name)))))
                 end
             end
         end
@@ -294,7 +294,7 @@ const _VK_NEXT_OFFSET = 8       # where `pNext` is, in every structure that has 
             for (n, _, name) in arrays[2:end]
                 (n1, _, name1) = arrays[1]
                 push!(code, :(($n1 === nothing || $n === nothing || $n1 == $n) ||
-                              _vk_count_error($(QuoteNode(T)), $(QuoteNode(count)), $n1, $(QuoteNode(name)), $n)))
+                              _vk_count_error($(QuoteNode(nameof(T))), $(QuoteNode(count)), $n1, $(QuoteNode(name)), $n)))
             end
         end
     end
@@ -304,13 +304,16 @@ const _VK_NEXT_OFFSET = 8       # where `pNext` is, in every structure that has 
     end
 end
 
-@noinline _vk_missing_array_error(T, missing, name) = throw(ArgumentError(
-    "`$(nameof(T))`: `$missing` is needed with `$name`, of the same length"))
-@noinline _vk_raw_array_error(T, name, count) = throw(ArgumentError(
-    "`$(nameof(T))`: `$name` is given an address, so its length, `$count`, must be given too. " *
+# These take the structure's name, a `Symbol`, rather than its type: a type
+# argument is not specialized on, and `nameof` of an unknown type cannot be
+# compiled ahead of time (`juliac --trim`).
+@noinline _vk_missing_array_error(T::Symbol, missing, name) = throw(ArgumentError(
+    "`$T`: `$missing` is needed with `$name`, of the same length"))
+@noinline _vk_raw_array_error(T::Symbol, name, count) = throw(ArgumentError(
+    "`$T`: `$name` is given an address, so its length, `$count`, must be given too. " *
     "For Julia's memory, give the array itself, which is copied in and counted; never `pointer(x)`"))
-@noinline _vk_count_error(T, count, given, name, n) =
-    throw(ArgumentError("`$(nameof(T))`: `$count` is $given, but `$name` has $n"))
+@noinline _vk_count_error(T::Symbol, count, given, name, n) =
+    throw(ArgumentError("`$T`: `$count` is $given, but `$name` has $n"))
 
 # A value for a member that is not a pointer.
 @inline _vk_field(::Type{T}, value::T) where {T} = value
@@ -710,25 +713,6 @@ _vk_read_at(v::VkView, target::Int, ::Type{T}, ::Val{2}, n::Int) where {T<:VkStr
     return :(_vk_store!(v, getfield(v, :offset) + $(m.offset), _vk_field($(m.type), value)); value)
 end
 
-# For a field whose name is only known while running: a feature, which is a `VkBool32`.
-_vk_is_feature(m::LibVulkan.VkMember, name::Symbol) = m.name === name && m.pointers == 0 && m.type === VkBool32
-
-function _vk_bool(v::VkView{T}, name::Symbol) where {T}
-    for m in LibVulkan.members(T)
-        _vk_is_feature(m, name) &&
-            return Bool(_vk_load(v, getfield(v, :offset) + m.offset, VkBool32))
-    end
-    throw(ArgumentError("`$(nameof(T))` has no feature `$name`"))
-end
-function _vk_set_bool!(v::VkView{T}, name::Symbol, value::Bool) where {T}
-    for m in LibVulkan.members(T)
-        if _vk_is_feature(m, name)
-            _vk_store!(v, getfield(v, :offset) + m.offset, VkBool32(value))
-            return v
-        end
-    end
-    throw(ArgumentError("`$(nameof(T))` has no feature `$name`"))
-end
 
 # --- Structures in C's memory.
 

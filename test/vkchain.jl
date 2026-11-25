@@ -42,12 +42,6 @@ end
     @test depth.depthTestEnable === VK_TRUE && depth.depthWriteEnable === VK_FALSE
     @test_throws MethodError @vkstruct VkPipelineDepthStencilStateCreateInfo(depthTestEnable = 1)
     @test VkPhysicalDeviceFeatures(ntuple(_ -> VK_FALSE, fieldcount(VkPhysicalDeviceFeatures))...).samplerAnisotropy === VK_FALSE
-    # Features found by name, as the renderer does for its baseline.
-    features = @vkstruct VkPhysicalDeviceFeatures2(pNext = VkPhysicalDeviceVulkan12Features())
-    link = features[VkPhysicalDeviceVulkan12Features]
-    OpenWindows._vk_set_bool!(link, :bufferDeviceAddress, true)
-    @test OpenWindows._vk_bool(link, :bufferDeviceAddress) && link.bufferDeviceAddress === VK_TRUE
-    @test_throws ArgumentError OpenWindows._vk_set_bool!(link, :sType, true)
 end
 
 @testset "layouts" begin

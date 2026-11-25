@@ -1,0 +1,751 @@
+================================================================================
+                  VULKAN'S TYPE SYSTEM IN OPENWINDOWS.JL
+         How C's structures, handles and pointers are laid out from Julia
+================================================================================
+
+LibVulkan is generated from vk.xml and video.xml of Vulkan_Headers_jll
+1.4.321, API "vulkan" only. All counts below are from that registry.
+
+Contents
+
+   1. Overview
+   2. The FFI rules
+   3. Vulkan's types in C and in Julia
+   4. VkChain: one block, patched when passed
+   5. Building a chain
+   6. Reading a chain, and memory C owns
+   7. The generator
+   8. Performance
+   9. Limits
+  10. Where things are
+
+
+================================================================================
+1. OVERVIEW
+================================================================================
+
+OpenWindows calls Vulkan through two pieces:
+
+  - LibVulkan, generated from the Vulkan registry when OpenWindows is
+    precompiled. It defines a type for every handle, structure and union, an
+    integer type and constants for every enumeration and set of flags, and a
+    method for every command. Structures that hold pointers
+    or an sType are described as data: each member's offset, type and count,
+    whether it is optional, and which structures may be chained to it.
+
+  - The FFI, in src/vkchain.jl. The @vkstruct macro reads LibVulkan's data
+    and builds a VkChain: one block of Julia memory holding a structure,
+    everything it points at, and every structure chained to it. The pointers
+    inside the block are kept as a table of patches, offsets from the start
+    of the block, and become addresses only when the block is passed to C.
+    Views read the block back.
+
+    info = @vkstruct VkInstanceCreateInfo(
+        pApplicationInfo = VkApplicationInfo(pApplicationName = "demo"),
+        ppEnabledExtensionNames = ["VK_KHR_surface", "VK_KHR_wayland_surface"])
+    instance = @vkout VkInstance vkCreateInstance(vk, info, C_NULL)
+
+    typeof(info)                  # VkChain{VkInstanceCreateInfo}
+    info.enabledExtensionCount    # 2: counts are filled in
+    info.ppEnabledExtensionNames  # ["VK_KHR_surface", "VK_KHR_wayland_surface"]
+
+The block is the only Julia memory C sees, and ccall keeps it alive for the
+call. Code that uses @vkstruct needs no GC.@preserve.
+
+
+================================================================================
+2. THE FFI RULES
+================================================================================
+
+All Julia memory handed to C follows ccall's protocol:
+
+    c = Base.cconvert(T, x)              # may allocate; owns all C will see
+    GC.@preserve c begin                 # c, not x, is kept alive
+        p = Base.unsafe_convert(T, c)    # addresses only; allocates nothing
+        f(p)
+    end
+
+The package keeps these rules:
+
+ 1. No pointer(x), pointer_from_objref(x) or unsafe_wrap.
+ 2. What cconvert returned is preserved, not its input.
+ 3. unsafe_convert is called only on what cconvert returned.
+ 4. An address exists only inside its preserve. It is never computed before
+    the preserve or kept in an object that outlives it. Addresses that go
+    inside a structure are written there by unsafe_convert.
+ 5. A raw Ptr is only memory C owns: function pointers, mapped memory,
+    objects from the window system. It is passed as it is.
+ 6. Copies between Julia's memory and C's are cconvert on the Julia side,
+    GC.@preserve on the result, and unsafe_copyto! with unsafe_convert's
+    address.
+ 7. A type that C needs laid out a certain way defines cconvert and
+    unsafe_convert as a pair. cconvert builds the object that owns every
+    buffer; unsafe_convert only writes addresses into buffers it owns.
+ 8. A Julia object handed to C as user data is passed with argument type Any
+    for the call, and rooted elsewhere for as long as C holds it.
+ 9. No `return` from inside GC.@preserve.
+10. An object whose unsafe_convert writes into it may be passed from several
+    threads at once only if every pass writes the same values, with atomic
+    stores.
+
+
+================================================================================
+3. VULKAN'S TYPES IN C AND IN JULIA
+================================================================================
+
+    kind                      in the registry     in Julia
+    handles                   58                  a struct of one Ptr{Cvoid}
+    enumerations              289                 UInt32 (Int32 for 3), with constants
+    flags                     241                 UInt32 or UInt64, with constants
+    VkBool32                  1                   a 32-bit primitive type
+    plain structures/unions   221                 a Julia struct with C's layout
+    laid-out structures       1141 (9 unions)     an abstract type + layout data
+    commands                  759                 methods that ccall
+
+A structure is laid out if it has an sType or a pointer, or holds such a
+structure by value. Every other structure is plain. No plain structure holds a
+laid-out one.
+
+3.1 Handles
+
+C: each handle names an object the driver owns. vulkan_core.h declares them
+as pointers to opaque structs on 64-bit systems. No function returns one by
+value; they come back through output pointers.
+
+Julia:
+
+        struct VkBuffer <: VkHandle
+            handle::Ptr{Cvoid}
+        end
+
+        C:      [ 8 bytes: the driver's value ]         VkBuffer
+        Julia:  [ 8 bytes: handle::Ptr{Cvoid} ]         VkBuffer <: VkHandle
+
+On x86-64 (SysV and Win64) and AArch64, a struct with one pointer-sized field
+is passed exactly like the pointer, so ccall with VkBuffer as an argument
+type follows C's ABI. OpenWindows supports only 64-bit systems.
+
+      VkFence(C_NULL)           -> a null handle
+      isnull(fence)             -> whether the handle is null
+      fence == other_fence      -> whether two handles are the same
+      vkDestroyBuffer(window, device, some_image, C_NULL)   -> MethodError
+
+3.2 Enumerations
+
+C: 32-bit enums: VkFormat, VkImageLayout, VkResult, ... The enum's values are
+integer constants.
+
+Julia: the same. An enumeration is an integer type, and its values are
+integer constants of that type:
+
+        const VkFormat = UInt32
+        const VK_FORMAT_R8G8B8A8_SRGB = 0x0000002b
+
+Three enumerations with negative values are Int32 (VkResult among them); the
+rest are UInt32.
+
+3.3 Flags
+
+C: a Flags type is an integer holding a set of bits, VkFlags (uint32_t) or
+VkFlags64 (uint64_t). The bits are named by constants.
+
+Julia: the same. Flags are UInt32 or UInt64, and the bits are integer
+constants of the same width.
+
+        VkBufferUsageFlags                                     -> UInt32
+        VkAccessFlags2                                         -> UInt64
+        VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
+                                                               -> 0x00000003
+        flags & VK_BUFFER_USAGE_TRANSFER_SRC_BIT != 0          -> whether the bit is set
+
+3.4 VkBool32
+
+C: Vulkan's boolean, `typedef uint32_t VkBool32`, with VK_TRUE (1) and
+VK_FALSE (0). Every field of a feature structure after sType and pNext is
+one.
+
+Julia: a 32-bit primitive type of its own, not an Integer.
+
+        primitive type VkBool32 32 end
+        const VK_TRUE = VkBool32(true)
+
+        VkBool32(true), convert(VkBool32, true)   -> VK_TRUE
+        Bool(VK_TRUE), convert(Bool, VK_TRUE)     -> true
+        VK_TRUE == 1 == true                      -> true; hashed to match
+        convert(UInt32, VK_TRUE)                  -> MethodError
+
+So a Bool is taken wherever a VkBool32 is, and a VkBool32 compares like a
+Bool, but it is not taken where an integer is.
+
+3.5 Plain structures
+
+C: no pointers and no sType. VkExtent2D, VkViewport, VkPhysicalDeviceFeatures,
+VkMemoryRequirements, VkDescriptorImageInfo (handles and an enum).
+
+Julia: a struct with C's layout. They are values; where C takes a pointer to
+one, they are passed as Ref(x).
+
+        struct VkExtent2D
+            width::UInt32
+            height::UInt32
+        end
+
+Three kinds of member read differently from their stored form:
+
+    props.deviceName            Fixed char arrays that Vulkan writes names into
+                                (22 in the registry) read as a String, up to
+                                the NUL (LibVulkan.fixed_string).
+    instance.mask               Bit fields read by name. @vkstruct sets them by
+                                name, packed and range-checked
+                                (LibVulkan.BIT_FIELDS, about 20 structures).
+    properties.memoryTypes[i+1] Other fixed arrays are tuples, indexed from 1.
+
+3.6 Laid-out structures
+
+C: nearly all of the API. They start with a type tag and a chain pointer:
+
+         typedef struct VkBufferCreateInfo {
+             VkStructureType        sType;      // = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO
+             const void*            pNext;      // what extends it, or NULL
+             VkBufferCreateFlags    flags;
+             VkDeviceSize           size;
+             VkBufferUsageFlags     usage;
+             VkSharingMode          sharingMode;
+             uint32_t               queueFamilyIndexCount;  // the length of ...
+             const uint32_t*        pQueueFamilyIndices;    // ... this array
+         } VkBufferCreateInfo;
+
+Their pointers lead to arrays (each with a count member), strings, arrays of
+strings, other structures (one or an array, which can point onward), and
+untyped data (void*) with a length in bytes.
+
+pNext points at any structure that extends this one; C tells which from that
+structure's sType. The structures in a chain are linked through their own
+pNext. The structure at the start is the head; the others are links.
+
+    120 heads, 572 links, 5 structures that are both
+
+    links per head:   VkDeviceCreateInfo           202
+                      VkPhysicalDeviceFeatures2    189
+                      VkPhysicalDeviceProperties2   80
+                      VkMemoryAllocateInfo          19
+                      VkImageCreateInfo             18
+                      80 heads have 3 or fewer
+
+A call's structures form a tree. In C, its pieces lie wherever the program put
+them, and each must stay valid until the call returns:
+
+    C: a pipeline's create info
+
+    ┌──────────────────────────────┐
+    │ VkGraphicsPipelineCreateInfo │
+    │  sType                       │
+    │  pNext ──────────────────────┼──► VkPipelineRenderingCreateInfo
+    │  stageCount = 2              │      pColorAttachmentFormats ──► VkFormat[1]
+    │  pStages ────────────────────┼──► VkPipelineShaderStageCreateInfo[2]
+    │  pVertexInputState ──────────┼─┐    [0].pName ──► "main\0"
+    │  pViewportState ─────────┐   │ │    [0].pSpecializationInfo ──► VkSpecializationInfo
+    │  ...                     │   │ │          pMapEntries ──► VkSpecializationMapEntry[n]
+    │  layout (a handle)       │   │ │          pData ──► bytes[dataSize]
+    └──────────────────────────┼───┘ │    [1].pName ──► "main\0"
+                               ▼     ▼
+           VkPipelineViewportState   VkPipelineVertexInputStateCreateInfo
+           CreateInfo                   pVertexBindingDescriptions ──► [...]
+                                        pVertexAttributeDescriptions ──► [...]
+
+In Julia the whole tree is one VkChain (section 4).
+
+Julia: an abstract type each (called a tag in the code), with no instances,
+and the layout as data.
+
+        abstract type VkBufferCreateInfo <: VkStructure end
+
+        LibVulkan.layout(VkBufferCreateInfo)          # (56, 8): size, alignment
+        LibVulkan.structure_type(VkBufferCreateInfo)  # VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO
+        LibVulkan.extends(VkPhysicalDeviceVulkan12Features)  # (VkPhysicalDeviceFeatures2,
+                                                             #  VkDeviceCreateInfo)
+        LibVulkan.members(VkBufferCreateInfo)         # a tuple of VkMember:
+
+          name                    offset  type           pointers  count                    bytes  optional
+          sType                      0    VkStructureType   0
+          pNext                      8    Cvoid             1                                        true
+          flags                     16    UInt32            0
+          size                      24    UInt64            0
+          usage                     32    UInt32            0
+          sharingMode               36    VkSharingMode     0
+          queueFamilyIndexCount     40    UInt32            0
+          pQueueFamilyIndices       48    UInt32            1    :queueFamilyIndexCount  false  ...
+
+The type names the structure: in Ptr{VkBufferCreateInfo} in a command's
+signature, in VkChain{VkBufferCreateInfo}, and in
+chain[VkPhysicalDeviceVulkan12Features]. Calling it is an error that says to
+use @vkstruct.
+
+layout, structure_type and extends are methods returning constants, and fold
+when code is compiled. members reads a table, LibVulkan.MEMBERS (an IdDict),
+which is read while compiling @generated functions and by show.
+
+3.7 Unions
+
+C: VkClearValue (a color or a depth), VkDeviceOrHostAddressKHR (a device
+address or a host pointer), and others. One member is meant at a time,
+sometimes picked by a member of the structure that holds the union.
+
+Julia: plain unions are structs holding their bytes, made from any member
+and read as any member. Inside @vkstruct, they are written with the member
+meant (the members are in LibVulkan.UNION_MEMBERS):
+
+        VkClearValue(color = VkClearColorValue(float32 = (0, 0, 0, 1)))
+
+Unions that hold pointers or laid-out structures are laid out, with every
+member at offset 0, and are given one member:
+
+        VkDeviceOrHostAddressConstKHR(deviceAddress = a)
+
+3.8 Commands
+
+C: functions return only VkResult, void, PFN_vkVoidFunction, VkBool32,
+VkDeviceSize, uint32_t, uint64_t and VkDeviceAddress.
+
+Julia: one method per command and per kind of first argument (a Window,
+Commands, Graphics, or the VulkanFunctions table). Each is a ccall through
+the window's table of function pointers.
+
+  - Structure parameters are typed, as Ptr{VkBufferCreateInfo}, so ccall
+    calls the chain's cconvert.
+  - `const char*` parameters are Cstring, so a String is checked for NULs.
+  - The 22 commands that can wait (on fences and semaphores, to acquire,
+    present or submit, and to create pipelines) are `@ccall gc_safe = true`:
+    other threads can collect garbage while they wait.
+
+
+================================================================================
+4. VKCHAIN: ONE BLOCK, PATCHED WHEN PASSED
+================================================================================
+
+4.1 The three types
+
+    VkChain{H}   The block: one or more H at its start, with everything they
+                 point at and everything chained to them. Immutable, 24 bytes:
+                 data::Memory{UInt64}, count::Int, size::Int.
+    VkView{T}    One T inside a chain: (data, size, offset), 24 bytes. A
+                 member held by value, an element, a structure pointed at, or
+                 a link.
+    VkCView{T}   One T in C's memory: (pointer,).
+
+A chain's type names only its head, never what it points at or chains:
+
+    @vkstruct VkRenderingInfo(..., pDepthAttachment =
+        has_depth ? VkRenderingAttachmentInfo(...) : nothing)
+                                         # VkChain{VkRenderingInfo} either way
+
+    writes = [@vkstruct(VkWriteDescriptorSet(..., pBufferInfo = ...)),
+              @vkstruct(VkWriteDescriptorSet(..., pImageInfo = ...))]
+                                         # Vector{VkChain{VkWriteDescriptorSet}}
+
+4.2 The block
+
+The block of the example in section 1, exactly as built. It is a
+Memory{UInt64}, so every 8-byte member is aligned. Its 216 bytes are 27
+words:
+
+    info = @vkstruct VkInstanceCreateInfo(
+        pApplicationInfo = VkApplicationInfo(pApplicationName = "demo", apiVersion = ...),
+        ppEnabledExtensionNames = ["VK_KHR_surface", "VK_KHR_wayland_surface"])
+
+    offset
+      0  ┌───────────────────────────────────────────┐ ◄── what C is given
+         │ VkInstanceCreateInfo                  64 B│
+         │   0 sType = INSTANCE_CREATE_INFO          │
+         │   8 pNext = 0                             │
+         │  16 flags = 0                             │
+         │  24 pApplicationInfo ─────────── patch ───┼──┐
+         │  32 enabledLayerCount = 0                 │  │
+         │  40 ppEnabledLayerNames = 0               │  │
+         │  48 enabledExtensionCount = 2  (filled in)│  │
+         │  56 ppEnabledExtensionNames ──── patch ───┼──┼──┐
+     64  ├───────────────────────────────────────────┤◄─┘  │
+         │ VkApplicationInfo                     48 B│     │
+         │  64 sType = APPLICATION_INFO              │     │
+         │  80 pApplicationName ─────────── patch ───┼──┐  │
+         │ 108 apiVersion                            │  │  │
+    112  ├───────────────────────────────────────────┤◄─┘  │
+         │ "demo\0"                                  │     │
+    120  ├───────────────────────────────────────────┤◄────┘
+         │ char*[2]  [0] ────────────────── patch ───┼──┐
+         │           [1] ────────────────── patch ───┼──┼──┐
+    136  ├───────────────────────────────────────────┤◄─┘  │
+         │ "VK_KHR_surface\0"                        │     │
+    151  ├───────────────────────────────────────────┤◄────┘
+         │ "VK_KHR_wayland_surface\0"                │
+    176  ├═══════════════════════════════════════════┤  size = 176: C sees no further
+         │ patches: one word each, where << 32 | target │
+         │   ( 80, 112)  pApplicationName -> "demo"     │
+         │   ( 24,  64)  pApplicationInfo -> app info   │
+         │   (120, 136)  names[0] -> "VK_KHR_surface"   │
+         │   (128, 151)  names[1] -> "VK_KHR_wayland…"  │
+         │   ( 56, 120)  ppEnabledExtensionNames -> []  │
+    216  └──────────────────────────────────────────────┘
+
+Each piece starts at a multiple of its alignment (strings need none): the
+layout a C compiler and malloc would make, packed into one allocation.
+
+4.3 Passing it to C
+
+vkCreateInstance(vk, info, C_NULL) is a generated method whose ccall has the
+argument type Ptr{VkInstanceCreateInfo}. ccall then does:
+
+    c = cconvert(Ptr{VkInstanceCreateInfo}, info)   # _VkConvertedChain(data, size):
+                                                    # the chain's own Memory
+    GC.@preserve c begin
+        p = unsafe_convert(Ptr{VkInstanceCreateInfo}, c)
+            # base = the Memory's address
+            # for each patch (where, target):
+            #     check where + 8 <= size and target <= size
+            #     store base + target at base + where
+            # return base
+        vkCreateInstance(p, C_NULL, out)
+    end
+
+    Before:  [24] = 0, or the address an earlier pass wrote
+             [56] = 0, ...
+    After:   [24] = base + 64
+             [56] = base + 120 ...
+
+Every pass writes every patch; a chain has no patched or unpatched state.
+
+In terms of the rules of section 2:
+  - cconvert returns the chain's own memory and makes nothing new (rule 7).
+  - unsafe_convert only writes addresses into that memory and returns its
+    base (rules 4 and 7).
+  - The block is the only Julia memory any pointer in it points into, and
+    ccall preserves it (rule 2).
+  - All Julia code that touches the block goes through cconvert and a
+    preserve: the builder's _vk_store! and _vk_copy!, and the views'
+    _vk_load and _vk_store! (rules 3 and 6).
+
+4.4 Threads
+
+One chain can be passed from several threads at once (rule 10). A Memory
+does not move, so every pass writes the same addresses into the same places,
+and the patches are written as relaxed atomic stores
+(`unsafe_store!(p, x, :monotonic)`), which on x86-64 and AArch64 are the same
+single store as plain ones.
+
+Not safe: changing a chain (chain.field = x) while another thread passes it,
+and two threads passing a chain that Vulkan writes results into.
+
+4.5 Chained structures
+
+    features = @vkstruct VkPhysicalDeviceFeatures2(pNext = (
+        VkPhysicalDeviceVulkan12Features(), VkPhysicalDeviceVulkan13Features()))
+
+      0 ┌─────────────────────────────┐
+        │ VkPhysicalDeviceFeatures2   │ 240 B
+        │   8 pNext ── patch ─────────┼──┐
+    240 ├─────────────────────────────┤◄─┘
+        │ VkPhysicalDeviceVulkan12... │ 208 B
+        │ 248 pNext ── patch ─────────┼──┐
+    448 ├─────────────────────────────┤◄─┘
+        │ VkPhysicalDeviceVulkan13... │ 80 B
+        │ 456 pNext = 0               │
+    528 ├═════════════════════════════┤
+        │ (8, 240)  (248, 448)        │
+    544 └─────────────────────────────┘
+
+    vkGetPhysicalDeviceFeatures2(window, physical_device, features)
+    features[VkPhysicalDeviceVulkan12Features].bufferDeviceAddress
+
+chain[L] follows the pNext links through the patch table, not through the
+addresses stored in the block. It compares each link's sType with L's, and
+returns a VkView{L}.
+
+4.6 Several heads in one chain
+
+    VkChain{H}(n)                    n zeroed structures with sType set, for
+                                     Vulkan to fill (@vklist uses this)
+    VkChain{H}(vector_of_chains)     joined into one block, each structure's
+                                     tail and patches moved along
+    vector_of_chains passed where Ptr{H} is taken
+                                     joined in cconvert: one block per call
+
+     0 ┌─────┬─────┬─────┐ what each points at ... ═ patches ═┐
+       │ H_1 │ H_2 │ H_3 │                                    │
+       └─────┴─────┴─────┘ ─────────────────────────────────── ┘
+
+
+================================================================================
+5. BUILDING A CHAIN
+================================================================================
+
+5.1 The macro
+
+@vkstruct H(field = value, ...) expands, when the code is compiled, to
+
+    _vk_build(H, Val((:field, ...)), value...)
+
+It checks while expanding that every field exists, that sType is not given,
+and that every structure written in pNext extends H (LibVulkan.extends).
+
+A value written `VkFoo(...)` is not a call. The macro turns it into a
+description, _vk_describe(VkFoo, Val(names), values...), which the builder
+lays out in place. This also applies inside tuples, vectors, comprehensions
+and the branches of `?:`:
+
+    pBindings = [VkDescriptorSetLayoutBinding(binding = i, ...) for i in 0:2]
+        -> a Vector of descriptions, laid out as VkDescriptorSetLayoutBinding[3]
+           (bindingCount = 3); the loop runs over the caller's variables
+
+Values are passed as separate arguments, so a value whose type is a Union
+(such as a ternary) is split at the call and each branch is concrete.
+
+5.2 The builder
+
+_vk_build walks the structure twice with one mutable _VkBuilder. The first
+pass counts bytes and patches; the second writes into a Memory of exactly
+that size.
+
+_vk_write! is @generated for each combination of structure, fields given and
+value types, and unrolls every member into straight-line code with literal
+offsets:
+
+    sType      -> store structure_type(H)
+    value      -> store convert(fieldtype, value)    (Bool -> VkBool32,
+                  Int -> UInt32, ...)
+    structure  -> lay it out in place (a description, or a VkChain of one)
+    pointer    -> append what it points at, add a patch, fill in the count
+    pNext      -> append each link, and patch the previous link's pNext
+
+5.3 What a pointer member takes
+
+Everything is copied into the block.
+
+    member's C type         takes                                   appended as
+    char*                   String                                  bytes + NUL
+    char**                  strings (Vector, Tuple)                 the strings,
+                                                                    then char*[n]
+    T* (plain T)            Vector, Tuple, Ref, or one value        T[n]
+    void* with a len        any isbits array or value               its bytes
+    void* with no len       Ptr or nothing only (pUserData,         -
+                            pHostPointer: Vulkan keeps them)
+    S* (laid out)           VkFoo(...), VkChain{S}, a tuple or      S[n], each with
+                            vector of them                          its own tail
+    S** ("count,1")         a vector of structures                  each S, then S*[n]
+    any                     nothing                                 null
+    any                     Ptr (memory C owns)                     the Ptr as it is
+
+5.4 Counts
+
+The registry's `len` attribute gives each array member's length:
+
+    a member's name ("queueFamilyIndexCount")            270
+    "null-terminated" (a string)                          37
+    "count,null-terminated" (an array of strings)          4
+    "count,1" (an array of pointers to one structure)      4
+    a LaTeX formula (codeSize/4, ceil(samples/32), ...)    4
+
+17 counts are shared by several arrays, such as VkSubmitInfo's
+waitSemaphoreCount (pWaitSemaphores and pWaitDstStageMask) and
+VkPresentInfoKHR's swapchainCount (pSwapchains, pImageIndices, pResults).
+
+  - An array that is given sets its count, in elements, or in bytes where
+    the registry counts bytes (codeSize is 4 times the words of pCode;
+    dataSize is the bytes of pData).
+  - A count given as well must agree, or it is an ArgumentError.
+  - A count given with no array is kept (descriptorCount of a binding).
+  - Arrays sharing a count must have the same length. An array the registry
+    does not mark optional is required when another is given
+    (pWaitDstStageMask with pWaitSemaphores).
+  - An array given as a raw Ptr needs its count.
+  - Counts that depend on a chained structure (descriptorCount with an inline
+    uniform block) are not filled in, and must be given.
+
+5.5 Changing a chain
+
+chain.field = x writes fields that hold values. Pointers, sType and counts
+are refused. Patching checks that every patch lies inside the block.
+
+
+================================================================================
+6. READING A CHAIN, AND MEMORY C OWNS
+================================================================================
+
+6.1 Fields
+
+    chain.field        a field of the first head
+    chain[L]           the structure of type L chained to it   -> VkView{L}
+    chain[i]           the i-th of several heads               -> VkView{H}
+    view.field         as for a chain
+
+What a field reads as:
+
+    a value member                  -> its value (offset folded: one load)
+    a structure held by value       -> a VkView of it
+    char*                           -> a String (copied)
+    char**                          -> a Vector{String} (copied)
+    T* with a count                 -> a Vector{T} (copied), or Vector{VkView{S}}
+    T* with no count                -> the one T, or a VkView{S}
+    void* with a count              -> a Vector{UInt8} (copied)
+    a pointer not into the block    -> the Ptr, or nothing if null
+      (C's own, or given as a Ptr)
+    pNext                           -> an error saying to use chain[L]
+
+A pointer member that points into the block is never read as an address:
+reads follow the patch table. getproperty folds the field name, so the type
+of each read is known when compiling.
+
+6.2 Outputs
+
+    @vkout VkPhysicalDeviceProperties2 vkGetPhysicalDeviceProperties2(w, pd)
+        -> a VkChain with sType set and nothing chained
+    @vklist VkQueueFamilyProperties2 vkGetPhysicalDeviceQueueFamilyProperties2(w, pd)
+        -> a VkChain of n heads, each with sType set; list[i] is a VkView
+
+For outputs with chained structures, the chain is built with @vkstruct and
+passed to the command directly.
+
+6.3 Memory C owns
+
+Structures in C's memory, such as a debug messenger's callback data, are
+read through a VkCView:
+
+    VkCView{VkDebugUtilsMessengerCallbackDataEXT}(data).pMessage   # a String
+
+It reads with unsafe_load from C's pointer and copies strings and arrays out.
+It is valid while C keeps that memory: until the callback returns.
+
+For memory the application maps:
+
+    copy_to_mapped!(mapped, data; offset)      cconvert, GC.@preserve and
+    copy_from_mapped!(data, mapped; offset)    unsafe_copyto! (rule 6)
+    memory_type(window, bits, properties)      the memoryTypeIndex for memory
+                                               the application allocates
+
+The copies take any AbstractArray{T} whose elements are laid out as an
+Array{T} of the same size would be; this is a documented precondition.
+
+6.4 Usage rules
+
+All of these are in the docstrings:
+  - The structures in a chain are copies. A link built on its own and then
+    chained does not see what Vulkan wrote; read it through the chain.
+  - What Vulkan writes into a Vector of chains joined for a call is lost.
+    Output arrays are one chain of several heads, from VkChain{H}(n) or
+    @vklist.
+  - A chain must stay alive while Vulkan uses it after the call returns
+    (deferred operations).
+  - One chain can be passed from several threads at once, but not changed,
+    or written into by Vulkan, from two threads at once (section 4.4).
+
+
+================================================================================
+7. THE GENERATOR
+================================================================================
+
+    vk.xml + video.xml
+         │  read_registry, _needed_types         (src/libvulkan/registry.jl)
+         ▼
+    the generator, at precompile time
+         │
+         ├─ handles ─────────► struct VkBuffer <: VkHandle; handle::Ptr{Cvoid}; end
+         ├─ enums, flags ────► const VkFormat = UInt32; const VK_FORMAT_... = 0x...
+         ├─ _find_tags! ─────► which structures are laid out (an sType, a
+         │                     pointer, or one of these held by value)
+         ├─ plain ───────────► struct VkExtent2D ... end            (C's layout)
+         ├─ tags ────────────► abstract type VkBufferCreateInfo <: VkStructure end
+         │   _layout ────────► layout(T) = (size, alignment), computed as C does
+         │   members ────────► MEMBERS[T] = (VkMember(name, offset, type,
+         │                     pointers, count, count_in_bytes, optional), ...)
+         │   _count ─────────► `len` -> the count member, or nothing; of the
+         │                     formulas, pCode -> codeSize in bytes
+         │   structextends ──► extends(T) = (heads...)
+         ├─ text, bit fields ► getproperty: deviceName -> String, mask -> its bits;
+         │                     BIT_FIELDS[T] and UNION_MEMBERS[U] for @vkstruct
+         └─ commands ────────► vkFoo(window | table, args...) = ccall(pointer, R, (types...), args...)
+                               Ptr{T} for structure parameters, Cstring for
+                               const char*, @ccall gc_safe = true for the 22
+                               that can wait
+         │
+         ▼
+    the FFI, in OpenWindows                   (src/vkchain.jl)
+         @vkstruct     reads members and extends while expanding: names, sType, links
+         _vk_write!    @generated from members: literal offsets, counts, checks
+         VkChain       cconvert and unsafe_convert: the BigFloat pair
+         getproperty   @generated from members: folded offsets, typed reads
+
+What the FFI takes from the registry, through the generator:
+
+    registry                      used for
+    handle types                  handles as values, never as pointers
+    member types and offsets      the writer's and readers' literal offsets
+    `len`                         filling in counts; reading arrays back
+    `optional`, `noautovalidity`  which arrays sharing a count are required;
+                                  which void* fields take only a Ptr
+    `structextends`               checking links while the macro expands
+    command parameter types       Ptr{T}, so ccall calls the chain's cconvert
+
+
+================================================================================
+8. PERFORMANCE
+================================================================================
+
+Measured on Lavapipe:
+
+    passing a built chain             0 bytes allocated
+    building a chain                  2 allocations: the block and the builder
+    an image barrier (sync2)          56-111 ns, 144 B
+    making a graphics pipeline        313-333 us, about 6 KB allocated
+    chains built by the renderer      about 1 KB per frame
+    package image                     30.1 MB
+    precompiling                      16-18 s, including the generator (5.5 s)
+
+Each @vkstruct site compiles its own writer. layout, structure_type and
+extends fold to constants, so a writer is straight-line stores with literal
+offsets. A renderer can keep its chains and change their value fields with
+setproperty! to build nothing per frame.
+
+
+================================================================================
+9. LIMITS
+================================================================================
+
+  - Outputs into a Vector of chains joined in cconvert are lost; output
+    arrays are one chain of n.
+  - Counts set by a chained structure (descriptorCount with
+    VkWriteDescriptorSetInlineUniformBlock, or acceleration structures) are
+    not filled in.
+  - For links marked allowduplicate, chain[L] gives the first.
+  - Lifetimes past the call (deferred operations) are up to the caller.
+  - A raw Ptr is not checked to be C's memory, except that an array given as
+    a Ptr needs its count.
+  - A union's selector member is not filled in from the member given.
+  - Count parameters of commands are not checked against their arrays.
+  - A chain has no room reserved for output arrays; an array of the length
+    wanted is given instead.
+  - Enumerations and flags are integers, as in C, so a value of the wrong
+    enumeration, or a 64-bit VK_ACCESS_2_* value given to a 32-bit
+    srcAccessMask, is not caught when it fits.
+  - Commands do not check their VkResult unless wrapped in @vkcheck.
+  - `show` of a chain shows its heads, not its links.
+
+
+================================================================================
+10. WHERE THINGS ARE
+================================================================================
+
+    src/libvulkan.jl            VkHandle, VkStructure, VkMember, members,
+                                fixed_string, BIT_FIELDS, UNION_MEMBERS
+    src/libvulkan/registry.jl   the generator: handles, _find_tags!, _layout,
+                                _count, _define_tag_layout!, commands
+    src/vkchain.jl              VkChain, VkView, VkCView, the builder,
+                                @vkstruct, cconvert/unsafe_convert, reading,
+                                show
+    src/vulkan.jl               @vkcheck, @vkout, @vklist, VulkanFunctions,
+                                the GC-safe commands
+    src/platform.jl             copy_to_mapped!, copy_from_mapped!,
+                                _vk_create_surface!
+    src/renderer.jl             memory_type, and the package's own Vulkan
+    src/glsl.jl                 glsl"..." shaders, for GPUPipeline or pCode
+    test/vkchain.jl             the tests
+    README.md                   "Going further with Vulkan" and "Vulkan's
+                                types in Julia"

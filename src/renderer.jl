@@ -462,14 +462,19 @@ end
 # decides how an application writes its shaders and organizes its data, which
 # it should not have to do in two ways.
 const BASELINE_VERSION = _vk_version(1, 3)
-const BASELINE_10 = (:samplerAnisotropy, :shaderSampledImageArrayDynamicIndexing)
-const BASELINE_12 = (:bufferDeviceAddress, :scalarBlockLayout, :timelineSemaphore,
-    # Arrays of textures of any length that a shader indexes with any number.
-    :descriptorIndexing, :shaderSampledImageArrayNonUniformIndexing,
-    :descriptorBindingSampledImageUpdateAfterBind, :descriptorBindingUpdateUnusedWhilePending,
-    :descriptorBindingPartiallyBound, :descriptorBindingVariableDescriptorCount,
-    :runtimeDescriptorArray)
-const BASELINE_13 = (:dynamicRendering, :synchronization2)
+const BASELINE_10 = @vkstruct VkPhysicalDeviceFeatures(samplerAnisotropy = true,
+                                                        shaderSampledImageArrayDynamicIndexing = true)
+# The features of Vulkan 1.2 and 1.3 are written out by name where they are
+# checked (`_baseline_missing`) and turned on (`_create_device`): they are
+# fields of chained structures, read and set with constant names
+# (`features12.bufferDeviceAddress`). Keep the two lists the same:
+#   1.2: bufferDeviceAddress, scalarBlockLayout, timelineSemaphore, and, for
+#        arrays of textures of any length that a shader indexes with any number,
+#        descriptorIndexing, shaderSampledImageArrayNonUniformIndexing,
+#        descriptorBindingSampledImageUpdateAfterBind,
+#        descriptorBindingUpdateUnusedWhilePending, descriptorBindingPartiallyBound,
+#        descriptorBindingVariableDescriptorCount, runtimeDescriptorArray
+#   1.3: dynamicRendering, synchronization2
 
 # The features of one version are turned on in the structure of that version.
 # Vulkan does not take the structure of a single feature next to it, so those
@@ -505,17 +510,12 @@ const SINGLE_FEATURE_STRUCTURES = (
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ZERO_INITIALIZE_WORKGROUP_MEMORY_FEATURES)),
 )
 
-# Whether the feature `name` is set in a feature structure.
-_has_feature(features::T, name::Symbol) where {T} = Bool(getfield(features, Base.fieldindex(T, name))::VkBool32)
-
-# The same structure with the feature `name` set.
-function _with_feature(features::T, name::Symbol) where {T}
-    changed = Ref(features)
-    converted = Base.cconvert(Ptr{T}, changed)
-    GC.@preserve converted unsafe_store!(
-        Ptr{VkBool32}(Base.unsafe_convert(Ptr{T}, converted) + fieldoffset(T, Base.fieldindex(T, name))),
-        VK_TRUE)
-    return changed[]
+# The features of Vulkan 1.0 that are on in `a` or in `b`. The constructor's
+# call is written out, a field at a time: splatting all 55 into it cannot be
+# compiled ahead of time (`juliac --trim`).
+@generated function _either(a::VkPhysicalDeviceFeatures, b::VkPhysicalDeviceFeatures)
+    fields = (:(Bool(getfield(a, $i)) | Bool(getfield(b, $i))) for i in 1:fieldcount(VkPhysicalDeviceFeatures))
+    return :(VkPhysicalDeviceFeatures($(fields...)))
 end
 
 # What a device lacks of the baseline, in words; empty if nothing.
@@ -528,17 +528,29 @@ function _baseline_missing(vk, physical_device::VkPhysicalDevice)
         VkPhysicalDeviceVulkan12Features(), VkPhysicalDeviceVulkan13Features()))
     vkGetPhysicalDeviceFeatures2(vk, physical_device, features)
     basic = features.features
-    for name in BASELINE_10
-        _has_feature(basic, name) || push!(missing_features, String(name))
+    for i in 1:fieldcount(VkPhysicalDeviceFeatures)
+        Bool(getfield(BASELINE_10, i)) && !Bool(getfield(basic, i)) &&
+            push!(missing_features, String(fieldname(VkPhysicalDeviceFeatures, i)))
     end
     features12 = features[VkPhysicalDeviceVulkan12Features]
-    for name in BASELINE_12
-        _vk_bool(features12, name) || push!(missing_features, String(name))
-    end
+    features12.bufferDeviceAddress == VK_TRUE || push!(missing_features, "bufferDeviceAddress")
+    features12.scalarBlockLayout == VK_TRUE || push!(missing_features, "scalarBlockLayout")
+    features12.timelineSemaphore == VK_TRUE || push!(missing_features, "timelineSemaphore")
+    features12.descriptorIndexing == VK_TRUE || push!(missing_features, "descriptorIndexing")
+    features12.shaderSampledImageArrayNonUniformIndexing == VK_TRUE ||
+        push!(missing_features, "shaderSampledImageArrayNonUniformIndexing")
+    features12.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE ||
+        push!(missing_features, "descriptorBindingSampledImageUpdateAfterBind")
+    features12.descriptorBindingUpdateUnusedWhilePending == VK_TRUE ||
+        push!(missing_features, "descriptorBindingUpdateUnusedWhilePending")
+    features12.descriptorBindingPartiallyBound == VK_TRUE ||
+        push!(missing_features, "descriptorBindingPartiallyBound")
+    features12.descriptorBindingVariableDescriptorCount == VK_TRUE ||
+        push!(missing_features, "descriptorBindingVariableDescriptorCount")
+    features12.runtimeDescriptorArray == VK_TRUE || push!(missing_features, "runtimeDescriptorArray")
     features13 = features[VkPhysicalDeviceVulkan13Features]
-    for name in BASELINE_13
-        _vk_bool(features13, name) || push!(missing_features, String(name))
-    end
+    features13.dynamicRendering == VK_TRUE || push!(missing_features, "dynamicRendering")
+    features13.synchronization2 == VK_TRUE || push!(missing_features, "synchronization2")
     return missing_features
 end
 
@@ -623,9 +635,7 @@ function _create_device(vk, physical_device::VkPhysicalDevice, family::Integer,
             "structure of the single feature: OpenWindows turns features on in the former, and Vulkan " *
             "does not take both"))
     end
-    for name in BASELINE_10
-        features = _with_feature(features, name)
-    end
+    features = _either(features, BASELINE_10)
     links = copy(chain)
     UInt32(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) in tags ||
         push!(links, _vk_link(VkDeviceCreateInfo, @vkstruct VkPhysicalDeviceVulkan12Features()))
@@ -636,12 +646,20 @@ function _create_device(vk, physical_device::VkPhysicalDevice, family::Integer,
                                                     pQueuePriorities = 1.0f0),
         ppEnabledExtensionNames = extensions, pEnabledFeatures = features, pNext = links)
     # The baseline, turned on in the copies of the structures that the chain has.
-    for name in BASELINE_12
-        _vk_set_bool!(info[VkPhysicalDeviceVulkan12Features], name, true)
-    end
-    for name in BASELINE_13
-        _vk_set_bool!(info[VkPhysicalDeviceVulkan13Features], name, true)
-    end
+    features12 = info[VkPhysicalDeviceVulkan12Features]
+    features12.bufferDeviceAddress = true
+    features12.scalarBlockLayout = true
+    features12.timelineSemaphore = true
+    features12.descriptorIndexing = true
+    features12.shaderSampledImageArrayNonUniformIndexing = true
+    features12.descriptorBindingSampledImageUpdateAfterBind = true
+    features12.descriptorBindingUpdateUnusedWhilePending = true
+    features12.descriptorBindingPartiallyBound = true
+    features12.descriptorBindingVariableDescriptorCount = true
+    features12.runtimeDescriptorArray = true
+    features13 = info[VkPhysicalDeviceVulkan13Features]
+    features13.dynamicRendering = true
+    features13.synchronization2 = true
     device = @vkout VkDevice vkCreateDevice(vk, physical_device, info, C_NULL)
     _vk_load_device!(_vk_table(vk), device)
     return device
