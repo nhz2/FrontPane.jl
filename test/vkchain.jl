@@ -54,6 +54,9 @@ end
     @test buffer.pQueueFamilyIndices == UInt32[0, 2] && buffer.queueFamilyIndexCount == 2
     @test (@vkstruct VkBufferCreateInfo(pQueueFamilyIndices = Ref(UInt32(3)))).pQueueFamilyIndices == [3]
     @test (@vkstruct VkBufferCreateInfo(pQueueFamilyIndices = 5)).pQueueFamilyIndices == [5]
+    # Any array, copied element by element where its layout is not known.
+    @test (@vkstruct VkBufferCreateInfo(pQueueFamilyIndices = 0:2)).pQueueFamilyIndices == [0, 1, 2]
+    @test (@vkstruct VkSpecializationInfo(pData = UInt8(1):UInt8(3))).pData == [1, 2, 3]
     # A count that is given must agree; one given with no array stays.
     @test_throws ArgumentError @vkstruct VkBufferCreateInfo(queueFamilyIndexCount = 3, pQueueFamilyIndices = [0])
     @test (@vkstruct VkDescriptorSetLayoutBinding(descriptorCount = 4)).descriptorCount == 4
@@ -259,6 +262,14 @@ end
         @test OpenWindows.copy_to_mapped!(memory, data; offset = 4) == memory
         @test OpenWindows.copy_from_mapped!(zeros(Float32, 3), memory; offset = 4) == data
         @test_throws ArgumentError OpenWindows.copy_to_mapped!(memory, Any[1])
+        # Any array laid out as an `Array` is: a contiguous view, a reinterpretation.
+        OpenWindows.copy_to_mapped!(memory, view(Float32[0, 7, 8, 9], 2:4))
+        @test OpenWindows.copy_from_mapped!(zeros(Float32, 3), memory) == [7, 8, 9]
+        OpenWindows.copy_to_mapped!(memory, reinterpret(Float32, UInt32[0x3f800000]))
+        @test OpenWindows.copy_from_mapped!(zeros(Float32, 1), memory) == [1]
+        into = zeros(Float32, 4)
+        OpenWindows.copy_from_mapped!(view(into, 2:3), memory)
+        @test into[2] == 1
     finally
         Libc.free(memory)
     end

@@ -814,7 +814,8 @@ function _set_field!(buffer::Vector{UInt8}, offset::Int, value::T) where {T}
 end
 
 # Copy `source` to memory that C owns, such as memory Vulkan has mapped.
-function _copy_to_mapped!(destination::Ptr{Cvoid}, source::DenseArray{T}) where {T}
+# `source` is laid out as an `Array{T}` (see `copy_to_mapped!`).
+function _copy_to_mapped!(destination::Ptr{Cvoid}, source::AbstractArray{T}) where {T}
     converted = Base.cconvert(Ptr{T}, source)
     GC.@preserve converted unsafe_copyto!(Ptr{T}(destination), Base.unsafe_convert(Ptr{T}, converted),
                                           length(source))
@@ -822,7 +823,7 @@ function _copy_to_mapped!(destination::Ptr{Cvoid}, source::DenseArray{T}) where 
 end
 
 # Fill `destination` from memory that C owns, starting at `source`.
-function _copy_from_c!(destination::DenseArray{T}, source::Ptr) where {T}
+function _copy_from_c!(destination::AbstractArray{T}, source::Ptr) where {T}
     converted = Base.cconvert(Ptr{T}, destination)
     GC.@preserve converted unsafe_copyto!(Base.unsafe_convert(Ptr{T}, converted), Ptr{T}(source),
                                           length(destination))
@@ -830,31 +831,42 @@ function _copy_from_c!(destination::DenseArray{T}, source::Ptr) where {T}
 end
 
 """
-    OpenWindows.copy_to_mapped!(mapped::Ptr, data::Array; offset = 0) -> mapped
+    OpenWindows.copy_to_mapped!(mapped::Ptr, data::AbstractArray{T}; offset = 0) -> mapped
 
 Copy `data`, an array of plain data such as `Float32`s or isbits structs, to
 memory that Vulkan has mapped (`vkMapMemory`), `offset` bytes from `mapped`.
-The memory must be C's, and have room for `sizeof(data)` bytes there.
+The memory must be C's, and have room for `length(data) * sizeof(T)` bytes
+there.
+
+`data`'s elements must be laid out in memory as those of an `Array{T}` of
+the same size are: one after another, in column-major order, as in an
+`Array`, a `Memory`, or a contiguous view or reinterpretation of one. Its
+memory is reached as `ccall` reaches it, with `Base.cconvert(Ptr{T}, data)`.
 
 This is the way to hand Julia's data to mapped memory: it keeps `data` alive
 while it is copied, as `ccall` would. [`write_buffer!`](@ref) does it for a
 [`GPUBuffer`](@ref).
 """
-function copy_to_mapped!(mapped::Ptr, data::DenseArray{T}; offset::Integer = 0) where {T}
+function copy_to_mapped!(mapped::Ptr, data::AbstractArray{T}; offset::Integer = 0) where {T}
     isbitstype(T) || throw(ArgumentError("only arrays of plain data can be copied to C's memory, not of `$T`"))
     _copy_to_mapped!(Ptr{Cvoid}(mapped + offset), data)
     return mapped
 end
 
 """
-    OpenWindows.copy_from_mapped!(data::Array, mapped::Ptr; offset = 0) -> data
+    OpenWindows.copy_from_mapped!(data::AbstractArray{T}, mapped::Ptr; offset = 0) -> data
 
 Fill `data`, an array of plain data, from memory that Vulkan has mapped,
 `offset` bytes from `mapped`: what the GPU wrote, once it is done (after its
 fence or semaphore) and made visible to the host (a barrier to
 `VK_ACCESS_2_HOST_READ_BIT` at `VK_PIPELINE_STAGE_2_HOST_BIT`).
+
+`data`'s elements must be laid out in memory as those of an `Array{T}` of
+the same size are: one after another, in column-major order, as in an
+`Array`, a `Memory`, or a contiguous view or reinterpretation of one. Its
+memory is reached as `ccall` reaches it, with `Base.cconvert(Ptr{T}, data)`.
 """
-function copy_from_mapped!(data::DenseArray{T}, mapped::Ptr; offset::Integer = 0) where {T}
+function copy_from_mapped!(data::AbstractArray{T}, mapped::Ptr; offset::Integer = 0) where {T}
     isbitstype(T) || throw(ArgumentError("only arrays of plain data can be copied from C's memory, not of `$T`"))
     return _copy_from_c!(data, mapped + offset)
 end

@@ -381,14 +381,26 @@ function _vk_put_pointer!(b, ::Type{Cchar}, ::Val{2}, at::Int,
 end
 
 # Data with no type: the bytes of any array or value of plain data.
-function _vk_put_pointer!(b, ::Type{Cvoid}, ::Val{1}, at::Int, data::Union{DenseArray,Base.RefValue})
+function _vk_put_pointer!(b, ::Type{Cvoid}, ::Val{1}, at::Int, data::Union{AbstractArray,Base.RefValue})
     T = eltype(data)
     isbitstype(T) || throw(ArgumentError("cannot lay out `$T`s for C"))
     n = length(data)
     to = _vk_reserve!(b, n * sizeof(T), max(Base.datatype_alignment(T), 1))
-    _vk_copy!(b, to, T, data, n)
+    _vk_put_elements!(b, to, T, data)
     _vk_patch!(b, at, to)
     return n * sizeof(T)
+end
+
+# The elements of an array, one after another from `to`: copied at once from
+# an `Array` or a `Memory`, whose layout is known, and one by one from
+# anything else, which needs no layout at all.
+_vk_put_elements!(b, to::Int, ::Type{T}, values::Union{Array{T},Memory{T}}) where {T} =
+    _vk_copy!(b, to, T, values, length(values))
+function _vk_put_elements!(b, to::Int, ::Type{T}, values) where {T}
+    for (i, v) in enumerate(values isa Base.RefValue ? (values[],) : values)
+        _vk_store!(b, to + (i - 1) * sizeof(T), _vk_field(T, v))
+    end
+    return nothing
 end
 _vk_put_pointer!(b, ::Type{Cvoid}, ::Val{1}, at::Int, value) =
     isbitstype(typeof(value)) ? _vk_put_pointer!(b, Cvoid, Val(1), at, Ref(value)) :
@@ -400,13 +412,7 @@ function _vk_put_pointer!(b, ::Type{T}, ::Val{1}, at::Int,
     T <: VkStructure && return _vk_put_structures!(b, T, at, values)
     n = length(values)
     to = _vk_reserve!(b, n * sizeof(T), Base.datatype_alignment(T))
-    if values isa DenseArray{T}
-        _vk_copy!(b, to, T, values, n)
-    else
-        for (i, v) in enumerate(values isa Base.RefValue ? (values[],) : values)
-            _vk_store!(b, to + (i - 1) * sizeof(T), _vk_field(T, v))
-        end
-    end
+    _vk_put_elements!(b, to, T, values)
     _vk_patch!(b, at, to)
     return n
 end

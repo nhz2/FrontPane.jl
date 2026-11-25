@@ -84,24 +84,30 @@ function GPUBuffer(window::Window, bytes::Integer)
     end
 end
 
-function GPUBuffer(window::Window, data::DenseArray{T}) where {T}
-    buffer = GPUBuffer(window, sizeof(data))
+function GPUBuffer(window::Window, data::AbstractArray{T}) where {T}
+    isbitstype(T) || throw(ArgumentError("only plain data can be copied to the GPU, not $T"))
+    buffer = GPUBuffer(window, length(data) * sizeof(T))
     write_buffer!(buffer, data)
     return buffer
 end
 
 """
-    write_buffer!(buffer::GPUBuffer, data::Array) -> buffer
+    write_buffer!(buffer::GPUBuffer, data::AbstractArray{T}) -> buffer
 
-Copy `data` to the start of the buffer. It can be called every frame, between
-frames: when [`submit_commands!`](@ref) returns, the GPU has finished with what
-was there.
+Copy `data`, an array of plain data, to the start of the buffer. It can be
+called every frame, between frames: when [`submit_commands!`](@ref) returns,
+the GPU has finished with what was there.
+
+`data`'s elements must be laid out in memory as those of an `Array{T}` of
+the same size are: one after another, in column-major order, as in an
+`Array`, a `Memory`, or a contiguous view or reinterpretation of one. Its
+memory is reached as `ccall` reaches it, with `Base.cconvert(Ptr{T}, data)`.
 """
-function write_buffer!(buffer::GPUBuffer, data::DenseArray{T}) where {T}
+function write_buffer!(buffer::GPUBuffer, data::AbstractArray{T}) where {T}
     isbitstype(T) || throw(ArgumentError("only plain data can be copied to the GPU, not $T"))
     buffer.open || throw(ArgumentError("the buffer is closed"))
-    sizeof(data) <= buffer.size ||
-        throw(ArgumentError("$(sizeof(data)) bytes do not fit in a buffer of $(buffer.size)"))
+    bytes = length(data) * sizeof(T)
+    bytes <= buffer.size || throw(ArgumentError("$bytes bytes do not fit in a buffer of $(buffer.size)"))
     _copy_to_mapped!(buffer.pointer, data)
     return buffer
 end
