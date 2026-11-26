@@ -5,16 +5,6 @@
 
 _bad_font(what::String) = throw(ArgumentError("not a usable TrueType or OpenType font: $what"))
 
-# One table of the file: `length` bytes from the zero-based `offset`. Reads
-# are relative to the start of the table and checked against its length, so
-# a damaged file gives an error rather than a read out of bounds.
-struct SfntTable
-    data::Vector{UInt8}
-    offset::Int
-    length::Int
-    tag::String
-end
-
 function _check_read(table::SfntTable, at::Integer, bytes::Integer)
     (at >= 0 && at + bytes <= table.length) ||
         _bad_font("its '$(table.tag)' table is cut short")
@@ -71,27 +61,12 @@ _required(tables::Dict{String,SfntTable}, tag::String) =
 # ---------------------------------------------------------------------------
 # The character map.
 
-# Which glyph each character has, as ranges of characters whose glyphs are
-# consecutive. A character that is not in any range has no glyph (glyph 0).
-struct CharMap
-    starts::Vector{UInt32}      # the first character of each range, sorted
-    stops::Vector{UInt32}       # the last character
-    glyphs::Vector{UInt32}      # the glyph of the first character
-end
-
 function _glyph_index(map::CharMap, code::UInt32)
     i = searchsortedlast(map.starts, code)
     (i == 0 || code > @inbounds map.stops[i]) && return UInt32(0)
     return @inbounds map.glyphs[i] + (code - map.starts[i])
 end
 
-# Collects characters in increasing order, joining them into ranges.
-struct CharMapBuilder
-    starts::Vector{UInt32}
-    stops::Vector{UInt32}
-    glyphs::Vector{UInt32}
-    glyph_count::Int
-end
 CharMapBuilder(glyph_count::Int) = CharMapBuilder(UInt32[], UInt32[], UInt32[], glyph_count)
 
 function _add!(b::CharMapBuilder, first::UInt32, last::UInt32, glyph::UInt32)
@@ -168,8 +143,8 @@ function _read_cmap(t::SfntTable, glyph_count::Int)
 end
 
 # ---------------------------------------------------------------------------
-# Kerning, from the 'kern' table (the one FreeType's `FT_Get_Kerning` reads).
-# Kerning in OpenType's 'GPOS' table is not read.
+# Kerning, from the 'kern' table (the one FreeType's `FT_Get_Kerning` reads),
+# for scripts that the 'GPOS' table has no kerning for (see gpos.jl).
 
 _kern_key(left::UInt32, right::UInt32) = (left << 16) | right
 
@@ -230,4 +205,67 @@ function _read_name(t::SfntTable, id::Int)
         return String([Char(_u8(t, at + k)) for k in 0:bytes - 1])
     end
     return transcode(String, [_u16(t, at + 2k) for k in 0:bytes ÷ 2 - 1])   # UTF-16, big-endian
+end
+
+# ---------------------------------------------------------------------------
+# The face: everything layout needs from the file.
+
+function _face_id(data::Vector{UInt8}, index::Int)
+    digest = sha256(data)
+    append!(digest, reinterpret(UInt8, [hton(UInt32(index))]))
+    id = UInt128(0)
+    for byte in view(sha256(digest), 1:16)
+        id = (id << 8) | byte
+    end
+    return id
+end
+
+function FontFace(data::Vector{UInt8}, index::Int)
+    tables = _sfnt_tables(data, index)
+    head, hhea = _required(tables, "head"), _required(tables, "hhea")
+    units_per_em = Int32(_u16(head, 18))
+    16 <= units_per_em <= 16384 || _bad_font("its units per em, $units_per_em, are out of range")
+    glyph_count = Int32(_u16(_required(tables, "maxp"), 4))
+    glyph_count > 0 || _bad_font("it has no glyphs")
+
+    # Vertical metrics, chosen as FreeType chooses them: the 'OS/2' table's
+    # "typographic" ones if it says to use them, else the 'hhea' table's,
+    # else whichever of the 'OS/2' table's are not zero.
+    ascender, descender = Int32(_i16(hhea, 4)), Int32(_i16(hhea, 6))
+    line_gap = Int32(_i16(hhea, 8))
+    os2 = get(tables, "OS/2", nothing)
+    if os2 !== nothing && os2.length >= 78
+        typo = (Int32(_i16(os2, 68)), Int32(_i16(os2, 70)), Int32(_i16(os2, 72)))
+        if _u16(os2, 62) & 0x0080 != 0              # USE_TYPO_METRICS
+            ascender, descender, line_gap = typo
+        elseif ascender == 0 && descender == 0
+            if typo[1] != 0 || typo[2] != 0
+                ascender, descender, line_gap = typo
+            else
+                ascender, descender, line_gap = Int32(_u16(os2, 74)), -Int32(_u16(os2, 76)), Int32(0)
+            end
+        end
+    end
+
+    metric_count = Int(_u16(hhea, 34))
+    metric_count > 0 || _bad_font("it has no advance widths")
+    hmtx = _required(tables, "hmtx")
+    advances = [_u16(hmtx, 4i) for i in 0:metric_count - 1]
+
+    charmap = _read_cmap(_required(tables, "cmap"), Int(glyph_count))
+    kern = get(tables, "kern", nothing)
+    kerning = kern === nothing ? Dict{UInt32,Int32}() : _read_kern(kern)
+
+    names = get(tables, "name", nothing)
+    family = style = ""
+    if names !== nothing
+        family = _read_name(names, 16)          # the typographic family, if it has one
+        isempty(family) && (family = _read_name(names, 1))
+        style = _read_name(names, 17)
+        isempty(style) && (style = _read_name(names, 2))
+    end
+    gpos_kerning, glyph_classes, mark_classes, mark_sets, lookups, script_lookups = _read_positioning(tables, Int(glyph_count))
+    return FontFace(data, Int32(index), _face_id(data, index), family, style, units_per_em,
+                    ascender, descender, line_gap, glyph_count, charmap, advances, kerning,
+                    gpos_kerning, glyph_classes, mark_classes, mark_sets, lookups, script_lookups)
 end

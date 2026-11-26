@@ -17,17 +17,17 @@ const ATLAS_INITIAL_HEIGHT = 256
 const ATLAS_MAX_HEIGHT = 8192
 
 # A glyph in the atlas is known by its face's `id`, its size (see
-# `_size_key`) and its number in the face. The key holds no reference to the
+# `font_size_key`) and its number in the face. The key holds no reference to the
 # font, so the atlas keeps no font alive, and fonts made from the same bytes
 # share glyphs.
 const GlyphKey = Tuple{UInt128,Int32,UInt32}
 
-# One glyph of a string that is being drawn, as `_layout` placed it.
+# One glyph of a string that is being drawn, as `layout_text` placed it.
 struct PlacedGlyph
     face::Int32         # in `font.faces`
     glyph::UInt32
-    pen::Int32
-    line::Int32
+    x::Int32            # where to draw it from the start of the text, in whole pixels
+    rise::Int32         # how far above the baseline, in whole pixels; zero but for marks
 end
 
 # A `GlyphAtlas` is the window's one texture: the image that text, and anything

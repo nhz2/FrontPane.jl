@@ -118,14 +118,15 @@ and a string is the same pixels wherever it is drawn. Sizes are in pixels;
 multiply by `window.scale` for text that should look the same size on every
 display.
 
-Layout is deliberately simple: characters go left to right using the faces'
-advances and kerning tables (the `kern` table; kerning in `GPOS` is not read),
-`\n`, `\r\n` and `\r` start a new line, a tab moves to the next stop (every
-four spaces), and other control characters are invisible.
-`draw_text_line!` and `measure_text_line` keep text on one line, drawing line
-breaks as spaces; widgets draw their text that way. There is no shaping,
-so ligatures, right-to-left text and scripts that need contextual forms are
-not handled. The default font comes from a package artifact, straight
+Text is drawn and measured one line at a time; splitting text into lines,
+and wrapping it, is left to the caller. Layout is deliberately simple:
+characters go left to right using the faces' advances and kerning, combining
+marks go where the fonts' `GPOS` tables attach them (kerning and mark
+positions agree with HarfBuzz's), line breaks are drawn as spaces, a tab
+moves to the next stop (every four spaces), and other control characters are
+invisible. There is no shaping (substituting glyphs), so ligatures,
+right-to-left text and scripts that need contextual forms are not handled.
+The default font comes from a package artifact, straight
 from the DejaVu project's release archive. It is read when the package is
 precompiled and stored with the compiled code, so nothing looks for the
 file when a program runs.

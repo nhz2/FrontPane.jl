@@ -482,7 +482,7 @@ function fit_text(window::Window, text::String;
                   padding::Real = window.gui.style.padding)
     size = _font_px(window)
     room = 2 * _px(window, padding)
-    width = ceil(measure_text_line(window.gui.font, text; size)[1]) + room
+    width = ceil(measure_text(window.gui.font, text; size)[1]) + room
     height = ceil(font_metrics(window.gui.font, size).line_height) + room
     window_width, window_height = max.(window.size, 1)
     return width / window_width, height / window_height
@@ -587,11 +587,11 @@ function _draw_label!(window::Window, text::String, rect::Rect, color::RGBA{Floa
     line = font_metrics(window.gui.font, size).line_height
     x = rect.x - offset
     if align !== :left
-        spare = max(0.0, rect.width - measure_text_line(window.gui.font, text; size)[1])
+        spare = max(0.0, rect.width - measure_text(window.gui.font, text; size)[1])
         x = rect.x + (align === :center ? spare / 2 : spare)
     end
     push_clip!(window, rect)
-    draw_text_line!(window, text, x, rect.y + (rect.height - line) / 2; size, color)
+    draw_text!(window, text, x, rect.y + (rect.height - line) / 2; size, color)
     pop_clip!(window)
     return
 end

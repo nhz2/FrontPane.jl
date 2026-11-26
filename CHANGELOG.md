@@ -85,10 +85,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   their outlines.
 - Text that is not valid UTF-8 is drawn with "missing glyph" boxes where it
   used to throw.
-- `"\r\n"`, `'\r'` and Unicode's other line breaks (`'\v'`, `'\f'`, U+0085,
-  U+2028, U+2029) start a new line, as `'\n'` does. A tab moves to the next
-  tab stop, four spaces apart. Other control characters take no room. All of
-  these used to be drawn as "missing glyph" boxes.
+- `draw_text!` and `measure_text` lay text out on one line: `'\n'`, `'\r'`,
+  `"\r\n"` (as one) and Unicode's other line breaks (`'\v'`, `'\f'`, U+0085,
+  U+2028, U+2029) are laid out as spaces, and the height is always the line
+  height. Splitting text into lines is up to the caller. Widgets draw their
+  text this way, so a label or text field given text with line breaks in it
+  stays one line high. A tab moves to the next tab stop, four spaces apart, and
+  other control characters take no room; these all used to be drawn as
+  "missing glyph" boxes, and `'\n'` started a new line.
+- Text fields keep pasted line breaks and tabs, where they used to turn them
+  into spaces.
 
 ### Added
 
@@ -98,11 +104,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   the text around them.
 - `Font(path; index)` reads a face of a font collection (`.ttc`).
 - `clear_atlas!(window)` empties the window's atlas, which otherwise only grows.
-- `draw_text_line!` and `measure_text_line` draw and measure text on one line,
-  with line breaks as spaces. Widgets draw their text this way, so a label or
-  text field given text with line breaks in it stays one line high. Text
-  fields keep pasted line breaks and tabs, where they used to turn them into
-  spaces.
+- Kerning and combining marks from OpenType's `GPOS` table: pair kerning, and
+  marks attached to letters and stacked on other marks, chosen by script and
+  applied with their lookup flags as HarfBuzz does. An accent typed after a
+  capital now sits on it instead of in it, and fonts that kern only in `GPOS`
+  (most recent ones) are kerned.
 
 - `OpenWindows.copy_to_mapped!` and `OpenWindows.copy_from_mapped!` copy arrays
   to and from memory Vulkan has mapped, keeping Julia's side alive as `ccall`

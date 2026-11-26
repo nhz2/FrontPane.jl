@@ -53,17 +53,11 @@ end
     @test all(pixel -> pixel.r == 1 && pixel.g == pixel.b, red)
     @test (red .!= PAPER) == ink
 
-    # A second line starts one line height lower.
-    two = render(window -> draw_text!(window, "H\nH", 40, 5; size = 24, color = black))
-    rows = findall(vec(any(two .!= PAPER; dims = 2)))
-    first_line = rows[rows .< 5 + metrics.line_height]
-    second_line = rows[rows .>= 5 + metrics.line_height]
-    @test second_line == first_line .+ round(Int, metrics.line_height)
-    # On one line, the line break is a space instead.
+    # Text is drawn on one line: a line break is drawn as a space.
     spaced = render(window -> draw_text!(window, "H H", 40, 5; size = 24, color = black))
     @test render() do window
-        @test draw_text_line!(window, "H\r\nH", 40, 5; size = 24, color = black) ==
-              measure_text_line(default_font(), "H\r\nH"; size = 24) ==
+        @test draw_text!(window, "H\r\nH", 40, 5; size = 24, color = black) ==
+              measure_text(default_font(), "H\r\nH"; size = 24) ==
               (measure_text(default_font(), "H H"; size = 24)[1], metrics.line_height)
     end == spaced
 
@@ -78,9 +72,21 @@ end
 
     # A character from a later face is drawn as that face draws it.
     light = Font(dejavu("DejaVuSans-ExtraLight"))
-    @test render(window -> draw_text!(window, "\u01aa", 40, 20; size = 24, color = black,
+    @test render(window -> draw_text!(window, string(Char(0x01aa)), 40, 20; size = 24, color = black,
                                       font = Font(light, default_font()))) ==
-          render(window -> draw_text!(window, "\u01aa", 40, 20; size = 24, color = black))
+          render(window -> draw_text!(window, string(Char(0x01aa)), 40, 20; size = 24, color = black))
+
+    # A mark is drawn where the font attaches it: an acute above an E, clear
+    # of it, rather than where it would go on a lowercase letter.
+    ink_rows(image) = findall(vec(any(image .!= PAPER; dims = 2)))
+    ink_columns(image) = findall(vec(any(image .!= PAPER; dims = 1)))
+    letter = render(window -> draw_text!(window, "E", 40, 10; size = 40, color = black))
+    accented = render(window -> draw_text!(window, string('E', Char(0x0301)), 40, 10; size = 40, color = black))
+    top = first(ink_rows(letter))
+    @test accented[top:end, :] == letter[top:end, :]           # the E itself is not moved
+    accent = ink_rows(accented[1:top - 1, :])
+    @test !isempty(accent) && last(accent) < top - 1             # above it, with a gap
+    @test issubset(ink_columns(accented[1:top - 1, :]), ink_columns(letter))
 
     # Plain shapes with texture coordinates (0, 0) can be drawn next to text.
     mixed = render() do window
@@ -172,7 +178,7 @@ end
     before = frame()
     begin_drawing!(window)
     for size in 20:4:72
-        draw_text!(window, String(['!':'~'; '\u03b1':'\u03c9']), 0, 0; size)
+        draw_text!(window, String(['!':'~'; Char(0x03b1):Char(0x03c9)]), 0, 0; size)
     end
     done_drawing!(window)
     @test size(atlas.pixels, 1) > 256

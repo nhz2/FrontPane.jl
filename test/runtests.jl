@@ -36,6 +36,7 @@ with_logger(logger) do
         @testset "font" begin
             include("font/sfnt.jl")
             include("font/layout.jl")
+            include("font/gpos.jl")
             include("font/render.jl")
         end
         include("drawing.jl")

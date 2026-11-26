@@ -1,0 +1,160 @@
+# Every type of the fonts: they come first, so that the rest of the package,
+# and the other files here, can use them in their own definitions.
+
+"""
+    FontMetrics
+
+Vertical measurements of a font at one size, in whole pixels, as returned by
+[`font_metrics`](@ref).
+
+- `ascent`: from the top of a line of text down to the baseline.
+- `descent`: from the baseline down to the bottom of the line.
+- `line_height`: from one baseline to the next; never less than
+  `ascent + descent`.
+"""
+struct FontMetrics
+    ascent::Float64
+    descent::Float64
+    line_height::Float64
+end
+
+# One table of the file: `length` bytes from the zero-based `offset`. Reads
+# are relative to the start of the table and checked against its length, so
+# a damaged file gives an error rather than a read out of bounds.
+struct SfntTable
+    data::Vector{UInt8}
+    offset::Int
+    length::Int
+    tag::String
+end
+
+# Which glyph each character has, as ranges of characters whose glyphs are
+# consecutive. A character that is not in any range has no glyph (glyph 0).
+struct CharMap
+    starts::Vector{UInt32}      # the first character of each range, sorted
+    stops::Vector{UInt32}       # the last character
+    glyphs::Vector{UInt32}      # the glyph of the first character
+end
+
+# Collects characters in increasing order, joining them into ranges.
+struct CharMapBuilder
+    starts::Vector{UInt32}
+    stops::Vector{UInt32}
+    glyphs::Vector{UInt32}
+    glyph_count::Int
+end
+
+# Glyphs that an OpenType lookup applies to (a "coverage" table), as ranges of
+# glyph numbers. Each covered glyph has an index, which the lookup's other
+# arrays are in; the index goes up by one from glyph to glyph in a range.
+struct Coverage
+    starts::Vector{UInt16}      # the first glyph of each range, sorted
+    stops::Vector{UInt16}       # the last glyph
+    indices::Vector{Int32}      # the index of the first glyph
+end
+
+# Glyphs sorted into classes (a "class definition" table), as ranges of glyph
+# numbers that are all in one class. A glyph in no range is in class 0.
+struct ClassDef
+    starts::Vector{UInt16}      # the first glyph of each range, sorted
+    stops::Vector{UInt16}       # the last glyph
+    classes::Vector{UInt16}
+end
+
+# One subtable of pair adjustment ('GPOS' lookup type 2), as far as kerning
+# goes: how far to move the pen after the first glyph of a pair, in design
+# units. Format 1 lists pairs of glyphs; format 2 pairs of classes of them,
+# which are kept by glyph, so that finding a pair's adjustment takes three
+# reads of arrays.
+struct PairAdjustments
+    format::Int8
+    pairs::Dict{UInt32,Int16}           # format 1: by `_kern_key(first, second)`
+    first_classes::Vector{UInt16}       # format 2, by glyph: the class of a first glyph, plus 1;
+                                        # 0 for a glyph that cannot be first
+    second_classes::Vector{UInt16}      # format 2, by glyph: the class of a second glyph
+    second_class_count::Int32
+    by_class::Vector{Int16}             # format 2: by first class * second_class_count + second class
+end
+
+# One subtable of mark attachment ('GPOS' lookup types 4, 5 and 6): where
+# marks go on the glyph they follow, as points ("anchors") in design units, one
+# on the mark and one on the glyph, that are put on top of each other. For a
+# ligature (type 5), the anchors are those of its last component, which is
+# where marks after it go when no glyphs have been substituted.
+struct MarkAttachments
+    marks::Coverage
+    mark_classes::Vector{UInt16}            # by coverage index of the mark
+    mark_anchors::Vector{NTuple{2,Int16}}   # (x, y), by coverage index of the mark
+    bases::Coverage                         # what marks attach to: letters (type 4), or marks (type 6)
+    class_count::Int32
+    base_anchors::Vector{NTuple{2,Int16}}   # by coverage index of the base * class_count + mark class;
+                                            # `NO_ANCHOR` where the base has none for that class
+end
+
+# One lookup of the 'GPOS' table that `FontFace` keeps: its subtables, and
+# which glyphs it passes over (see `_passes_over`).
+struct PositioningLookup
+    type::Int8                          # 2: pair adjustment; 4: mark to base; 5: mark to
+                                        # ligature; 6: mark to mark
+    flags::UInt16                       # the lookup flags
+    mark_set::Int32                     # the mark glyph set it applies to, counting from 0; -1 for none
+    pairs::Vector{PairAdjustments}      # type 2
+    marks::Vector{MarkAttachments}      # types 4, 5 and 6
+end
+
+# The marks that `layout_text` has placed after the letter it placed last,
+# the most recent last, so that kerning and marks after them can look back
+# at them. Their positions are relative to the letter's origin, in design
+# units. Only the last four are kept.
+struct RecentMarks
+    count::Int
+    glyphs::NTuple{4,UInt32}
+    xs::NTuple{4,Int32}
+    ys::NTuple{4,Int32}
+end
+
+# One face of a font file, and what layout needs from it, in the font's design
+# units. A face is identified by `id`: faces with the same bytes and index have
+# the same one, whichever `Font` they are in.
+struct FontFace
+    data::Vector{UInt8}         # the whole file, as FreeType reads it; the face's own, never changed
+    index::Int32                # the face's number in a collection; 0 otherwise
+    id::UInt128                 # from a SHA-256 of `data` and `index`
+    family::String
+    style::String
+    units_per_em::Int32
+    ascender::Int32             # above the baseline
+    descender::Int32            # below it, so usually negative, as in the file
+    line_gap::Int32
+    glyph_count::Int32
+    charmap::CharMap
+    advances::Vector{UInt16}    # by glyph; glyphs past the end have the last one
+    kerning::Dict{UInt32,Int32} # from the 'kern' table, by `_kern_key(left, right)`
+    gpos_kerning::Vector{Bool}  # by script: whether 'GPOS' has its kerning, or else `kerning` does
+    glyph_classes::Vector{UInt8}    # by glyph, from the 'GDEF' table: `MARK_CLASS` for marks
+    mark_classes::Vector{UInt8}     # by glyph, from 'GDEF': marks' attachment classes, for the
+                                    # lookup flags
+    mark_sets::Vector{Coverage} # from 'GDEF': sets of marks, for the lookup flags
+    lookups::Vector{PositioningLookup}      # the 'GPOS' lookups of kerning and marks
+    script_lookups::Vector{Vector{Int32}}   # by `SCRIPT_DEFAULT` and the other scripts: the
+                                            # indices in `lookups` of those it uses, in order
+end
+
+# See the docstring in api.jl.
+struct Font
+    faces::Vector{FontFace}
+    function Font(faces::Vector{FontFace})
+        isempty(faces) && throw(ArgumentError("a font needs at least one face"))
+        return new(faces)
+    end
+end
+
+# See the docstring in api.jl.
+struct GlyphBitmaps
+    pixels::Vector{UInt8}
+    offsets::Vector{Int}
+    widths::Vector{Int32}       # zero for a glyph with nothing to draw, such as a space
+    heights::Vector{Int32}
+    lefts::Vector{Int32}        # from the pen to the left edge of the bitmap
+    tops::Vector{Int32}         # from the baseline up to the top edge
+end

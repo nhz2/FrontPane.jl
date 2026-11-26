@@ -15,8 +15,7 @@ custom Vulkan 3D scene with a 2D user interface drawn on top of it.
   a 3D scene under the interface, or any render passes it likes.
 - [`draw_text!`](@ref) draws text with a [`Font`](@ref), and
   [`measure_text`](@ref) measures it from the font alone; each window has a
-  default one. [`draw_text_line!`](@ref) and [`measure_text_line`](@ref) do
-  the same for text that stays on one line.
+  default one. Text is drawn and measured one line at a time.
 - [`poll_events!`](@ref) and [`wait_events!`](@ref) fill `window.events` with
   [`Event`](@ref)s. All of this can be called from any task on any thread;
   the OS-facing work happens on a thread that OpenWindows manages itself.
@@ -53,8 +52,7 @@ export open_window, begin_drawing!, done_drawing!, Commands, begin_commands!, be
        Cursor, Cursors, Gui,
        Window, Event, EventTag, EventTags, Button, Buttons, ButtonSet, Vertex, Rect,
        GPUBuffer, GPUPipeline, GPUTexture, write_buffer!, write_texture!, draw_pipeline!, @glsl_str, @glsl_file,
-       Font, default_font, font_metrics, draw_text!, measure_text,
-       draw_text_line!, measure_text_line, clear_atlas!, draw_rect!,
+       Font, default_font, font_metrics, draw_text!, measure_text, clear_atlas!, draw_rect!,
        ID, Style, label!, button!, checkbox!, slider!, choice!, text_field!, selectable_label!,
        color_picker!, begin_scroll!, end_scroll!, scroll!, push_overlay!, pop_overlay!,
        background!, block_mouse!, over_gui, wants_mouse, wants_keyboard, pressed, scrolled, dragged,
@@ -82,10 +80,13 @@ end
 include("glsl.jl")
 include("renderer.jl")
 include("gui/layout.jl")
+include("font/types.jl")
+include("font/api.jl")
 include("font/sfnt.jl")
-include("font/font.jl")
+include("font/gpos.jl")
 include("font/layout.jl")
 include("font/render.jl")
+include("font/default.jl")     # reads a font, so after the rest
 include("gui/atlas.jl")
 include("gui/gui.jl")
 include("window.jl")
