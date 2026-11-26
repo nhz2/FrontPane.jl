@@ -1120,9 +1120,9 @@ bottom-right corner of the image.
 
 A window has one texture, an atlas that it manages itself and that also holds
 the glyphs of its text, so images added here can be drawn in the same frame
-as text and as each other. The image stays in the atlas for the life of the
-window: add each image once and keep its rectangle, rather than adding it
-again every frame. The atlas is $ATLAS_WIDTH texels wide, so an image can be at
+as text and as each other. The image stays in the atlas until
+[`clear_atlas!`](@ref) empties it: add each image once and keep its rectangle,
+rather than adding it again every frame. The atlas is $ATLAS_WIDTH texels wide, so an image can be at
 most $(ATLAS_WIDTH - 3) texels wide; it grows downward as needed.
 
 `image` is a grayscale image indexed `image[row, column]` with `image[1, 1]`
@@ -1154,6 +1154,31 @@ function append_texture!(window::Window, image::AbstractMatrix)
     end
     atlas.version += 1
     return Rect(x0 + 1, y0 + 1, width, height)
+end
+
+"""
+    clear_atlas!(window)
+
+Empty the window's texture, the atlas that holds the glyphs of its text, the
+shapes its widgets are drawn with, and the images given to
+[`append_texture!`](@ref), and shrink it back to its starting size.
+
+The atlas only grows: every glyph at every size that has been drawn stays in
+it, up to a limit. An application that has drawn text at many sizes, or in
+many fonts, that it will not draw again can call this to start afresh.
+Glyphs and shapes are rendered again the next time they are drawn, but the
+rectangles that `append_texture!` returned are no longer valid: add those
+images again.
+
+This must not be called between `begin_drawing!` and `done_drawing!`, since
+what is already drawn in the frame refers to the atlas as it was.
+"""
+function clear_atlas!(window::Window)
+    _check_open(window)
+    window.drawing && throw(ArgumentError(
+        "`clear_atlas!` must not be called between `begin_drawing!` and `done_drawing!`"))
+    _reset!(window.gui.atlas)
+    return nothing
 end
 
 # Before a frame is drawn: if anything was added to the atlas since it was

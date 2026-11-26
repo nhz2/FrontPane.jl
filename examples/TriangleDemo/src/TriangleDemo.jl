@@ -139,13 +139,13 @@ function interface!(app::App)
     end
     # The title, centered at the bottom. Text is placed in pixels.
     size = 20 * window.scale
-    width, height = measure_text(window, state.title; size)
+    width, height = measure_text(window.gui.font, state.title; size)
     draw_text!(window, state.title, (window.size[1] - width) / 2,
                window.size[2] - height - 16 * window.scale; size)
     # While looking around, how to stop, and the clicks counted, at the top.
     if window.mouse_locked
         hint = "Looking around. Clicks: $(state.clicks). Escape to stop."
-        width, _ = measure_text(window, hint; size)
+        width, _ = measure_text(window.gui.font, hint; size)
         draw_text!(window, hint, (window.size[1] - width) / 2, 16 * window.scale; size)
     end
     return

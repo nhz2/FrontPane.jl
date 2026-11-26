@@ -94,13 +94,22 @@ done_drawing!(window)
 | | |
 |---|---|
 | `draw_text!(window, text, x, y; size, color, font)` | Draw text with its top-left corner at `(x, y)`. Returns its `(width, height)`. |
-| `measure_text(window, text; size, font)` | The same `(width, height)` without drawing. |
+| `measure_text(font, text; size)` | The same `(width, height)` without drawing, and without a window. |
 | `font_metrics(font, size)` | `ascent`, `descent` and `line_height` in pixels. |
 | `default_font()` | DejaVu Sans, which also covers Greek, Cyrillic and many math symbols. |
-| `Font(path)` | Any TrueType or OpenType file. |
+| `Font(path; index = 0)` | Any TrueType or OpenType file, or a face of a collection (`.ttc`). |
+| `Font(fonts...)` | Fonts combined: each character is drawn with the first face that has it. |
+| `clear_atlas!(window)` | Empty the window's atlas of glyphs, which otherwise only grows. |
 
 Every window has a default font, `window.gui.font`, chosen with
-`open_window(font = ...)` and assignable afterwards.
+`open_window(font = ...)` and assignable afterwards. A `Font` is plain data:
+the font files' bytes and the tables layout needs, read once. It needs no
+closing and can be shared between windows and tasks. To cover characters a
+font lacks, combine it with others:
+
+```julia
+font = Font(Font("Inter.ttf"), Font("NotoSansCJK.ttc"; index = 2), default_font())
+```
 
 Glyphs are rasterized by FreeType as coverage bitmaps at exactly the pixel size
 they are drawn at, the first time they are needed, and kept in the window's
@@ -109,8 +118,12 @@ and a string is the same pixels wherever it is drawn. Sizes are in pixels;
 multiply by `window.scale` for text that should look the same size on every
 display.
 
-Layout is deliberately simple: characters go left to right using the font's
-advances and kerning table, and `\n` starts a new line. There is no shaping,
+Layout is deliberately simple: characters go left to right using the faces'
+advances and kerning tables (the `kern` table; kerning in `GPOS` is not read),
+`\n`, `\r\n` and `\r` start a new line, a tab moves to the next stop (every
+four spaces), and other control characters are invisible.
+`draw_text_line!` and `measure_text_line` keep text on one line, drawing line
+breaks as spaces; widgets draw their text that way. There is no shaping,
 so ligatures, right-to-left text and scripts that need contextual forms are
 not handled. The default font comes from a package artifact, straight
 from the DejaVu project's release archive. It is read when the package is

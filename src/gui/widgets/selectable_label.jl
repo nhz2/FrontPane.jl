@@ -10,7 +10,8 @@ Text in `rect` that the user can select and copy, but not change: a path, a
 version number, an error message. It looks like a [`label!`](@ref), which
 takes the same keywords, with no box around it: on one line, centered
 vertically, cut off at the edges of `rect`, and aligned `:left`, `:center` or
-`:right`. Unlike a label, it needs an `ID`. Returns `window`.
+`:right`. Unlike a label, it needs an `ID`. Returns `window`. Line breaks in
+`text` are shown as spaces, and copied as they are.
 
 ```julia
 selectable_label!(window, ID(ABOUT, 1), rect, "Driver: " * device_name)

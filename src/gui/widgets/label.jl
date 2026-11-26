@@ -4,7 +4,7 @@
     label!(window, rect, text; color = window.gui.style.text, align = :left)
 
 Text in `rect`, which is relative to the window like those of widgets: on one
-line, centered vertically, cut off at the edges of the rectangle, and aligned
+line (line breaks are drawn as spaces, see [`draw_text_line!`](@ref)), centered vertically, cut off at the edges of the rectangle, and aligned
 `:left`, `:center` or `:right`. The size of the text is `style.font_size`.
 """
 function label!(window::Window, rect::Rect, text::String;

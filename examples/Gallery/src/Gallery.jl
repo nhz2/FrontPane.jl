@@ -236,7 +236,7 @@ function drawing_page!(app::App, at)
 
     # Text at any size, and its measured size as a box behind it.
     y += 1.5unit
-    width, height = measure_text(window, "Text AVATAR ∫∂x"; size = state.text_size)
+    width, height = measure_text(window.gui.font, "Text AVATAR ∫∂x"; size = state.text_size)
     draw_rect!(window, Rect(x, y, width, height), RGBA(1, 1, 1, 0.12))
     draw_text!(window, "Text AVATAR ∫∂x", x, y; size = state.text_size, color = colorant"white")
 

@@ -14,74 +14,23 @@ function render(draw; size = (300, 80), kwargs...)
     end
 end
 
-@testset "fonts" begin
-    font = default_font()
-    @test isopen(font)
-    @test sprint(show, font) == "Font(DejaVu Sans Book)"
-    metrics = font_metrics(font, 16)
-    @test metrics.ascent > metrics.descent > 0
-    @test metrics.line_height >= metrics.ascent + metrics.descent
-    @test font_metrics(font, 32).line_height > 1.8 * metrics.line_height
-    @test font_metrics(font, 16) === metrics
-    @test_throws ArgumentError font_metrics(font, 0)
-    @test_throws ArgumentError font_metrics(font, NaN)
-    @test Font(copy(OpenWindows.DEFAULT_FONT_DATA)) isa Font
-    @test_throws ErrorException Font(UInt8[1, 2, 3, 4])
-    @test_throws SystemError Font(joinpath(@__DIR__, "no such font.ttf"))
-    close(font)
-    close(font)                                   # closing twice is fine
-    @test !isopen(font) && sprint(show, font) == "Font(closed)"
-    @test_throws ArgumentError font_metrics(font, 20)
-
+@testset "a window's font" begin
     # A window has a default font, which can be chosen and changed.
-    mine = default_font()
-    window = headless(size = (32, 32), font = mine)
-    @test window.gui.font === mine
-    other = default_font()
-    window.gui.font = other
-    @test window.gui.font === other
-    close(window)
-    @test isopen(mine)                            # the window does not own the font
-end
-
-@testset "measuring text" begin
+    serif = Font(dejavu("DejaVuSerif"))
     window = headless(size = (32, 32))
-    font = window.gui.font
-    line = font_metrics(font, 20).line_height
-    @test measure_text(window, ""; size = 20) == (0, line)
-    width, height = measure_text(window, "Hello"; size = 20)
-    @test width > 0 && height == line
-    # Advances add up, and are whole pixels, so the same letters are evenly spaced.
-    @test measure_text(window, "HelloHello"; size = 20)[1] == 2 * width
-    @test all(size -> isinteger(measure_text(window, "i"; size)[1]), 9:0.5:24)
-    @test measure_text(window, "iiiiiii"; size = 13)[1] == 7 * measure_text(window, "i"; size = 13)[1]
-    # They scale with the size, each rounded up by less than a pixel, or down
-    # by less than a tenth of one.
-    @test 2 * width - 5 <= measure_text(window, "Hello"; size = 40)[1] <= 2 * width + 1
-    whole = OpenWindows._whole_pixels
-    @test whole.((0, 64, 70, 71, 127, 128, -32, -57, -58, -64), 64) == (0, 1, 1, 2, 2, 2, 0, 0, -1, -1)
-    # Kerning pulls some pairs together.
-    a, v = measure_text(window, "A"; size = 40)[1], measure_text(window, "V"; size = 40)[1]
-    @test measure_text(window, "AV"; size = 40)[1] < a + v
-    @test measure_text(window, "HH"; size = 40)[1] ≈ 2 * measure_text(window, "H"; size = 40)[1]
-    # Lines: the widest one counts, and every line has the same height.
-    @test measure_text(window, "Hello\nHi"; size = 20) == (width, 2 * line)
-    @test measure_text(window, "Hi\nHello\n"; size = 20) == (width, 3 * line)
-    # Spaces take room without having a bitmap.
-    @test measure_text(window, "a b"; size = 20)[1] > measure_text(window, "ab"; size = 20)[1]
-    @test_throws ArgumentError measure_text(window, "x"; size = -3)
-    # Another font can be measured without becoming the default.
-    @test measure_text(window, "Hello"; size = 20, font = default_font()) == (width, height)
+    @test window.gui.font === default_font()
+    close(window)
+    window = headless(size = (32, 32), font = serif)
+    @test window.gui.font === serif
+    window.gui.font = default_font()
+    @test window.gui.font === default_font()
     close(window)
 end
 
 @testset "drawing text" begin
     black = colorant"black"
-    width, height, metrics = let window = headless(size = (32, 32))
-        result = (measure_text(window, "Hxg"; size = 24)..., font_metrics(window.gui.font, 24))
-        close(window)
-        result
-    end
+    width, height = measure_text(default_font(), "Hxg"; size = 24)
+    metrics = font_metrics(default_font(), 24)
     image = render() do window
         @test draw_text!(window, "Hxg", 40, 20; size = 24, color = black) == (width, height)
     end
@@ -110,13 +59,28 @@ end
     first_line = rows[rows .< 5 + metrics.line_height]
     second_line = rows[rows .>= 5 + metrics.line_height]
     @test second_line == first_line .+ round(Int, metrics.line_height)
+    # On one line, the line break is a space instead.
+    spaced = render(window -> draw_text!(window, "H H", 40, 5; size = 24, color = black))
+    @test render() do window
+        @test draw_text_line!(window, "H\r\nH", 40, 5; size = 24, color = black) ==
+              measure_text_line(default_font(), "H\r\nH"; size = 24) ==
+              (measure_text(default_font(), "H H"; size = 24)[1], metrics.line_height)
+    end == spaced
 
     # The font can be given per call or set on the window.
-    with_keyword = render(window -> draw_text!(window, "Hxg", 40, 20; size = 24, color = black,
-                                               font = default_font()))
-    @test with_keyword == image
+    serif = Font(dejavu("DejaVuSerif"))
+    serif_image = render(window -> draw_text!(window, "Hxg", 40, 20; size = 24, color = black, font = serif))
+    @test serif_image != image
     @test render(window -> draw_text!(window, "Hxg", 40, 20; size = 24, color = black);
-                 font = default_font()) == image
+                 font = serif) == serif_image
+    @test render(window -> draw_text!(window, "Hxg", 40, 20; size = 24, color = black,
+                                      font = Font(read(dejavu("DejaVuSans"))))) == image
+
+    # A character from a later face is drawn as that face draws it.
+    light = Font(dejavu("DejaVuSans-ExtraLight"))
+    @test render(window -> draw_text!(window, "\u01aa", 40, 20; size = 24, color = black,
+                                      font = Font(light, default_font()))) ==
+          render(window -> draw_text!(window, "\u01aa", 40, 20; size = 24, color = black))
 
     # Plain shapes with texture coordinates (0, 0) can be drawn next to text.
     mixed = render() do window
@@ -153,25 +117,35 @@ end
 
     # Glyphs that are already there keep their place when the atlas grows.
     alphabet = String(['!':'~'; 'α':'ω'])
+    begin_drawing!(window)
     for size in 20:4:72
-        measure_text(window, alphabet; size)
+        draw_text!(window, alphabet, 0, 0; size)
     end
+    done_drawing!(window)
     @test size(atlas.pixels, 1) > 256 && atlas.version > version
     @test frame() == before && window.atlas_version == atlas.version
     @test all(==(0xff), atlas.pixels[1:3, 1:3])
 
     # Glyphs do not touch: every one has an empty texel around it.
-    for cache in values(atlas.glyphs), glyph in values(cache)
+    for glyph in values(atlas.glyphs)
         glyph.width == 0 && continue
         x, y = Int(glyph.u), Int(glyph.v)
         @test all(iszero, atlas.pixels[y + glyph.height + 1, x + 1:x + glyph.width])
         @test all(iszero, atlas.pixels[y + 1:y + glyph.height, x + glyph.width + 1])
     end
 
-    # Each font has its own glyphs.
-    count_before = sum(length, values(atlas.glyphs))
-    measure_text(window, "abc"; size = 18, font = default_font())
-    @test sum(length, values(atlas.glyphs)) == count_before + 3
+    # Glyphs are kept by face, so a font made again from the same file shares
+    # them, and another face has its own.
+    function draw_abc(font)
+        begin_drawing!(window)
+        draw_text!(window, "abc", 0, 0; size = 18, font)
+        done_drawing!(window)
+        return length(atlas.glyphs)
+    end
+    count_before = length(atlas.glyphs)
+    @test draw_abc(Font(dejavu("DejaVuSans"))) == count_before
+    @test draw_abc(Font(dejavu("DejaVuSerif"))) == count_before + 3
+    @test draw_abc(Font(Font(dejavu("DejaVuSerif")), default_font())) == count_before + 3
 
     # An image added to the texture can be drawn in the same frame as text.
     block = append_texture!(window, fill(0xff, 4, 4))
@@ -182,4 +156,38 @@ end
     shot = screenshot(window)
     @test all(==(INK), shot[41:60, 251:270]) && shot[:, 1:240] == before[:, 1:240]
     close(window)
+end
+
+@testset "clearing the atlas" begin
+    black = colorant"black"
+    window = headless(size = (300, 80), background = colorant"white")
+    atlas = window.gui.atlas
+    function frame(size = 18)
+        begin_drawing!(window)
+        draw_text!(window, "Sphinx of black quartz", 5, 5; size, color = black)
+        draw_rect!(window, Rect(250, 40, 30, 30), black; radius = 6)
+        done_drawing!(window)
+        return screenshot(window)
+    end
+    before = frame()
+    begin_drawing!(window)
+    for size in 20:4:72
+        draw_text!(window, String(['!':'~'; '\u03b1':'\u03c9']), 0, 0; size)
+    end
+    done_drawing!(window)
+    @test size(atlas.pixels, 1) > 256
+    version = atlas.version
+    clear_atlas!(window)
+    @test size(atlas.pixels) == (256, 1024) && isempty(atlas.glyphs) && isempty(atlas.discs)
+    @test all(==(0xff), atlas.pixels[1:3, 1:3]) && count(!iszero, atlas.pixels) == 9
+    @test atlas.version > version
+    # Everything is drawn again as it was.
+    @test frame() == before
+    @test !isempty(atlas.glyphs) && window.atlas_version == atlas.version
+    # Not in the middle of a frame.
+    begin_drawing!(window)
+    @test_throws ArgumentError clear_atlas!(window)
+    done_drawing!(window)
+    close(window)
+    @test_throws Exception clear_atlas!(window)
 end

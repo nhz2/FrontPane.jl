@@ -1,4 +1,5 @@
 using OpenWindows
+using Artifacts: artifact_hash, artifact_path
 using Colors
 using Colors: N0f8
 using Logging
@@ -32,6 +33,11 @@ with_logger(logger) do
         include("namespaced_enum.jl")
         include("events.jl")
         include("vkchain.jl")
+        @testset "font" begin
+            include("font/sfnt.jl")
+            include("font/layout.jl")
+            include("font/render.jl")
+        end
         include("drawing.jl")
         include("text.jl")
         include("widgets.jl")

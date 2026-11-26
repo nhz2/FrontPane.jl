@@ -3,11 +3,11 @@
 # same line of text without the editing.
 
 # Fill `positions` with where the pen is before each character of `text`, and
-# at its end.
+# at its end, on one line as `draw_text_line!` draws it.
 function _pen_positions!(positions::Vector{Float64}, window::Window, text::String, size)
     empty!(positions)
-    width, _ = _layout((glyph, pen, line) -> push!(positions, pen), window.gui.atlas,
-                       window.gui.font, text, _size_key(size))
+    width, _ = _layout((face, glyph, pen, line) -> push!(positions, pen),
+                       window.gui.font, text, _size_key(size), false)
     push!(positions, width)
     return positions
 end
@@ -38,9 +38,10 @@ end
 function _insert_text!(gui::Gui, characters::Vector{Char}, text::String)
     changed = _delete_selection!(gui, characters)
     for character in text
-        # Pasted text may have line breaks and tabs; a field has one line.
-        character = character in ('\n', '\r', '\t') ? ' ' : character
-        iscntrl(character) && continue
+        # Pasted line breaks and tabs are kept, and shown as spaces and tabs;
+        # other control characters, which would not be seen at all, are not.
+        isvalid(character) && iscntrl(character) && !_line_break(character) &&
+            character != '\t' && continue
         insert!(characters, gui.caret + 1, character)
         gui.caret += 1
         changed = true
@@ -81,6 +82,9 @@ end
 
 A one-line text field filling `rect`. Returns the new text: `text`, or
 what it became through the user's editing in this frame.
+
+The text is drawn on one line, with [`draw_text_line!`](@ref): line breaks in
+it, whether in `text` or pasted, are shown as spaces but kept as they are.
 
 ```julia
 title = text_field!(window, ID(FORM, 1), rect, title; name = "Title")

@@ -12,7 +12,7 @@ function _disc(atlas::GlyphAtlas, radius::Int)
             atlas.pixels[y0 + row, x0 + column] = round(UInt8, 255 * coverage)
         end
         atlas.version += 1
-        Glyph(x0, y0, side, side, 0, 0, 0)
+        Glyph(x0, y0, side, side, 0, 0)
     end
 end
 
@@ -36,7 +36,7 @@ function _check_mark(atlas::GlyphAtlas, side::Int)
             atlas.pixels[y0 + row, x0 + column] = round(UInt8, 255 * coverage)
         end
         atlas.version += 1
-        Glyph(x0, y0, side, side, 0, 0, 0)
+        Glyph(x0, y0, side, side, 0, 0)
     end
 end
 

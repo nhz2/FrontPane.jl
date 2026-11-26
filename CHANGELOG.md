@@ -66,8 +66,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `scrollbar_width`, `FontMetrics`, and what `measure_text`, `draw_text!`,
   `scrolled`, `dragged` and `mouse_moved` return. `Vertex` and colors stay
   `Float32`, as the GPU reads them.
+- A `Font` is plain Julia data, read from the font file once, and holds no
+  FreeType objects: it needs no closing (`close(font)` and `isopen(font)` are
+  gone) and can be shared between windows and tasks. FreeType is used only to
+  render glyphs that are not in a window's atlas yet, and nothing of it is
+  kept between calls.
+- `measure_text(font, text; size)` takes the font instead of the window, and
+  needs no window: layout is done in Julia from the font's own tables.
+- `default_font()` returns the same `Font` every time.
+- `font_metrics` rounds the ascent, descent and line height itself; the line
+  height is never less than the ascent plus the descent, as it was at most
+  sizes before (13 + 4 > 16 for DejaVu Sans at 14 pixels).
+- The atlas keeps glyphs by face, identified by a SHA-256 of the font file and
+  the face's index, rather than by `Font` object: fonts made again from the same
+  file share glyphs, and the atlas keeps no font alive. A new `Font` each frame
+  no longer fills the atlas until it is full.
+- Bitmaps embedded in fonts are not used; glyphs are always rendered from
+  their outlines.
+- Text that is not valid UTF-8 is drawn with "missing glyph" boxes where it
+  used to throw.
+- `"\r\n"`, `'\r'` and Unicode's other line breaks (`'\v'`, `'\f'`, U+0085,
+  U+2028, U+2029) start a new line, as `'\n'` does. A tab moves to the next
+  tab stop, four spaces apart. Other control characters take no room. All of
+  these used to be drawn as "missing glyph" boxes.
 
 ### Added
+
+- `Font(fonts::Font...)` combines fonts into one whose faces are tried in turn
+  for each character, so that later faces fill in what earlier ones lack.
+  Spaces, punctuation, numbers, symbols and combining marks stay in the face of
+  the text around them.
+- `Font(path; index)` reads a face of a font collection (`.ttc`).
+- `clear_atlas!(window)` empties the window's atlas, which otherwise only grows.
+- `draw_text_line!` and `measure_text_line` draw and measure text on one line,
+  with line breaks as spaces. Widgets draw their text this way, so a label or
+  text field given text with line breaks in it stays one line high. Text
+  fields keep pasted line breaks and tabs, where they used to turn them into
+  spaces.
 
 - `OpenWindows.copy_to_mapped!` and `OpenWindows.copy_from_mapped!` copy arrays
   to and from memory Vulkan has mapped, keeping Julia's side alive as `ccall`

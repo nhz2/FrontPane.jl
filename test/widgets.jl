@@ -148,7 +148,7 @@ end
     # Text keeps its size; `fit_text` says how much room it needs, in the same
     # relative units, so a rectangle can be made to fit.
     width, height = fit_text(window, "Reset view")
-    text_width, _ = measure_text(window, "Reset view"; size = 14)
+    text_width, _ = measure_text(window.gui.font, "Reset view"; size = 14)
     line = font_metrics(window.gui.font, 14).line_height
     @test width * 101 ≈ ceil(text_width) + 12 && height * 37 ≈ ceil(line) + 12
     tight = fit_text(window, "Reset view"; padding = 0)
@@ -186,6 +186,11 @@ end
     image = screenshot(window)
     @test any(image[11:18, 11:40] .!= paper)
     @test all(==(paper), image[:, 41:end]) && all(==(paper), image[19:end, :]) && all(==(paper), image[1:10, :])
+    # A line break is drawn as a space, so the label stays on one line.
+    gui_frame(() -> label!(window, rect, "H g"; color = black, align = :center), window)
+    spaced = screenshot(window)
+    gui_frame(() -> label!(window, rect, "H\ng"; color = black, align = :center), window)
+    @test screenshot(window) == spaced
     close(window)
 end
 
@@ -518,7 +523,7 @@ end
     text[] = "iiiiiiiiii"
     key!(window, Buttons.key_end)
     draw()
-    width = measure_text(window, text[]; size = 14)[1]
+    width = measure_text(window.gui.font, text[]; size = 14)[1]
     start = window.text_input.x - width       # the caret is at the end
     click!(window, start + 0.52 * width, y)
     feed_text!(window, "|")
@@ -667,15 +672,23 @@ end
     chord!(command, Buttons.key_c)                # nothing selected: the clipboard is left alone
     draw()
     @test get_clipboard(window) == "text"
-    set_clipboard!(window, "two\nlines\tand\0more\e")   # a field has one line; control characters go
+    set_clipboard!(window, "two\nlines\tand\0more\e")
     @test get_clipboard(window) == "two\nlines\tandmore\e"
     chord!(command, Buttons.key_a)
     chord!(command, Buttons.key_v)
-    @test draw() == "two lines andmore"
+    # Line breaks and tabs are kept (and drawn on one line); other control characters go.
+    @test draw() == "two\nlines\tandmore"
+    @test length(window.gui.positions) == length("two\nlines\tandmore") + 1
+    @test issorted(window.gui.positions)
     feed_button!(window, command, true)          # a character reported along with the shortcut is not typed
     feed_text!(window, "v")
     feed_button!(window, command, false)
-    @test draw() == "two lines andmore"
+    @test draw() == "two\nlines\tandmore"
+    chord!(command, Buttons.key_a)
+    chord!(command, Buttons.key_c)                # and copied as they are
+    draw()
+    @test get_clipboard(window) == "two\nlines\tandmore"
+    set_clipboard!(window, "two\nlines\tand\0more\e")
     other = headless(size = (32, 32))
     @test get_clipboard(other) == "two\nlines\tandmore\e"   # shared between headless windows
     close(other)
@@ -684,7 +697,7 @@ end
     text[] = "iiiiiiiiii"
     key!(window, Buttons.key_end)
     draw()
-    width = measure_text(window, text[]; size = 14)[1]
+    width = measure_text(window.gui.font, text[]; size = 14)[1]
     start = window.text_input.x - width
     at(n) = start + (n + 0.02) * width / 10    # just right of the boundary after n characters
     press!(window, at(2), y)
@@ -711,11 +724,11 @@ end
     # Two clicks in quick succession select a word, three everything.
     style.double_click = Style().double_click    # the default, 400 ms; the clock stands still
     text[] = "one two three"
-    width = measure_text(window, text[]; size = 14)[1]
+    width = measure_text(window.gui.font, text[]; size = 14)[1]
     key!(window, Buttons.key_end)
     draw()
     start = window.text_input.x - width
-    middle = start + measure_text(window, "one tw"; size = 14)[1]
+    middle = start + measure_text(window.gui.font, "one tw"; size = 14)[1]
     click!(window, 230, 190)                     # leave, so that the next click counts as the first
     draw()
     click!(window, middle, y)
@@ -824,7 +837,7 @@ end
 
     # A double click selects a word, and Tab arrives with everything selected.
     window.gui.style.double_click = Style().double_click
-    middle = 20 + measure_text(window, "hello br"; size = 14)[1]
+    middle = 20 + measure_text(window.gui.font, "hello br"; size = 14)[1]
     click!(window, middle, y)
     draw()
     click!(window, middle, y)
@@ -854,19 +867,19 @@ end
     # Aligned text: clicks land on the characters where they are drawn, and
     # the text stays where it is when the label takes focus.
     text = "abc"
-    width = measure_text(window, text; size = 14)[1]
+    width = measure_text(window.gui.font, text; size = 14)[1]
     for (align_, left) in ((:right, 220 - width), (:center, 20 + (200 - width) / 2))
         align = align_
         click!(window, 230, 110)
         draw()
         before = screenshot(window)
-        click!(window, left + measure_text(window, "a"; size = 14)[1] + 0.3, y)
+        click!(window, left + measure_text(window.gui.font, "a"; size = 14)[1] + 0.3, y)
         draw()
         @test wants_keyboard(window) && (window.gui.anchor, window.gui.caret) == (1, 1)
         after = screenshot(window)
         changed = findall(before .!= after)
         @test !isempty(changed)                   # the caret, and nothing else
-        @test all(index -> abs(index[2] - (left + measure_text(window, "a"; size = 14)[1])) <= 2, changed)
+        @test all(index -> abs(index[2] - (left + measure_text(window.gui.font, "a"; size = 14)[1])) <= 2, changed)
     end
 
     # Enter leaves it too; Ctrl+C with nothing selected leaves the clipboard alone.

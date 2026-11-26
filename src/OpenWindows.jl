@@ -13,8 +13,10 @@ custom Vulkan 3D scene with a 2D user interface drawn on top of it.
   [`end_pass!`](@ref) and [`submit_commands!`](@ref) take the place of
   `done_drawing!` in an application that records Vulkan commands of its own:
   a 3D scene under the interface, or any render passes it likes.
-- [`draw_text!`](@ref) and [`measure_text`](@ref) draw text with a
-  [`Font`](@ref); each window has a default one.
+- [`draw_text!`](@ref) draws text with a [`Font`](@ref), and
+  [`measure_text`](@ref) measures it from the font alone; each window has a
+  default one. [`draw_text_line!`](@ref) and [`measure_text_line`](@ref) do
+  the same for text that stays on one line.
 - [`poll_events!`](@ref) and [`wait_events!`](@ref) fill `window.events` with
   [`Event`](@ref)s. All of this can be called from any task on any thread;
   the OS-facing work happens on a thread that OpenWindows manages itself.
@@ -26,6 +28,7 @@ using Base.ScopedValues: ScopedValue
 using Colors: Colors, Colorant, Color, TransparentColor, RGB, RGBA, HSV, Gray, gray, N0f8
 using Colors.FixedPointNumbers: Normed
 using FreeType: FreeType
+using SHA: sha256
 # Whether this system's windows are X11 or Wayland ones: Linux and the BSDs,
 # but not macOS, which `Sys.isbsd()` counts as a BSD. Both use the system's
 # own libraries, which nothing loads until a window is opened.
@@ -50,7 +53,8 @@ export open_window, begin_drawing!, done_drawing!, Commands, begin_commands!, be
        Cursor, Cursors, Gui,
        Window, Event, EventTag, EventTags, Button, Buttons, ButtonSet, Vertex, Rect,
        GPUBuffer, GPUPipeline, GPUTexture, write_buffer!, write_texture!, draw_pipeline!, @glsl_str, @glsl_file,
-       Font, default_font, font_metrics, draw_text!, measure_text, draw_rect!,
+       Font, default_font, font_metrics, draw_text!, measure_text,
+       draw_text_line!, measure_text_line, clear_atlas!, draw_rect!,
        ID, Style, label!, button!, checkbox!, slider!, choice!, text_field!, selectable_label!,
        color_picker!, begin_scroll!, end_scroll!, scroll!, push_overlay!, pop_overlay!,
        background!, block_mouse!, over_gui, wants_mouse, wants_keyboard, pressed, scrolled, dragged,
@@ -78,7 +82,10 @@ end
 include("glsl.jl")
 include("renderer.jl")
 include("gui/layout.jl")
-include("gui/font.jl")
+include("font/sfnt.jl")
+include("font/font.jl")
+include("font/layout.jl")
+include("font/render.jl")
 include("gui/atlas.jl")
 include("gui/gui.jl")
 include("window.jl")
