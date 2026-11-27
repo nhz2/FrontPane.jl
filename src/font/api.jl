@@ -37,7 +37,9 @@ A font is plain data: it holds no resources, needs no closing, and can be
 shared between windows and tasks. Making one reads and checks the whole file,
 so make each font once and keep it, rather than making it every frame.
 
-See also [`default_font`](@ref), [`font_metrics`](@ref).
+See also [`default_font`](@ref), [`font_metrics`](@ref),
+[`font_size_key`](@ref), [`measure_text`](@ref), [`layout_text`](@ref),
+[`text_pens!`](@ref), [`islinebreak`](@ref), [`GlyphBitmaps`](@ref), [`render_glyphs!`](@ref).
 """
 Font
 
@@ -78,6 +80,33 @@ default_font() = DEFAULT_FONT
 
 The vertical measurements of `font` at `size` pixels: `ascent`, `descent` and
 `line_height`, in whole pixels. They are those of its first face.
+
+Here they are for two lines of text, drawn by [`draw_text!`](@ref) at `y` and
+at `y + line_height`:
+
+```text
+            y -> --------------------  --+--
+                   |   |                 |
+                   |   |   ____          |
+                   |___|  |    |         |  ascent
+                   |   |  |    |         |
+                   |   |  |____|         |
+     baseline -> --------------|-----  --+--         --+--
+                           ____|         |  descent    |
+                 --------------------  --+--           |
+                                         |  line gap   |
+       next y -> --------------------  --+--           |
+                   |   |                               |  line_height
+                   |   |   ____                        |
+                   |___|  |    |                       |
+                   |   |  |    |                       |
+                   |   |  |____|                       |
+next baseline -> --------------|-----                --+--
+                           ____|
+```
+
+The line gap is what is left of `line_height` below the descent; it is 0 for
+many fonts.
 """
 function font_metrics(font::Font, size::Real)
     key = Int64(font_size_key(size))
@@ -108,7 +137,7 @@ end
 # Measuring and laying out text.
 
 """
-    measure_text(font, text; size) -> (width, height)
+    measure_text(font::Font, text::String; size::Real) -> (width::Float64, height::Float64)
 
 The size in pixels that `text` takes up when drawn with [`draw_text!`](@ref)
 in `font` at `size` pixels: the width is how far the pen moves, and the
@@ -116,51 +145,71 @@ height is the font's line height, so it does not depend on which characters
 the text happens to contain. Glyphs can reach a little past either, as
 italics, accents and letters such as 'j' do.
 
-Text is laid out on one line; laying out several, or wrapping, is up to the
-caller. Line breaks are laid out as spaces: `'\\n'`, `'\\r'` and `"\\r\\n"`
-(as one), and the rarer ones Unicode has (`'\\v'`, `'\\f'`, U+0085, U+2028
-and U+2029). A tab moves to the next tab stop; they are four spaces apart,
+Text is laid out on one line. Line breaks are laid out as spaces.
+A tab moves to the next tab stop; they are four spaces apart,
 counted from the start of the text. Other control characters take no room.
 """
 function measure_text(font::Font, text::String; size::Real)
-    width = layout_text(Returns(nothing), font, text, font_size_key(size))
+    width = layout_text(Returns(nothing), Returns(nothing), font, text, font_size_key(size))
     return width, font_metrics(font, size).line_height
 end
 
 """
-    layout_text(place, font::Font, text::String, size_key::Int32) -> width
+    layout_text(place, font::Font, text::String, size_key::Int32) -> width::Float64
+    layout_text(place, pen_at, font::Font, text::String, size_key::Int32) -> width::Float64
 
 Lay out `text` on one line in `font` at `size_key` (see `font_size_key`),
-calling `place(face, glyph, pen, dx, dy)` for every character of `text`, in
-order:
+calling `place(face::Int, glyph::UInt32, x::Int, y::Int, width::Int, height::Int)`
+for every glyph with something to draw, in order, all in whole pixels:
 
-- `face`: the number in `font.faces` of the face that draws the character, or
-  0 if it draws nothing: a tab, another control character, or the line feed
-  of a `"\\r\\n"`.
+- `face`: the number in `font.faces` of the face the glyph is in.
 - `glyph`: the glyph in that face; glyph 0 is the face's "missing glyph" box.
-- `pen`: where the pen is before the character, in whole pixels.
-- `dx`, `dy`: where the glyph is drawn, from the pen on the baseline, in
-  whole pixels, `dy` upward. They are zero but for marks.
+- `x`, `y`: the top-left corner of the glyph's bitmap: `x` to the right of
+  the start of the text, `y` up from the baseline.
+- `width`, `height`: the size of the glyph's bitmap, both above zero.
+
+The bitmap is exactly what [`render_glyphs!`](@ref) renders for the glyph at
+`size_key`, so text can be placed, measured to the pixel and given room in an
+atlas before any of it is rendered.
 
 Returns the width: where the pen ends, in pixels.
 
 Line breaks are laid out as spaces, as described for [`measure_text`](@ref).
+Spaces, tabs, other control characters and the line feed of a `"\\r\\n"`
+draw nothing, so `place` is not called for them. The second form also calls
+`pen_at(pen::Int)` once for every character, these included, in order, with
+where the pen is before it. This is what [`text_pens!`](@ref) uses.
+
 Glyphs are placed on whole pixels and each advances the pen by a whole number
 of them, so the same letters are evenly spaced and a string is the same
 pixels wherever it is drawn.
 
-Kerning and the places of marks come from the face's 'GPOS' table, applied
-as HarfBuzz applies it to text of the script of the letters (Latin, Greek,
-Cyrillic, or the font's default for any other): kerning, or the 'kern' table
-for a script that 'GPOS' has none for, is between glyphs of one face. Marks
-(combining accents and the like, as the face's 'GDEF' table has them) take
-no room, and go where 'GPOS' attaches them: on the letter before them, or on
-a mark already on it. A mark that it does not attach is drawn at the pen.
-
-Measuring, drawing and the caret positions of text fields all come from this,
-so they agree to the pixel.
+Measuring, drawing and the caret positions of text fields all come from the
+same layout, so they agree to the pixel.
 """
-function layout_text(place::F, font::Font, text::String, size_key::Int32) where {F}
+layout_text(place::F, font::Font, text::String, size_key::Int32) where {F} =
+    layout_text(place, Returns(nothing), font, text, size_key)
+
+"""
+    text_pens!(pens::Vector{Float64}, font::Font, text::String, size_key::Int32) -> pens
+
+Replace the contents of `pens` with where the pen is before each character of
+`text`, and then where it ends, as [`layout_text`](@ref) lays `text` out:
+`length(text) + 1` positions in whole pixels from the start of the text, so
+`pens[i + 1]` is where a caret after `i` characters goes.
+
+A character that takes no room has the same position as the one after it:
+a combining mark, a control character, or the line feed of a `"\\r\\n"`. A
+letter's position is after any kerning with the letter before it, so it is
+the left of the letter, and a control character's is before that kerning.
+"""
+function text_pens!(pens::Vector{Float64}, font::Font, text::String, size_key::Int32)
+    empty!(pens)
+    width = layout_text(Returns(nothing), pen -> push!(pens, pen), font, text, size_key)
+    return push!(pens, width)
+end
+
+function layout_text(place::F, pen_at::G, font::Font, text::String, size_key::Int32) where {F,G}
     key = Int64(size_key)
     pen = 0
     tab = 0                            # the distance between tab stops, once needed
@@ -175,21 +224,21 @@ function layout_text(place::F, font::Font, text::String, size_key::Int32) where 
     for character in text
         if character == '\n' && after_return       # the rest of "\r\n"
             after_return = false
-            place(0, UInt32(0), pen, 0, 0)
+            pen_at(pen)
             continue
         end
         after_return = character == '\r'
         if islinebreak(character)
             character = ' '
         elseif character == '\t'
-            place(0, UInt32(0), pen, 0, 0)
+            pen_at(pen)
             tab == 0 && (tab = _tab_stop(font, key))
             pen = (fld(pen, tab) + 1) * tab
             previous = UInt32(0)
             continue
         elseif isvalid(character) && iscntrl(character)
             # Invisible, and the letters on either side are still kerned.
-            place(0, UInt32(0), pen, 0, 0)
+            pen_at(pen)
             continue
         end
         number, glyph = _choose_glyph(font, current, character)
@@ -222,11 +271,13 @@ function layout_text(place::F, font::Font, text::String, size_key::Int32) where 
                 end
                 recent = _push_mark(recent, glyph, x, y)
             end
-            place(number, glyph, pen, dx, dy)
+            pen_at(pen)
+            _place_glyph(place, face, number, glyph, pen, dx, dy, key)
             current = number
             continue
         end
-        place(number, glyph, pen, 0, 0)
+        pen_at(pen)
+        _place_glyph(place, face, number, glyph, pen, 0, 0, key)
         letter_pen = pen
         after = _advance_units(face, glyph)
         pen += _advance(face, glyph, key)
@@ -234,6 +285,18 @@ function layout_text(place::F, font::Font, text::String, size_key::Int32) where 
     end
     return Float64(pen)
 end
+
+# Call `place` for a glyph whose origin is (`dx`, `dy`) from the pen on the
+# baseline: a mark's is where it attaches, a letter's is the pen.
+function _place_glyph(place::F, face::FontFace, number::Int, glyph::UInt32, pen::Int,
+                      dx::Int, dy::Int, size_key::Int64) where {F}
+    left, top, width, height = _glyph_box(face, glyph, size_key)
+    width == 0 && return
+    return place(number, glyph, pen + dx + left, dy + top, width, height)
+end
+
+# `measure_text` needs no boxes.
+_place_glyph(::Returns{Nothing}, ::FontFace, ::Int, ::UInt32, ::Int, ::Int, ::Int, ::Int64) = nothing
 
 # Line feed, vertical tab, form feed, carriage return, next line, line
 # separator and paragraph separator.
@@ -260,26 +323,19 @@ empty one, to be reused from one call to the next.
 
 Glyph `i`'s bitmap is `widths[i] * heights[i]` bytes of coverage (0 to 255)
 in `pixels`, from `offsets[i]` on, row after row from the top. It is drawn
-with its left edge `lefts[i]` pixels right of the pen and its top edge
-`tops[i]` pixels above the baseline. A glyph with nothing to draw, such as a
-space, has a width and height of zero.
+where [`layout_text`](@ref) places it. A glyph with nothing to draw, such as
+a space, has a width and height of zero.
 """
 GlyphBitmaps
 
-GlyphBitmaps() = GlyphBitmaps(UInt8[], Int[], Int32[], Int32[], Int32[], Int32[])
+GlyphBitmaps() = GlyphBitmaps(UInt8[], Int[], Int32[], Int32[])
 
 """
-    render_glyphs!(out::GlyphBitmaps, face::FontFace, size_key::Int32, glyphs) -> out
+    render_glyphs!(out::GlyphBitmaps, face::FontFace, size_key::Int32, glyphs::AbstractVector{UInt32}) -> out
 
 Replace the contents of `out` with the bitmaps of `glyphs`, glyph numbers of
-`face`, at `size_key` (see `font_size_key`), in the same order. Glyphs are
-rendered from their outlines with light hinting, which snaps them to the
-pixel grid vertically only. Throws an `ArgumentError` for a glyph number the
-face does not have.
-
-FreeType is set up, used and freed again within the call, and setting up a
-face takes about as long as rendering a few dozen glyphs, so render all the
-glyphs that are needed at once.
+`face`, at `size_key` (see `font_size_key`), in the same order. Throws an
+`ArgumentError` for a glyph number the face does not have.
 """
 function render_glyphs!(out::GlyphBitmaps, face::FontFace, size_key::Int32,
                         glyphs::AbstractVector{UInt32})
@@ -288,27 +344,15 @@ function render_glyphs!(out::GlyphBitmaps, face::FontFace, size_key::Int32,
         glyph < face.glyph_count || throw(ArgumentError(
             "glyph $glyph is not in the face, which has $(face.glyph_count)"))
     end
-    isempty(glyphs) && return out
-    library = Ref{FT.FT_Library}(C_NULL)
-    _check_ft(FT.FT_Init_FreeType(library), "FT_Init_FreeType")
-    try
-        data = face.data
-        handle = Ref{FT.FT_Face}(C_NULL)
-        GC.@preserve data begin     # FreeType reads from it for as long as the face is open
-            _check_ft(FT.FT_New_Memory_Face(library[], pointer(data), length(data), face.index, handle),
-                      "FT_New_Memory_Face")
-            try
-                _check_ft(FT.FT_Set_Char_Size(handle[], 0, size_key, 72, 72), "FT_Set_Char_Size")
-                for glyph in glyphs
-                    _check_ft(FT.FT_Load_Glyph(handle[], glyph, LOAD_FLAGS), "FT_Load_Glyph")
-                    _copy_bitmap!(out, unsafe_load(unsafe_load(handle[]).glyph))
-                end
-            finally
-                FT.FT_Done_Face(handle[])
-            end
+    key = Int64(size_key)
+    if all(glyph -> _glyph_box(face, glyph, key)[3] == 0, glyphs)
+        foreach(_ -> _push_bitmap!(out, 0, 0), glyphs)
+        return out
+    end
+    _with_ft_face(face.data, face.index) do library, handle
+        for glyph in glyphs
+            _render_glyph!(out, library, handle, face, glyph, key)
         end
-    finally
-        FT.FT_Done_FreeType(library[])
     end
     return out
 end

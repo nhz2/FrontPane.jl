@@ -38,6 +38,21 @@ end
 _advance(face::FontFace, glyph::UInt32, size_key::Int64) =
     _whole_pixels(_advance_units(face, glyph) * size_key, _pixel_unit(face))
 
+# The pixels that `glyph`'s bitmap covers at `size_key`: its left edge from
+# the pen, its top edge above the baseline, and its width and height, zero
+# for a glyph with nothing to draw. It is the glyph's box in design units,
+# scaled, and made bigger to whole pixels; `render_glyphs!` renders into
+# exactly this.
+function _glyph_box(face::FontFace, glyph::UInt32, size_key::Int64)
+    x0, y0, x1, y1 = face.boxes[Int(glyph) + 1]
+    left = fld(_scale_units(x0, size_key, face), 64)
+    right = cld(_scale_units(x1, size_key, face), 64)
+    bottom = fld(_scale_units(y0, size_key, face), 64)
+    top = cld(_scale_units(y1, size_key, face), 64)
+    (right == left || top == bottom) && return 0, 0, 0, 0
+    return Int(left), Int(top), Int(right - left), Int(top - bottom)
+end
+
 # Tab stops are this many spaces apart, from the start of the text.
 const TAB_SPACES = 4
 

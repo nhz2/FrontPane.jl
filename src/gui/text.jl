@@ -42,8 +42,8 @@ function draw_text!(window::Window, text::String, x::Real, y::Real; size::Real,
     metrics = font_metrics(font, size)
     rgba = convert(RGBA{Float32}, color)
     placed = empty!(atlas.placed)
-    width = layout_text(font, text, key) do face, glyph, pen, dx, dy
-        face == 0 || push!(placed, PlacedGlyph(face, glyph, pen + dx, dy))
+    width = layout_text(font, text, key) do face, glyph, x, y, w, h
+        push!(placed, PlacedGlyph(face, glyph, x, y, w, h))
         return
     end
     _add_glyphs!(atlas, font, key, placed)
@@ -54,12 +54,11 @@ function draw_text!(window::Window, text::String, x::Real, y::Real; size::Real,
     vertices = empty!(atlas.vertices)
     for p in placed
         glyph = atlas.glyphs[(font.faces[p.face].id, key, p.glyph)]
-        glyph.width == 0 && continue
-        left = origin_x + p.x + glyph.left
-        top = baseline - p.rise - glyph.top
-        right, bottom = left + glyph.width, top + glyph.height
+        left = origin_x + p.left
+        top = baseline - p.top
+        right, bottom = left + p.width, top + p.height
         u0, v0 = glyph.u, glyph.v
-        u1, v1 = u0 + glyph.width, v0 + glyph.height
+        u1, v1 = u0 + p.width, v0 + p.height
         a = Vertex(left, top, u0, v0, rgba)
         b = Vertex(right, top, u1, v0, rgba)
         c = Vertex(right, bottom, u1, v1, rgba)

@@ -129,6 +129,10 @@ struct FontFace
     glyph_count::Int32
     charmap::CharMap
     advances::Vector{UInt16}    # by glyph; glyphs past the end have the last one
+    boxes::Vector{NTuple{4,Int32}}  # by glyph: (left, bottom, right, top) of the control box of
+                                    # its outline (see `_outline_boxes`), all zeros for a glyph
+                                    # with nothing to draw; bitmaps are rendered into this box,
+                                    # scaled (see `_glyph_box`)
     kerning::Dict{UInt32,Int32} # from the 'kern' table, by `_kern_key(left, right)`
     gpos_kerning::Vector{Bool}  # by script: whether 'GPOS' has its kerning, or else `kerning` does
     glyph_classes::Vector{UInt8}    # by glyph, from the 'GDEF' table: `MARK_CLASS` for marks
@@ -155,6 +159,4 @@ struct GlyphBitmaps
     offsets::Vector{Int}
     widths::Vector{Int32}       # zero for a glyph with nothing to draw, such as a space
     heights::Vector{Int32}
-    lefts::Vector{Int32}        # from the pen to the left edge of the bitmap
-    tops::Vector{Int32}         # from the baseline up to the top edge
 end

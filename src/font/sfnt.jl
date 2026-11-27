@@ -1,7 +1,8 @@
 # Reading TrueType and OpenType files ("sfnt", the container both use): the
 # table directory, and the tables that layout needs. Everything is read once,
 # when a `Font` is made, into plain Julia arrays; layout never reads the file.
-# FreeType reads the same bytes on its own when it renders glyphs.
+# The boxes of the glyphs' outlines come from FreeType (see render.jl), which
+# reads the same bytes on its own again when it renders glyphs.
 
 _bad_font(what::String) = throw(ArgumentError("not a usable TrueType or OpenType font: $what"))
 
@@ -265,7 +266,9 @@ function FontFace(data::Vector{UInt8}, index::Int)
         isempty(style) && (style = _read_name(names, 2))
     end
     gpos_kerning, glyph_classes, mark_classes, mark_sets, lookups, script_lookups = _read_positioning(tables, Int(glyph_count))
+    # The outlines are read by FreeType, which reads them as it renders them.
+    boxes = _outline_boxes(data, index, glyph_count)
     return FontFace(data, Int32(index), _face_id(data, index), family, style, units_per_em,
-                    ascender, descender, line_gap, glyph_count, charmap, advances, kerning,
+                    ascender, descender, line_gap, glyph_count, charmap, advances, boxes, kerning,
                     gpos_kerning, glyph_classes, mark_classes, mark_sets, lookups, script_lookups)
 end

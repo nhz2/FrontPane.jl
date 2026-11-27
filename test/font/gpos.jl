@@ -63,10 +63,16 @@ end
     font = default_font()
     face = font.faces[1]
     g(c) = OpenWindows._glyph_index(face.charmap, UInt32(c))
+    # Each glyph's face, number, and origin from the start of the text on the
+    # baseline: the corner of its bitmap, less where the corner is from the
+    # origin.
     function placed(font, text; size = 64)
-        local glyphs = Tuple{Int,UInt32,Int,Int,Int}[]
-        width = OpenWindows.layout_text((f, glyph, pen, dx, dy) -> push!(glyphs, (f, glyph, pen, dx, dy)),
-                                        font, text, OpenWindows.font_size_key(size))
+        local glyphs = Tuple{Int,UInt32,Int,Int}[]
+        key = OpenWindows.font_size_key(size)
+        width = OpenWindows.layout_text(font, text, key) do f, glyph, x, y, w, h
+            left, top = OpenWindows._glyph_box(font.faces[f], glyph, Int64(key))
+            push!(glyphs, (f, glyph, x - left, y - top))
+        end
         return width, glyphs
     end
     # At 64 pixels a design unit is 1/32 pixel. The mark takes no room, and is
@@ -74,13 +80,13 @@ end
     width, out = placed(font, string(Char(0x03bb), Char(0x0307)))
     advance = OpenWindows._advance(face, g(Char(0x03bb)), Int64(64 * 64))
     @test width == advance
-    @test out == [(1, g(Char(0x03bb)), 0, 0, 0), (1, g(Char(0x0307)), advance, round(Int, 1154 / 32) - advance, round(Int, 373 / 32))]
-    # The same pixels wherever the letter is.
+    @test out == [(1, g(Char(0x03bb)), 0, 0), (1, g(Char(0x0307)), round(Int, 1154 / 32), round(Int, 373 / 32))]
+    # The same pixels from the letter wherever the letter is.
     _, after = placed(font, string("AV", Char(0x03bb), Char(0x0307)))
-    @test after[4][4:5] == out[2][4:5]
+    @test after[4][3] - after[3][3] == out[2][3] && after[4][4] == out[2][4]
     # A mark from another face than its letter's is drawn at the pen.
-    _, out = placed(Font(Font(dejavu("DejaVuSans-ExtraLight")), font), string('a', Char(0x0318)))
-    @test [o[1] for o in out] == [1, 2] && out[2][4:5] == (0, 0)
+    width, out = placed(Font(Font(dejavu("DejaVuSans-ExtraLight")), font), string('a', Char(0x0318)))
+    @test [o[1] for o in out] == [1, 2] && out[2][3:4] == (width, 0)
     # Marks do not count toward the width.
     @test measure_text(font, string('e', Char(0x0301), 'e', Char(0x0300), Char(0x0323)); size = 20) == measure_text(font, "ee"; size = 20)
 end

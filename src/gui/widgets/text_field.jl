@@ -2,16 +2,6 @@
 # and how it draws its text, are shared with `selectable_label!`, which is the
 # same line of text without the editing.
 
-# Fill `positions` with where the pen is before each character of `text`, and
-# at its end, as `draw_text!` lays it out.
-function _pen_positions!(positions::Vector{Float64}, window::Window, text::String, size)
-    empty!(positions)
-    width = layout_text((face, glyph, pen, dx, dy) -> push!(positions, pen),
-                        window.gui.font, text, font_size_key(size))
-    push!(positions, width)
-    return positions
-end
-
 _in_word(character::Char) = isletter(character) || isnumeric(character) || character == '_'
 
 # The pen position at caret position `caret`, and the caret position whose pen
@@ -166,7 +156,7 @@ function _line_input!(window::Window, widget::ID, inner::Rect, text::String, hov
         pressed = hovered && gui.mouse_pressed
         if (pressed || held && gui.dragging_text) && !isnan(gui.mouse[1])
             # The character boundary nearest to the mouse.
-            stops = _pen_positions!(gui.positions, window, text, size)
+            stops = text_pens!(gui.positions, window.gui.font, text, font_size_key(size))
             shift = _align_shift(last(stops), inner.width, align)
             nearest = _nearest_boundary(stops, gui.mouse[1] - inner.x + gui.text_offset - shift)
             if pressed
@@ -287,7 +277,7 @@ function _draw_line!(window::Window, inner::Rect, text::String, focused::Bool; e
     end
     # Where a caret position of the text is among those of what is shown.
     shown(position::Int) = position > gui.caret ? position + composed : position
-    stops = _pen_positions!(gui.positions, window, text, size)
+    stops = text_pens!(gui.positions, window.gui.font, text, font_size_key(size))
     # Scroll just far enough to keep the caret inside the line.
     caret_x = _pen_at(stops, gui.caret + composed)
     offset = clamp(gui.text_offset, max(0.0, caret_x - inner.width), caret_x)

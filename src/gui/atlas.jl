@@ -1,20 +1,17 @@
 # The glyph atlas: one grayscale image that holds every glyph that has been
 # drawn, as coverage (how much of each pixel the glyph covers).
 
-# A bitmap in the atlas, and where it goes relative to the pen position on
-# the baseline.
+# A bitmap in the atlas.
 struct Glyph
     u::Float32          # top-left corner of the bitmap in the atlas, in texels
     v::Float32
     width::Int32        # size of the bitmap in pixels; zero for a blank glyph
     height::Int32
-    left::Int32         # from the pen to the left edge of the bitmap
-    top::Int32          # from the baseline up to the top edge of the bitmap
 end
 
 const ATLAS_WIDTH = 1024
 const ATLAS_INITIAL_HEIGHT = 256
-const ATLAS_MAX_HEIGHT = 8192
+const ATLAS_MAX_HEIGHT = 131072
 
 # A glyph in the atlas is known by its face's `id`, its size (see
 # `font_size_key`) and its number in the face. The key holds no reference to the
@@ -22,12 +19,15 @@ const ATLAS_MAX_HEIGHT = 8192
 # share glyphs.
 const GlyphKey = Tuple{UInt128,Int32,UInt32}
 
-# One glyph of a string that is being drawn, as `layout_text` placed it.
+# One glyph of a string that is being drawn, as `layout_text` placed it: its
+# bitmap, in whole pixels.
 struct PlacedGlyph
     face::Int32         # in `font.faces`
     glyph::UInt32
-    x::Int32            # where to draw it from the start of the text, in whole pixels
-    rise::Int32         # how far above the baseline, in whole pixels; zero but for marks
+    left::Int32         # from the start of the text to the left edge
+    top::Int32          # from the baseline up to the top edge
+    width::Int32
+    height::Int32
 end
 
 # A `GlyphAtlas` is the window's one texture: the image that text, and anything
@@ -111,14 +111,14 @@ end
 # Put bitmap `i` of `bitmaps` in the atlas.
 function _store_glyph!(atlas::GlyphAtlas, bitmaps::GlyphBitmaps, i::Int)
     width, height = Int(bitmaps.widths[i]), Int(bitmaps.heights[i])
-    (width == 0 || height == 0) && return Glyph(0, 0, 0, 0, 0, 0)
+    (width == 0 || height == 0) && return Glyph(0, 0, 0, 0)
     x0, y0 = _allocate!(atlas, width, height)
     pixels, source, start = atlas.pixels, bitmaps.pixels, bitmaps.offsets[i] - 1
     for row in 1:height, column in 1:width
         pixels[y0 + row, x0 + column] = source[start + (row - 1) * width + column]
     end
     atlas.version += 1
-    return Glyph(x0, y0, width, height, bitmaps.lefts[i], bitmaps.tops[i])
+    return Glyph(x0, y0, width, height)
 end
 
 # Make sure that every glyph in `placed` is in the atlas, rendering those that
