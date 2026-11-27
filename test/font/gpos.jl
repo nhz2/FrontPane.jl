@@ -23,7 +23,7 @@ using OpenWindows: SfntTable, NO_MARKS, SCRIPT_DEFAULT, SCRIPT_LATIN, SCRIPT_GRE
 end
 
 @testset "kerning and marks from GPOS" begin
-    face = default_font().faces[1]
+    face = DEJAVU_SANS.faces[1]
     g(c) = OpenWindows._glyph_index(face.charmap, UInt32(c))
     @test face.units_per_em == 2048 && !isempty(face.lookups) && all(face.gpos_kerning)
     kern(a, b) = OpenWindows._kerning(face, SCRIPT_LATIN, g(a), NO_MARKS, g(b))
@@ -60,7 +60,7 @@ end
 end
 
 @testset "laying out marks" begin
-    font = default_font()
+    font = DEJAVU_SANS
     face = font.faces[1]
     g(c) = OpenWindows._glyph_index(face.charmap, UInt32(c))
     # Each glyph's face, number, and origin from the start of the text on the

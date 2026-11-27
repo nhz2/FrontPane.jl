@@ -96,7 +96,8 @@ done_drawing!(window)
 | `draw_text!(window, text, x, y; size, color, font)` | Draw text with its top-left corner at `(x, y)`. Returns its `(width, height)`. |
 | `measure_text(font, text; size)` | The same `(width, height)` without drawing, and without a window. |
 | `font_metrics(font, size)` | `ascent`, `descent` and `line_height` in pixels. |
-| `default_font()` | DejaVu Sans, which also covers Greek, Cyrillic and many math symbols. |
+| `default_font()` | JuliaMono, a monospaced font that also covers Greek, Cyrillic and many math symbols. |
+| `DEJAVU_SANS` | DejaVu Sans, a proportional font with the same coverage, also bundled. |
 | `Font(path; index = 0)` | Any TrueType or OpenType file, or a face of a collection (`.ttc`). |
 | `Font(fonts...)` | Fonts combined: each character is drawn with the first face that has it. |
 | `clear_atlas!(window)` | Empty the window's atlas of glyphs, which otherwise only grows. |
@@ -127,7 +128,7 @@ moves to the next stop (every four spaces), and other control characters are
 invisible. There is no shaping (substituting glyphs), so ligatures,
 right-to-left text and scripts that need contextual forms are not handled.
 The default font comes from a package artifact, straight
-from the DejaVu project's release archive. It is read when the package is
+from JuliaMono's release archive. It is read when the package is
 precompiled and stored with the compiled code, so nothing looks for the
 file when a program runs.
 

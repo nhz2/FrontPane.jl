@@ -44,8 +44,8 @@ end
 
 @testset "layout gives the bitmaps' boxes" begin
     text = string("Hxg ÅÉij,;@(Ǆ)", 'e', Char(0x0301), Char(0x03bb), Char(0x0307), Char(0x4e2d))
-    for name in ("DejaVuSans", "DejaVuSerif-Italic", "DejaVuSansMono-Bold", "DejaVuSans-ExtraLight")
-        font = Font(dejavu(name))
+    for path in (JULIAMONO, dejavu.(("DejaVuSans", "DejaVuSerif-Italic", "DejaVuSansMono-Bold", "DejaVuSans-ExtraLight"))...)
+        font = Font(path)
         face = font.faces[1]
         for size in (6, 9.5, 11, 12.5, 16, 23.75, 48, 200)
             key = OpenWindows.font_size_key(size)
@@ -60,7 +60,7 @@ end
         end
     end
     # Glyphs with nothing to draw have empty boxes, without FreeType.
-    font = default_font()
+    font = DEJAVU_SANS
     placed = UInt32[]
     OpenWindows.layout_text((f, glyph, _...) -> push!(placed, glyph), font,
                             " \ta" * string(Char(0x2003)), Int32(20 * 64))

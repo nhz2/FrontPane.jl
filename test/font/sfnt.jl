@@ -26,26 +26,35 @@ end
 @testset "the default font" begin
     font = default_font()
     @test default_font() === font
-    @test sprint(show, font) == "Font(DejaVu Sans Book)"
+    @test sprint(show, font) == "Font(JuliaMono Regular)"
     face = only(font.faces)
-    @test face.family == "DejaVu Sans" && face.style == "Book"
-    @test face.units_per_em == 2048 && face.index == 0
+    @test face.family == "JuliaMono" && face.style == "Regular"
+    @test face.units_per_em == 2000 && face.index == 0
     # Faces are known by their bytes and index, not by the object.
-    again = Font(dejavu("DejaVuSans"))
+    again = Font(JULIAMONO)
     @test again == font && hash(again) == hash(font) && again.faces[1].id == face.id
     @test Font(collect(face.data)) == font
     @test Font(view(collect(face.data), :)) == font
     # The bytes are copied, so changing them afterwards changes nothing.
-    bytes = read(dejavu("DejaVuSans"))
+    bytes = read(JULIAMONO)
     copied = Font(bytes)
     fill!(bytes, 0x00)
     @test copied == font && copied.faces[1].data == face.data
     @test Font(dejavu("DejaVuSerif")) != font
 end
 
-@testset "agrees with FreeType: $name" for name in
-        ("DejaVuSans", "DejaVuSerif", "DejaVuSansMono", "DejaVuSans-Bold", "DejaVuSans-ExtraLight")
-    face = only(Font(dejavu(name)).faces)
+@testset "DejaVu Sans" begin
+    # The tests of layout check DEJAVU_SANS against known numbers.
+    @test sprint(show, DEJAVU_SANS) == "Font(DejaVu Sans Book)"
+    face = only(DEJAVU_SANS.faces)
+    @test face.family == "DejaVu Sans" && face.style == "Book"
+    @test face.units_per_em == 2048 && face.index == 0
+    @test Font(dejavu("DejaVuSans")) == DEJAVU_SANS != default_font()
+end
+
+@testset "agrees with FreeType: $(basename(path))" for path in
+        (JULIAMONO, dejavu.(("DejaVuSans", "DejaVuSerif", "DejaVuSansMono", "DejaVuSans-Bold", "DejaVuSans-ExtraLight"))...)
+    face = only(Font(path).faces)
     with_freetype_face(face) do handle
         record = unsafe_load(handle)
         @test face.glyph_count == record.num_glyphs
@@ -72,7 +81,7 @@ end
 end
 
 @testset "font metrics" begin
-    font = default_font()
+    font = DEJAVU_SANS
     metrics = font_metrics(font, 16)
     @test metrics.ascent > metrics.descent > 0
     @test font_metrics(font, 32).line_height > 1.8 * metrics.line_height
@@ -91,7 +100,7 @@ end
 end
 
 @testset "combining fonts" begin
-    light, sans = Font(dejavu("DejaVuSans-ExtraLight")), default_font()
+    light, sans = Font(dejavu("DejaVuSans-ExtraLight")), DEJAVU_SANS
     both = Font(light, sans)
     @test both.faces == [light.faces[1], sans.faces[1]]
     @test sprint(show, both) == "Font(DejaVu Sans ExtraLight, DejaVu Sans Book)"

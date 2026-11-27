@@ -68,13 +68,13 @@ end
     @test render(window -> draw_text!(window, "Hxg", 40, 20; size = 24, color = black);
                  font = serif) == serif_image
     @test render(window -> draw_text!(window, "Hxg", 40, 20; size = 24, color = black,
-                                      font = Font(read(dejavu("DejaVuSans"))))) == image
+                                      font = Font(read(JULIAMONO)))) == image
 
     # A character from a later face is drawn as that face draws it.
     light = Font(dejavu("DejaVuSans-ExtraLight"))
     @test render(window -> draw_text!(window, string(Char(0x01aa)), 40, 20; size = 24, color = black,
-                                      font = Font(light, default_font()))) ==
-          render(window -> draw_text!(window, string(Char(0x01aa)), 40, 20; size = 24, color = black))
+                                      font = Font(light, DEJAVU_SANS))) ==
+          render(window -> draw_text!(window, string(Char(0x01aa)), 40, 20; size = 24, color = black, font = DEJAVU_SANS))
 
     # A mark is drawn where the font attaches it: an acute above an E, clear
     # of it, rather than where it would go on a lowercase letter.
@@ -149,7 +149,7 @@ end
         return length(atlas.glyphs)
     end
     count_before = length(atlas.glyphs)
-    @test draw_abc(Font(dejavu("DejaVuSans"))) == count_before
+    @test draw_abc(Font(JULIAMONO)) == count_before
     @test draw_abc(Font(dejavu("DejaVuSerif"))) == count_before + 3
     @test draw_abc(Font(Font(dejavu("DejaVuSerif")), default_font())) == count_before + 3
 

@@ -12,7 +12,7 @@ faces_of(font, text) =
                                           font, text, Int32(64 * 20)); out)
 
 @testset "measuring text" begin
-    font = default_font()
+    font = DEJAVU_SANS
     line = font_metrics(font, 20).line_height
     @test measure_text(font, ""; size = 20) == (0, line)
     width, height = measure_text(font, "Hello"; size = 20)
@@ -38,7 +38,7 @@ faces_of(font, text) =
 end
 
 @testset "missing characters" begin
-    font = default_font()
+    font = DEJAVU_SANS
     missing_box = measure_text(font, HAN; size = 20)[1]
     @test missing_box > 0
     # Characters no face has, and bytes that are not UTF-8, are the first
@@ -52,7 +52,7 @@ end
 end
 
 @testset "line breaks, tabs and control characters" begin
-    font = default_font()
+    font = DEJAVU_SANS
     m(text) = measure_text(font, text; size = 20)
     line = font_metrics(font, 20).line_height
     # Text is on one line: every kind of line break is laid out as a space,
@@ -89,7 +89,7 @@ end
 end
 
 @testset "fallback" begin
-    light, sans = Font(dejavu("DejaVuSans-ExtraLight")), default_font()
+    light, sans = Font(dejavu("DejaVuSans-ExtraLight")), DEJAVU_SANS
     font = Font(light, sans)
     # ExtraLight lacks `ESH`, which DejaVu Sans has.
     @test faces_of(font, "a$(ESH)a") == [1, 2, 1]
@@ -121,7 +121,7 @@ end
 end
 
 @testset "pen positions" begin
-    font = default_font()
+    font = DEJAVU_SANS
     key = Int32(64 * 20)
     pens(text) = OpenWindows.text_pens!(Float64[9.0], font, text, key)
     m(text) = measure_text(font, text; size = 20)[1]

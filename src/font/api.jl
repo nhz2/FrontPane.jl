@@ -68,10 +68,10 @@ Base.hash(face::FontFace, h::UInt) = hash(face.id, hash(FontFace, h))
 """
     default_font() -> Font
 
-The bundled DejaVu Sans, a sans-serif face that also covers Greek, Cyrillic
-and a wide range of mathematical symbols and arrows. This is the font a
-window uses unless `open_window` is given another. It is always the same
-`Font`.
+The bundled JuliaMono Regular, a monospaced face that also covers Greek,
+Cyrillic and a wide range of mathematical symbols, arrows and box-drawing
+characters. This is the font a window uses unless `open_window` is given
+another. It is always the same `Font`.
 """
 default_font() = DEFAULT_FONT
 

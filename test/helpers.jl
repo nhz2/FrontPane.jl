@@ -38,9 +38,12 @@ end
 const COMMAND = Sys.isapple() ? Buttons.key_left_super : Buttons.key_left_control
 const WORDS = Sys.isapple() ? Buttons.key_left_alt : Buttons.key_left_control
 
-# The fonts of the DejaVu release that the default font comes from.
-const DEJAVU = joinpath(artifact_path(artifact_hash("DejaVu", joinpath(dirname(@__DIR__), "Artifacts.toml"))),
-                       "dejavu-fonts-ttf-2.37", "ttf")
+# The file the default font is read from.
+const ARTIFACTS_TOML = joinpath(dirname(@__DIR__), "Artifacts.toml")
+const JULIAMONO = joinpath(artifact_path(artifact_hash("JuliaMono", ARTIFACTS_TOML)), "JuliaMono-Regular.ttf")
+
+# The fonts of the DejaVu release, whose contents the tests know.
+const DEJAVU = joinpath(artifact_path(artifact_hash("DejaVu", ARTIFACTS_TOML)), "dejavu-fonts-ttf-2.37", "ttf")
 dejavu(name) = joinpath(DEJAVU, name * ".ttf")
 
 # A font collection (a .ttc file) made of the given font files' bytes, in order.

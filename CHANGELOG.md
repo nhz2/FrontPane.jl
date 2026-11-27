@@ -74,6 +74,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - `measure_text(font, text; size)` takes the font instead of the window, and
   needs no window: layout is done in Julia from the font's own tables.
 - `default_font()` returns the same `Font` every time.
+- The default font is JuliaMono Regular (version 0.63.2), a monospaced font,
+  instead of DejaVu Sans. Text in the default font is wider than it was, and
+  its line height is 18 pixels at 14 pixels rather than 17. DejaVu Sans is
+  still bundled, as `DEJAVU_SANS`.
 - `font_metrics` rounds the ascent, descent and line height itself; the line
   height is never less than the ascent plus the descent, as it was at most
   sizes before (13 + 4 > 16 for DejaVu Sans at 14 pixels).
@@ -104,6 +108,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   the text around them.
 - `Font(path; index)` reads a face of a font collection (`.ttc`).
 - `clear_atlas!(window)` empties the window's atlas, which otherwise only grows.
+- `DEJAVU_SANS`, the bundled DejaVu Sans, for proportional text.
 - Kerning and combining marks from OpenType's `GPOS` table: pair kerning, and
   marks attached to letters and stacked on other marks, chosen by script and
   applied with their lookup flags as HarfBuzz does. An accent typed after a

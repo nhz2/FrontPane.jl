@@ -1,6 +1,16 @@
+# JuliaMono, version 0.63.2, exactly as released by its author. The default
+# font is JuliaMono-Regular.ttf from this archive; the license (SIL Open Font
+# License 1.1) is in the archive's LICENSE file.
+[JuliaMono]
+git-tree-sha1 = "4c9a1d74594ff1c4fc838710726868d9c7000a96"
+
+    [[JuliaMono.download]]
+    sha256 = "be6517295198ec5c92bdbaad42f4f6f8d83f921d80512b79f54fe036add95c0c"
+    url = "https://github.com/cormullion/juliamono/releases/download/v0.63.2/JuliaMono-ttf.tar.gz"
+
 # The DejaVu fonts, version 2.37, exactly as released by the DejaVu project.
-# ImmediateGUI's default font is ttf/DejaVuSans.ttf from this archive; the
-# license is in the archive's LICENSE file.
+# DEJAVU_SANS is ttf/DejaVuSans.ttf from this archive, and the tests use the
+# others; the license is in the archive's LICENSE file.
 [DejaVu]
 git-tree-sha1 = "593260a2736434f271a0f7eb6f9282b68cc0c4af"
 
