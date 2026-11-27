@@ -899,29 +899,3 @@ The one rule for applications: use a given window from one task at a time.
 
 On Linux, setting `OPENWINDOWS_BACKEND` to `wayland` or `x11` picks the backend
 instead of leaving it to the session.
-
-## macOS
-
-On-screen windows draw through MoltenVK, the Vulkan driver for Apple GPUs. A
-copy comes with OpenWindows, so nothing has to be installed; a MoltenVK that
-the Vulkan SDK from LunarG has registered with the system is offered too.
-
-While the user drags a window edge, macOS keeps the main thread inside its own
-event loop. An application loop running on the main thread pauses for that
-long, so the window is not redrawn until the drag ends. To redraw during the
-drag, run the loop on another thread, for example `fetch(Threads.@spawn main())`.
-
-## Status
-
-Linux is tested with Wayland (KDE Plasma) and with X11, including through
-Xwayland. The Windows backend is
-tested under Wine, not yet on Windows itself. The macOS backend has not been
-run at all: it was written without a Mac, following what GLFW does on macOS
-call by call, and checked only by reading and by the compiler. Expect to find
-mistakes the first time it runs.
-
-To check a machine, run the tests with real windows as well:
-
-```
-OPENWINDOWS_TEST_DISPLAY=true julia --project=OpenWindows -e 'using Pkg; Pkg.test()'
-```
