@@ -79,7 +79,7 @@ const XNPreeditAttributes = "preeditAttributes"
 const XNSpotLocation = "spotLocation"
 const XNFontSet = "fontSet"
 
-# Linux key codes ("evdev" codes) for the keys OpenWindows knows. X servers on
+# Linux key codes ("evdev" codes) for the keys FrontPane knows. X servers on
 # Linux, Xwayland included, number their keys with these plus 8.
 const EVDEV_KEYS = Pair{Int,Button}[
     PC_SCAN_CODES...,
@@ -252,7 +252,7 @@ function _start_backend(::Type{X11Backend}, platform::Platform)
         _x11_atom(display, "_NET_WM_SYNC_REQUEST_COUNTER"), _x11_has_sync(display),
         _x11_atom(display, "UTF8_STRING"),
         _x11_atom(display, "CLIPBOARD"), _x11_atom(display, "TARGETS"),
-        _x11_atom(display, "INCR"), _x11_atom(display, "OPENWINDOWS_TRANSFER"))
+        _x11_atom(display, "INCR"), _x11_atom(display, "FRONTPANE_TRANSFER"))
 end
 
 _vulkan_extensions(::X11Backend) = ["VK_KHR_surface", "VK_KHR_xlib_surface"]
@@ -439,7 +439,7 @@ function _create_window!(backend::X11Backend, platform::Platform, request::Reque
           (Ptr{Cvoid}, XID, XAtom, XAtom, Cint, Cint, Ptr{UInt8}, Cint),
           display, id, backend.net_wm_name, backend.utf8_string, 8, 0, title, sizeof(title))
     # WM_CLASS (atom 67, a STRING, atom 31): what desktops group windows by.
-    class = "openwindows\0OpenWindows\0"
+    class = "frontpane\0FrontPane\0"
     ccall((:XChangeProperty, libX11), Cint,
           (Ptr{Cvoid}, XID, XAtom, XAtom, Cint, Cint, Ptr{UInt8}, Cint),
           display, id, 67, 31, 8, 0, class, sizeof(class))
@@ -530,7 +530,7 @@ const X11_CURSORS = (
 )
 @assert length(X11_CURSORS) == length(instances(Cursor))
 
-# The cursor library that comes with OpenWindows knows which theme and size
+# The cursor library that comes with FrontPane knows which theme and size
 # the user has chosen, but looks for themes where the machine it was built on
 # kept them, finds nothing, and would settle for the small black pointers
 # built into X. So the theme's files are found here, the way the library does

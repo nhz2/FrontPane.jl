@@ -1,6 +1,6 @@
 # Gallery
 
-Everything OpenWindows does in one window, a page at a time, with a cube drawn
+Everything FrontPane does in one window, a page at a time, with a cube drawn
 with Vulkan turning behind it.
 
 ```

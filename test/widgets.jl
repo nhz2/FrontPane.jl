@@ -1510,7 +1510,7 @@ end
 end
 
 @testset "color picker" begin
-    (; _PICKER_SV, _PICKER_HUE, _PICKER_HEX, _PICKER_ORIGINAL, _parse_hex, _hex, NO_ID) = OpenWindows
+    (; _PICKER_SV, _PICKER_HUE, _PICKER_HEX, _PICKER_ORIGINAL, _parse_hex, _hex, NO_ID) = FrontPane
     window = headless(size = (320, 320))
     color = RGB{Float32}(1, 0, 0)
     clicks = 0
@@ -1525,7 +1525,7 @@ end
         return answer
     end
     part(id) = Dict(region[1] => region[2] for region in window.gui.regions)[id]
-    picked_hsv() = (window.gui.popup_state::OpenWindows.PickerPopup).hsv
+    picked_hsv() = (window.gui.popup_state::FrontPane.PickerPopup).hsv
     drag!(x, y) = (press!(window, x, y); frame(); release!(window); frame())
     frame()
     @test close_to(screenshot(window)[22, 16], RGB(1, 0, 0))       # the swatch shows the color

@@ -25,7 +25,7 @@ close_to(pixel, color; tolerance = 2 / 255) =
 
 # A small enum of our own, to test the macro apart from `Button`.
 module Fruits
-    using OpenWindows: @namespaced_enum
+    using FrontPane: @namespaced_enum
     @namespaced_enum Fruit::UInt8 Basket begin
         apple
         pear = 5

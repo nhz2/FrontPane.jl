@@ -1,4 +1,4 @@
-# OpenWindows
+# FrontPane
 
 > [!NOTE]
 > This package was vibe coded with [Claude Code](https://claude.com/claude-code).
@@ -22,7 +22,7 @@ Widgets built on these (buttons, sliders, text fields) are part of the
 package, with their state owned by the window.
 
 ```julia
-using OpenWindows, Colors
+using FrontPane, Colors
 
 function main()
     open_window(title = "Hello", size = (800, 600)) do window    # closed when this ends
@@ -229,7 +229,7 @@ protocols, as the common ones have.
 ## Time
 
 Every window has a clock: nanoseconds since it was opened, as an `Int64`.
-Every time in OpenWindows is on it, and in nanoseconds:
+Every time in FrontPane is on it, and in nanoseconds:
 
 | | |
 |---|---|
@@ -306,7 +306,7 @@ done_drawing!(window)
 **Name what has no label.** A button or checkbox shows what it is for, but a
 slider shows its value, not "Speed". Widgets like it take a `name`, which says
 what the `label!` beside them says to the eye. It is for screen readers, which
-OpenWindows does not support yet; naming widgets now makes an interface ready
+FrontPane does not support yet; naming widgets now makes an interface ready
 for when it does.
 
 **Layout is yours.** Nothing is placed automatically; these only compute
@@ -558,8 +558,8 @@ be given new contents right away.
 Whatever these do not cover is done with Vulkan itself; the objects expose
 their handles (`buffer.handle`, `pipeline.handle`, `pipeline.layout`), and
 `commands.command_buffer` takes any command. Vulkan is used
-through its C API, as `OpenWindows.LibVulkan` declares it (`using
-OpenWindows.LibVulkan`): the `vk...` functions, `Vk...` structures and `VK_...`
+through its C API, as `FrontPane.LibVulkan` declares it (`using
+FrontPane.LibVulkan`): the `vk...` functions, `Vk...` structures and `VK_...`
 constants, with the names and arguments of the Vulkan specification, so its
 documentation and any C tutorial apply as they are. Each function takes one
 more argument, first: the window, whose driver the call goes to. A
@@ -570,7 +570,7 @@ more argument, first: the window, whose driver the call goes to. A
 vkCmdDraw(window, commands.command_buffer, 3, 1, 0, 0)
 ```
 
-That is because OpenWindows brings no Vulkan loader. It uses the system's
+That is because FrontPane brings no Vulkan loader. It uses the system's
 where there is one, and a driver on its own where that is all a window needs:
 Lavapipe, the software renderer, and MoltenVK on macOS. Different windows can
 then be drawn by different drivers, so a call has to say which.
@@ -591,7 +591,7 @@ of your own from a `VkRenderingInfo`, and `GPUPipeline` and `draw_gui!` take
 the formats and the samples per pixel of the pass they are to draw in:
 
 ```julia
-using OpenWindows: @vkstruct, clear_value
+using FrontPane: @vkstruct, clear_value
 
 # Four samples per pixel, resolved into the frame's image.
 begin_pass!(commands, @vkstruct VkRenderingInfo(
@@ -624,7 +624,7 @@ open_window(;
     device_features = (@vkstruct(VkPhysicalDeviceFeatures(samplerAnisotropy = true)),
                        @vkstruct(VkPhysicalDeviceVulkan12Features(descriptorIndexing = true))),
     configure_device = (vk, physical_device) -> begin
-        names = OpenWindows.device_extension_names(vk, physical_device)
+        names = FrontPane.device_extension_names(vk, physical_device)
         "VK_EXT_mesh_shader" in names || return nothing     # do without it
         (extensions = ["VK_EXT_mesh_shader"],
          features = @vkstruct(VkPhysicalDeviceMeshShaderFeaturesEXT(meshShader = true)))
@@ -650,8 +650,8 @@ geometry shaders, ray tracing or mesh shaders, is asked for as above.
 Vulkan objects that you create yourself from `window.device` are not garbage
 collected. Destroy them before closing the window.
 
-The C API is repetitive, and OpenWindows has four macros for the repetition.
-They are not exported; write `using OpenWindows: @vkcheck, @vkout, @vklist, @vkstruct`.
+The C API is repetitive, and FrontPane has four macros for the repetition.
+They are not exported; write `using FrontPane: @vkcheck, @vkout, @vklist, @vkstruct`.
 
 ```julia
 # A structure from the fields that matter. The rest are zero, `sType` and the
@@ -671,7 +671,7 @@ devices = @vklist VkPhysicalDevice vkEnumeratePhysicalDevices(window, window.ins
 
 ### Vulkan's types in Julia
 
-`OpenWindows.LibVulkan` has four kinds of types:
+`FrontPane.LibVulkan` has four kinds of types:
 
 - **Handles**, `VkBuffer`, `VkDevice` and the rest: a struct each, around the
   driver's pointer. `VkBuffer(C_NULL)` is a null one, `isnull(handle)` tells
@@ -754,7 +754,7 @@ info.pStages[1].pName                                               # "main"
 
 `@vkout` and `@vklist` give a `VkChain` for such structures, with `sType` set,
 for Vulkan to fill in. In a callback, where Vulkan hands you its own memory,
-`OpenWindows.VkCView{T}(pointer)` reads it the same way.
+`FrontPane.VkCView{T}(pointer)` reads it the same way.
 
 The `vk...` functions are `ccall`s: where they take a pointer, they take a
 `VkChain`, a `Ref` or a `Vector`, and where they take a C string, a `String`.
@@ -779,7 +779,7 @@ function pointers, memory Vulkan has mapped. Copy to and from such memory with
 while its address is used.
 
 ```julia
-using OpenWindows: copy_to_mapped!, copy_from_mapped!
+using FrontPane: copy_to_mapped!, copy_from_mapped!
 mapped = @vkout Ptr{Cvoid} vkMapMemory(window, window.device, memory, 0, sizeof(data), 0)
 copy_to_mapped!(mapped, data)                                 # data::Vector{Float32}
 # ... after the GPU has written it:
@@ -787,7 +787,7 @@ result = copy_from_mapped!(Vector{Float32}(undef, length(data)), mapped)
 ```
 
 `GPUBuffer` and `write_buffer!` do this for you. To allocate memory of your
-own, `OpenWindows.memory_type(window, requirements.memoryTypeBits, properties)`
+own, `FrontPane.memory_type(window, requirements.memoryTypeBits, properties)`
 finds the index of a memory type.
 [`examples/TriangleDemo`](examples/TriangleDemo) is a complete application.
 
@@ -802,7 +802,7 @@ image = screenshot(window)      # Matrix{RGBA{N0f8}}
 
 A headless window needs no display. With `software = true` it needs no GPU
 either: it renders with Lavapipe, a software driver that comes with
-OpenWindows. The driver is given to Vulkan for
+FrontPane. The driver is given to Vulkan for
 that window only; no environment variable is set, and other users of Vulkan
 in the same process do not see it. This needs a Vulkan loader of version
 1.3.234 or newer; with an older one, a software driver installed on the system
@@ -834,16 +834,16 @@ the application, with a scoped value. A keyword wins over a scoped value:
 
 | Keyword | Scoped value | Default |
 |---|---|---|
-| `headless` | `OpenWindows.HEADLESS` | `false` |
-| `software` | `OpenWindows.SOFTWARE` | `false` |
-| `frame_limit` | `OpenWindows.FRAME_LIMIT` | no limit |
+| `headless` | `FrontPane.HEADLESS` | `false` |
+| `software` | `FrontPane.SOFTWARE` | `false` |
+| `frame_limit` | `FrontPane.FRAME_LIMIT` | no limit |
 
 After `frame_limit` frames, `should_close(window)` turns `true`, so the
 application's own loop ends. That way a test can run a whole application:
 
 ```julia
 using Base.ScopedValues: @with
-@with OpenWindows.HEADLESS => true OpenWindows.SOFTWARE => true OpenWindows.FRAME_LIMIT => 3 begin
+@with FrontPane.HEADLESS => true FrontPane.SOFTWARE => true FrontPane.FRAME_LIMIT => 3 begin
     MyApp.main()                    # calls `open_window()` somewhere inside
 end
 ```
@@ -865,7 +865,7 @@ threads.
   loop running there does the work itself; from another thread, that thread
   is asked to. While waiting for events it looks every few milliseconds.
 - On **Windows** a window belongs to the thread that created it, and a Julia
-  task does not stay on one thread, so OpenWindows keeps a native thread of
+  task does not stay on one thread, so FrontPane keeps a native thread of
   its own that sleeps in the window system and hands events over through a
   small locked inbox.
 
@@ -898,5 +898,5 @@ The one rule for applications: use a given window from one task at a time.
   `start_text_input!` was told. A program started from a terminal gets the
   usual menu bar, with Quit and Hide.
 
-On Linux, setting `OPENWINDOWS_BACKEND` to `wayland` or `x11` picks the backend
+On Linux, setting `FRONTPANE_BACKEND` to `wayland` or `x11` picks the backend
 instead of leaving it to the session.

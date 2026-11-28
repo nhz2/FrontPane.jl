@@ -1,7 +1,7 @@
 """
     Gallery
 
-One window that shows everything OpenWindows does, a page at a time: every
+One window that shows everything FrontPane does, a page at a time: every
 widget, the drawing functions, what the window reports about input, and the
 window itself. A cube drawn with Vulkan (`src/cube.jl`) turns behind it all.
 
@@ -15,9 +15,9 @@ module Gallery
 
 using Colors
 using Colors: N0f8
-using OpenWindows
-using OpenWindows: @vkout
-using OpenWindows.LibVulkan
+using FrontPane
+using FrontPane: @vkout
+using FrontPane.LibVulkan
 using Rotations: RotX, RotY
 using StaticArrays: SA, SA_F32, SMatrix, SVector, @SMatrix, push
 
@@ -105,7 +105,7 @@ of `julia -m Gallery`, which passes the command-line arguments and takes the
 result as the exit code.
 """
 function (@main)(arguments = String[])
-    open_window(; title = "OpenWindows gallery", size = (1000, 700),
+    open_window(; title = "FrontPane gallery", size = (1000, 700),
                 background = RGB(0.02, 0.02, 0.04)) do window          # closed when this ends
         app = App(window)
         try

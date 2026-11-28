@@ -54,8 +54,8 @@ for (i, layer) in enumerate(layers)
 end
 ```
 
-The fourth number, `d`, is OpenWindows's own: leave it 0. IDs whose `d` is not
-0 are reserved for OpenWindows, which uses them for the parts of widgets, such
+The fourth number, `d`, is FrontPane's own: leave it 0. IDs whose `d` is not
+0 are reserved for FrontPane, which uses them for the parts of widgets, such
 as the inside of a color picker's popup, and for "no widget".
 """
 struct ID
@@ -66,7 +66,7 @@ struct ID
     ID(a::Integer, b::Integer = 0, c::Integer = 0, d::Integer = 0) = new(a, b, c, d)
 end
 
-# OpenWindows's own IDs have a fourth number that is not 0 (see `ID`): 1 for
+# FrontPane's own IDs have a fourth number that is not 0 (see `ID`): 1 for
 # "no widget", 2 for the parts of popups.
 const NO_ID = ID(0, 0, 0, 1)
 const _POPUP = 2

@@ -1,7 +1,7 @@
 # Reading font files: what layout needs, checked against FreeType's own reading
 # of the same files.
 
-const FT = OpenWindows.FT
+const FT = FrontPane.FT
 
 # Open `face` in FreeType and call `f` with the FT_Face.
 function with_freetype_face(f, face)
@@ -62,7 +62,7 @@ end
               (record.units_per_EM, record.ascender, record.descender)
         @test face.ascender - face.descender + face.line_gap == record.height
         @test all(UInt32(0):UInt32(0x2ffff)) do code
-            OpenWindows._glyph_index(face.charmap, code) == FT.FT_Get_Char_Index(handle, code)
+            FrontPane._glyph_index(face.charmap, code) == FT.FT_Get_Char_Index(handle, code)
         end
         advance = Ref{FT.FT_Fixed}(0)
         @test all(0:face.glyph_count - 1) do glyph
@@ -75,7 +75,7 @@ end
         kerning = Ref(FT.FT_Vector(0, 0))
         @test all(Iterators.product(glyphs, glyphs)) do (left, right)
             FT.FT_Get_Kerning(handle, left, right, FT.FT_KERNING_UNSCALED, kerning)
-            get(face.kerning, OpenWindows._kern_key(UInt32(left), UInt32(right)), 0) == kerning[].x
+            get(face.kerning, FrontPane._kern_key(UInt32(left), UInt32(right)), 0) == kerning[].x
         end
     end
 end
@@ -85,7 +85,7 @@ end
     metrics = font_metrics(font, 16)
     @test metrics.ascent > metrics.descent > 0
     @test font_metrics(font, 32).line_height > 1.8 * metrics.line_height
-    @test font_metrics(font, 14) == OpenWindows.FontMetrics(13, 4, 17)
+    @test font_metrics(font, 14) == FrontPane.FontMetrics(13, 4, 17)
     # Whole pixels, and a line always holds the font's ascent and descent.
     @test all(1:0.25:100) do size
         m = font_metrics(font, size)

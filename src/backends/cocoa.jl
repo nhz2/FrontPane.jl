@@ -256,8 +256,8 @@ end
 # objects carry no data of ours, and are found in the tables of the backend.
 mutable struct CocoaWindow
     const window::id                # the NSWindow, which is also the handle
-    const view::id                  # its content view, an OpenWindowsView
-    const delegate::id              # an OpenWindowsWindowDelegate
+    const view::id                  # its content view, a FrontPaneView
+    const delegate::id              # a FrontPaneWindowDelegate
     const inbox::Inbox
     layer::id                       # the CAMetalLayer, once there is a surface, or the
                                     # CALayer that frames are copied to (`_show_pixels!`)
@@ -286,7 +286,7 @@ end
 
 mutable struct CocoaBackend <: Backend
     const application::id                       # NSApp
-    delegate::id                                # an OpenWindowsApplicationDelegate
+    delegate::id                                # a FrontPaneApplicationDelegate
     const windows::Dict{id,CocoaWindow}         # by NSWindow
     const views::Dict{id,CocoaWindow}           # by content view
     const delegates::Dict{id,CocoaWindow}       # by window delegate
@@ -501,7 +501,7 @@ function _cocoa_motion_amount!(w::CocoaWindow, event::id, warp_dx::Float64, warp
 end
 
 # ---------------------------------------------------------------------------
-# The content view: OpenWindowsView, an NSView that takes keyboard, mouse and
+# The content view: FrontPaneView, an NSView that takes keyboard, mouse and
 # text input. Each function below is one of its methods; `self` is the view
 # and `selector` the name it was called by. (GLFWContentView)
 #
@@ -803,7 +803,7 @@ end
 _view_do_command(self::id, selector::id, command::id)::Cvoid = nothing
 
 function _cocoa_view_class()
-    class, new = _objc_new_class("OpenWindowsView", "NSView")
+    class, new = _objc_new_class("FrontPaneView", "NSView")
     new || return class
     yes = @cfunction(_view_yes, BOOL, (id, id))
     for selector in ("isOpaque", "canBecomeKeyView", "acceptsFirstResponder", "wantsUpdateLayer")
@@ -877,7 +877,7 @@ end
 # The window class: an NSWindow that can always take the keyboard. (GLFWWindow)
 
 function _cocoa_window_class()
-    class, new = _objc_new_class("OpenWindowsWindow", "NSWindow")
+    class, new = _objc_new_class("FrontPaneWindow", "NSWindow")
     new || return class
     yes = @cfunction(_view_yes, BOOL, (id, id))
     _objc_add_method(class, "canBecomeKeyWindow", yes, BOOL_CODE * "@:")
@@ -967,7 +967,7 @@ function _delegate_did_change_occlusion(self::id, selector::id, notification::id
 end
 
 function _cocoa_window_delegate_class()
-    class, new = _objc_new_class("OpenWindowsWindowDelegate", "NSObject")
+    class, new = _objc_new_class("FrontPaneWindowDelegate", "NSObject")
     new || return class
     _objc_add_method(class, "windowShouldClose:",
         @cfunction(_delegate_should_close, BOOL, (id, id, id)), BOOL_CODE * "@:@")
@@ -1026,7 +1026,7 @@ function _application_did_finish_launching(self::id, selector::id, notification:
 end
 
 function _cocoa_application_delegate_class()
-    class, new = _objc_new_class("OpenWindowsApplicationDelegate", "NSObject")
+    class, new = _objc_new_class("FrontPaneApplicationDelegate", "NSObject")
     new || return class
     _objc_add_method(class, "applicationShouldTerminate:",
         @cfunction(_application_should_terminate, Culong, (id, id, id)), "Q@:@")
@@ -1121,7 +1121,7 @@ end
 # (_glfwInitCocoa)
 function _start_backend(::Type{CocoaBackend}, platform::Platform)
     ccall(:pthread_main_np, Cint, ()) == 0 && error(
-        "OpenWindows needs Julia's first thread to be the thread the process started on, " *
+        "FrontPane needs Julia's first thread to be the thread the process started on, " *
         "which macOS reserves for windows; this process was set up differently.")
     Libdl.dlopen(APPKIT)
     # Without a login session on the screen (over ssh, on some build machines)

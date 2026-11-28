@@ -1,7 +1,7 @@
 """
     TriangleDemo
 
-A small application built on OpenWindows: two spinning triangles drawn with
+A small application built on FrontPane: two spinning triangles drawn with
 Vulkan, with controls over them. Run it with `TriangleDemo.main()`, or
 `julia --project -m TriangleDemo`.
 
@@ -11,7 +11,7 @@ Vulkan, with controls over them. Run it with `TriangleDemo.main()`, or
 module TriangleDemo
 
 using Colors
-using OpenWindows
+using FrontPane
 using Rotations: RotX, RotY
 using StaticArrays: SA, SA_F32, SMatrix, SVector, @SMatrix
 
@@ -52,7 +52,7 @@ Run the demo until its window is closed. `@main` makes this the entry point of
 result as the exit code.
 """
 function (@main)(arguments = String[])
-    open_window(; title = "OpenWindows triangles", size = (800, 600),
+    open_window(; title = "FrontPane triangles", size = (800, 600),
                 background = RGB(0.02, 0.02, 0.04)) do window       # closed when this ends
         app = App(window)
         while !should_close(window)

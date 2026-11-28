@@ -1,6 +1,6 @@
 # `color_picker!`: a color, chosen in a popup with a color wheel.
 
-# The parts of a popup have IDs of OpenWindows's own (see `ID`). Only one
+# The parts of a popup have IDs of FrontPane's own (see `ID`). Only one
 # popup is open at a time, so they need not say whose they are.
 const _PICKER_SV = ID(1, 0, 0, _POPUP)          # the square of saturation and value
 const _PICKER_HUE = ID(2, 0, 0, _POPUP)         # the ring of hues around it
@@ -100,7 +100,7 @@ counterclockwise) or move the mark in the square (Up and Down for value, Left
 and Right for saturation), ten times as far with Shift.
 
 `name` says what the color is for, as a [`label!`](@ref) beside the swatch
-says it to the eye. It is for screen readers, which OpenWindows does not
+says it to the eye. It is for screen readers, which FrontPane does not
 support yet.
 
 ```julia

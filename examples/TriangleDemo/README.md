@@ -1,6 +1,6 @@
 # TriangleDemo
 
-A small application built on [OpenWindows](../../OpenWindows): two spinning
+A small application built on [FrontPane](../..): two spinning
 triangles drawn with Vulkan, with controls drawn over them. It is a package
 rather than a script, so that it precompiles and can be tested.
 

@@ -1,12 +1,12 @@
-# Needs a display, so it only runs on request: OPENWINDOWS_TEST_DISPLAY=true.
+# Needs a display, so it only runs on request: FRONTPANE_TEST_DISPLAY=true.
 # A window appears for a moment.
 
 # An on-screen window's clock: real time since it opened, in nanoseconds.
-clock(window) = OpenWindows._clock(window.inbox)
+clock(window) = FrontPane._clock(window.inbox)
 
 @testset "on-screen window drawn by the software renderer" begin
-    # Also what is used where no GPU has what OpenWindows needs.
-    window = open_window(; title = "OpenWindows software test", size = (160, 120), software = true,
+    # Also what is used where no GPU has what FrontPane needs.
+    window = open_window(; title = "FrontPane software test", size = (160, 120), software = true,
                          validation = VALIDATION)
     try
         properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(window, window.physical_device)
@@ -28,7 +28,7 @@ end
 
 @testset "on-screen window" begin
     function exercise()
-        window = open_window(; title = "OpenWindows test", size = (320, 240), validation = VALIDATION)
+        window = open_window(; title = "FrontPane test", size = (320, 240), validation = VALIDATION)
         @test window.size[1] > 0 && window.size[2] > 0 && window.scale > 0
         # A new window asks to be drawn; the window system may add events of its own.
         @test window.visible                                # the same start on every system
@@ -85,9 +85,9 @@ end
     close(second)
     # The X11 backend, fed X events addressed to our own window: the same
     # bytes the server sends for real input, without touching the rest of the session.
-    backend = OpenWindows.PLATFORM[].backend
-    if isdefined(OpenWindows, :X11Backend) && backend isa OpenWindows.X11Backend
-        X = OpenWindows
+    backend = FrontPane.PLATFORM[].backend
+    if isdefined(FrontPane, :X11Backend) && backend isa FrontPane.X11Backend
+        X = FrontPane
         window = open_window(; size = (200, 120))
         id = X._window_id(window.handle)
         begin_drawing!(window); done_drawing!(window)
@@ -101,9 +101,9 @@ end
             X._set_field!(event, 64, Cint(x)); X._set_field!(event, 68, Cint(y))
             X._set_field!(event, 80, Cuint(state)); X._set_field!(event, 84, Cuint(code))
             X._set_field!(event, 88, Cint(1))
-            ccall((:XSendEvent, OpenWindows.libX11), Cint, (Ptr{Cvoid}, Culong, Cint, Clong, Ptr{UInt8}),
+            ccall((:XSendEvent, FrontPane.libX11), Cint, (Ptr{Cvoid}, Culong, Cint, Clong, Ptr{UInt8}),
                   backend.display, id, 0, 0, event)
-            ccall((:XFlush, OpenWindows.libX11), Cint, (Ptr{Cvoid},), backend.display)
+            ccall((:XFlush, FrontPane.libX11), Cint, (Ptr{Cvoid},), backend.display)
         end
         # Wait until `count` events of the tags asked for have come, and return them.
         function collect_events(count, tags...)
@@ -226,9 +226,9 @@ end
         X._set_field!(message, 0, Cint(33)); X._set_field!(message, 24, backend.display)
         X._set_field!(message, 32, id); X._set_field!(message, 40, backend.wm_protocols)
         X._set_field!(message, 48, Cint(32)); X._set_field!(message, 56, Clong(backend.wm_delete_window))
-        ccall((:XSendEvent, OpenWindows.libX11), Cint, (Ptr{Cvoid}, Culong, Cint, Clong, Ptr{UInt8}),
+        ccall((:XSendEvent, FrontPane.libX11), Cint, (Ptr{Cvoid}, Culong, Cint, Clong, Ptr{UInt8}),
               backend.display, id, 0, 0, message)
-        ccall((:XFlush, OpenWindows.libX11), Cint, (Ptr{Cvoid},), backend.display)
+        ccall((:XFlush, FrontPane.libX11), Cint, (Ptr{Cvoid},), backend.display)
         @test !should_close(window)
         @test length(collect_events(1, EventTags.close)) == 1 && should_close(window)
         @test X.X11_LAST_ERROR[] == 0
@@ -246,8 +246,8 @@ end
         # once a frame of the new size has been drawn, a counter is set to that value.
         if backend.sync
             entry = backend.windows[id]
-            read_counter() = (value = Ref(OpenWindows.XSyncValue(0, 0));
-                ccall((:XSyncQueryCounter, OpenWindows.libXext), Cint, (Ptr{Cvoid}, Culong, Ptr{OpenWindows.XSyncValue}),
+            read_counter() = (value = Ref(FrontPane.XSyncValue(0, 0));
+                ccall((:XSyncQueryCounter, FrontPane.libXext), Cint, (Ptr{Cvoid}, Culong, Ptr{FrontPane.XSyncValue}),
                       backend.display, entry.sync_counter, value); Int64(value[].hi) << 32 | value[].lo)
             @test read_counter() == 0
             request = zeros(UInt8, 192)
@@ -255,12 +255,12 @@ end
             X._set_field!(request, 32, id); X._set_field!(request, 40, backend.wm_protocols)
             X._set_field!(request, 48, Cint(32)); X._set_field!(request, 56, Clong(backend.net_wm_sync_request))
             X._set_field!(request, 72, Clong(0x89abcdef)); X._set_field!(request, 80, Clong(5))
-            ccall((:XSendEvent, OpenWindows.libX11), Cint, (Ptr{Cvoid}, Culong, Cint, Clong, Ptr{UInt8}),
+            ccall((:XSendEvent, FrontPane.libX11), Cint, (Ptr{Cvoid}, Culong, Cint, Clong, Ptr{UInt8}),
                   backend.display, id, 0, 0, request)
             old = window.size
-            ccall((:XResizeWindow, OpenWindows.libX11), Cint, (Ptr{Cvoid}, Culong, Cuint, Cuint),
+            ccall((:XResizeWindow, FrontPane.libX11), Cint, (Ptr{Cvoid}, Culong, Cuint, Cuint),
                   backend.display, id, old[1] + 40, old[2] + 20)
-            ccall((:XFlush, OpenWindows.libX11), Cint, (Ptr{Cvoid},), backend.display)
+            ccall((:XFlush, FrontPane.libX11), Cint, (Ptr{Cvoid},), backend.display)
             collect_events(1, EventTags.resize)
             sleep(0.05)
             @test read_counter() == 0                       # nothing of the new size has been drawn
@@ -275,13 +275,13 @@ end
         end
 
         # Taken off the screen, as some window managers do to minimize, and put back.
-        ccall((:XUnmapWindow, OpenWindows.libX11), Cint, (Ptr{Cvoid}, Culong), backend.display, id)
-        ccall((:XFlush, OpenWindows.libX11), Cint, (Ptr{Cvoid},), backend.display)
+        ccall((:XUnmapWindow, FrontPane.libX11), Cint, (Ptr{Cvoid}, Culong), backend.display, id)
+        ccall((:XFlush, FrontPane.libX11), Cint, (Ptr{Cvoid},), backend.display)
         @test [e.visible for e in collect_events(1, EventTags.visibility)] == [false]
         @test !window.visible
         begin_drawing!(window); @test done_drawing!(window) === false
-        ccall((:XMapWindow, OpenWindows.libX11), Cint, (Ptr{Cvoid}, Culong), backend.display, id)
-        ccall((:XFlush, OpenWindows.libX11), Cint, (Ptr{Cvoid},), backend.display)
+        ccall((:XMapWindow, FrontPane.libX11), Cint, (Ptr{Cvoid}, Culong), backend.display, id)
+        ccall((:XFlush, FrontPane.libX11), Cint, (Ptr{Cvoid},), backend.display)
         @test last(collect_events(1, EventTags.visibility)).visible && window.visible
         @test X.X11_LAST_ERROR[] == 0
         close(window)
@@ -289,8 +289,8 @@ end
     # The Wayland backend. A compositor takes input from no one but the user,
     # so the functions that handle its events are called here with what it
     # would have sent: on the platform thread's data, while that thread is idle.
-    if isdefined(OpenWindows, :WaylandBackend) && backend isa OpenWindows.WaylandBackend
-        W = OpenWindows
+    if isdefined(FrontPane, :WaylandBackend) && backend isa FrontPane.WaylandBackend
+        W = FrontPane
         window = open_window(; size = (200, 120))
         begin_drawing!(window); done_drawing!(window)
         sleep(0.3); empty!(poll_events!(window))            # what the real mouse may have caused
@@ -398,7 +398,7 @@ end
     end
     # The Win32 backend, fed Windows messages addressed to our own window:
     # what Windows itself sends for real input.
-    if isdefined(OpenWindows, :Win32Backend) && backend isa OpenWindows.Win32Backend
+    if isdefined(FrontPane, :Win32Backend) && backend isa FrontPane.Win32Backend
         window = open_window(; size = (200, 120))
         hwnd = window.handle
         begin_drawing!(window); done_drawing!(window)

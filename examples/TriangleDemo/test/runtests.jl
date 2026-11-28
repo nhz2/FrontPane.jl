@@ -9,7 +9,7 @@ using TriangleDemo
 using TriangleDemo: App, State, PANEL, step!, scene_transform, perspective,
                     SPEED, TITLE, PAUSED, RESET, COLOR
 using StaticArrays: SVector
-using OpenWindows
+using FrontPane
 using Colors
 using Test
 using Base.ScopedValues: @with
@@ -188,6 +188,6 @@ bluish(c) = blue(c) > max(red(c), green(c))
 
     @testset "the program" begin
         # The whole thing, as `main` runs it, for a few frames.
-        @test (@with OpenWindows.HEADLESS => true OpenWindows.SOFTWARE => true OpenWindows.FRAME_LIMIT => 3 TriangleDemo.main()) == 0
+        @test (@with FrontPane.HEADLESS => true FrontPane.SOFTWARE => true FrontPane.FRAME_LIMIT => 3 TriangleDemo.main()) == 0
     end
 end

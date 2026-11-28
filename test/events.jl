@@ -24,7 +24,7 @@
     @test sizeof(ButtonSet) == 32                    # a bit for every UInt8 value
     @test sprint(show, ButtonSet([Buttons.key_a])) == "ButtonSet([Buttons.key_a])"
     # Every key has a window-system code, and no two share one.
-    @test allunique(last.(OpenWindows._KEY_CODES))
+    @test allunique(last.(FrontPane._KEY_CODES))
 end
 
 @testset "events" begin
@@ -170,7 +170,7 @@ end
 
     # A headless window's clock stands still until time is fed, and events
     # carry the time they were fed at.
-    @test OpenWindows._clock(window.inbox) == 0
+    @test FrontPane._clock(window.inbox) == 0
     feed_time!(window, 250)
     feed_button!(window, Buttons.key_q, true)
     feed_time!(window, 750)
@@ -180,7 +180,7 @@ end
     @test_throws ArgumentError feed_time!(window, -1)
 
     # Waiting ends exactly when the deadline is reached.
-    deadline = OpenWindows._clock(window.inbox) + 1_000_000_000
+    deadline = FrontPane._clock(window.inbox) + 1_000_000_000
     waiting = @async wait_events!(window, deadline)
     feed_time!(window, 999_999_999); yield()
     @test !istaskdone(waiting)

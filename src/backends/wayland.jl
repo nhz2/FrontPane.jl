@@ -1101,7 +1101,7 @@ function _create_window!(backend::WaylandBackend, platform::Platform, request::R
         WP_FRACTIONAL_SCALE_MANAGER_GET_FRACTIONAL_SCALE, WL_NEW, _wl_object(surface);
         interface = interfaces["wp_fractional_scale_v1"]), WL_FRACTIONAL_SCALE)
 
-    title, name = request.title, "openwindows"
+    title, name = request.title, "frontpane"
     '\0' in title && (title = String(first(split(title, '\0'))))      # a C string ends at a NUL
     _wl_send(toplevel, XDG_TOPLEVEL_SET_TITLE, title)
     _wl_send(toplevel, XDG_TOPLEVEL_SET_APP_ID, name)
@@ -1218,7 +1218,7 @@ function _wl_create_frame(backend::WaylandBackend, width::Int, height::Int)
     # A file with no name, where the compositor's socket is: what there is on
     # every system (`memfd_create` needs glibc 2.27).
     directory = get(ENV, "XDG_RUNTIME_DIR", "")
-    path = Vector{UInt8}(joinpath(isempty(directory) ? tempdir() : directory, "openwindows-XXXXXX"))
+    path = Vector{UInt8}(joinpath(isempty(directory) ? tempdir() : directory, "frontpane-XXXXXX"))
     push!(path, 0x00)
     fd = ccall(:mkostemp, Cint, (Ptr{UInt8}, Cint), path, 0o2000000)       # O_CLOEXEC
     fd < 0 && return nothing
@@ -1347,16 +1347,16 @@ end
 """
 The backend for Linux, chosen when the first window is opened: Wayland where
 the session is a Wayland one and the compositor draws title bars for programs,
-and X11 otherwise. Setting the environment variable `OPENWINDOWS_BACKEND` to
+and X11 otherwise. Setting the environment variable `FRONTPANE_BACKEND` to
 `wayland` or `x11` decides it instead.
 """
 struct LinuxBackend <: Backend end
 
 function _start_backend(::Type{LinuxBackend}, platform::Platform)
-    choice = lowercase(get(ENV, "OPENWINDOWS_BACKEND", ""))
+    choice = lowercase(get(ENV, "FRONTPANE_BACKEND", ""))
     choice == "x11" && return _start_backend(X11Backend, platform)
     choice == "wayland" && return _start_backend(WaylandBackend, platform)
-    choice == "" || error("OPENWINDOWS_BACKEND is \"", choice, "\"; the backends here are \"wayland\" and \"x11\"")
+    choice == "" || error("FRONTPANE_BACKEND is \"", choice, "\"; the backends here are \"wayland\" and \"x11\"")
     if haskey(ENV, "WAYLAND_DISPLAY")
         try
             return _start_backend(WaylandBackend, platform)

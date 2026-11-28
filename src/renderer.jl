@@ -229,7 +229,7 @@ function _memory_type(vk, physical_device::VkPhysicalDevice, type_bits::Integer,
 end
 
 """
-    OpenWindows.memory_type(window, type_bits, properties) -> Int
+    FrontPane.memory_type(window, type_bits, properties) -> Int
 
 The index of a memory type of the window's graphics device that is one of
 `type_bits` (the `memoryTypeBits` of a `VkMemoryRequirements`) and has all of
@@ -238,7 +238,7 @@ The index of a memory type of the window's graphics device that is one of
 ```julia
 requirements = @vkout VkMemoryRequirements vkGetBufferMemoryRequirements(window, device, buffer)
 info = @vkstruct VkMemoryAllocateInfo(allocationSize = requirements.size,
-    memoryTypeIndex = OpenWindows.memory_type(window, requirements.memoryTypeBits,
+    memoryTypeIndex = FrontPane.memory_type(window, requirements.memoryTypeBits,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
 ```
 
@@ -345,7 +345,7 @@ function _debug_callback(severity::UInt32, types::UInt32,
 end
 
 """
-    OpenWindows.device_extension_names(vk, physical_device) -> Set{String}
+    FrontPane.device_extension_names(vk, physical_device) -> Set{String}
 
 The names of the Vulkan device extensions that a physical device offers. For
 the function given to [`open_window`](@ref) as `configure_device`, to ask for
@@ -379,10 +379,10 @@ function _create_instance!(g::Graphics, title::String, extensions::Vector{String
         if any(layer -> layer.layerName == "VK_LAYER_KHRONOS_validation", available)
             push!(layers, "VK_LAYER_KHRONOS_validation")
         elseif !driver.loader
-            @warn "OpenWindows: `validation = true` was requested, but the Vulkan validation layers " *
+            @warn "FrontPane: `validation = true` was requested, but the Vulkan validation layers " *
                   "need a Vulkan loader, and this system has none that can be used here."
         else
-            @warn "OpenWindows: `validation = true` was requested but the Vulkan validation " *
+            @warn "FrontPane: `validation = true` was requested but the Vulkan validation " *
                   "layers are not installed (VK_LAYER_KHRONOS_validation was not found)."
         end
         if "VK_EXT_debug_utils" in offered
@@ -400,12 +400,12 @@ function _create_instance!(g::Graphics, title::String, extensions::Vector{String
     # Vulkan 1.0 has no `vkEnumerateInstanceVersion`.
     available_version = _vk_function_or_null(vk, :vkEnumerateInstanceVersion) == C_NULL ?
         _vk_version(1, 0) : @vkout UInt32 vkEnumerateInstanceVersion(vk)
-    available_version >= BASELINE_VERSION || error("OpenWindows needs Vulkan 1.3; the Vulkan " *
+    available_version >= BASELINE_VERSION || error("FrontPane needs Vulkan 1.3; the Vulkan " *
         (driver.loader ? "loader" : "driver") * " on this system is of version " *
         _vk_version_text(available_version) * ".")
     g.api_version = min(available_version, version)
     application = @vkstruct VkApplicationInfo(pApplicationName = title,
-        applicationVersion = _vk_version(0, 1), pEngineName = "OpenWindows",
+        applicationVersion = _vk_version(0, 1), pEngineName = "FrontPane",
         engineVersion = _vk_version(0, 1), apiVersion = g.api_version)
     # Two calls rather than `pNext = direct ? drivers : nothing`, which would
     # leave the type of the structure to be found out while running.
@@ -459,7 +459,7 @@ end
 
 # What every graphics device must have, and what is turned on for every
 # window, so that an application can count on it: Vulkan 1.3 and the features
-# below. They are what OpenWindows uses itself (dynamic rendering: render
+# below. They are what FrontPane uses itself (dynamic rendering: render
 # passes that are begun with the images to draw to, and need no render pass or
 # framebuffer objects; the addresses of buffers, for `GPUBuffer`), and what
 # decides how an application writes its shaders and organizes its data, which
@@ -595,10 +595,10 @@ end
     error(
         "no usable Vulkan " * (software ? "software renderer" : "device") * " was found" *
         (isempty(seen) ? "." : " among: " * join(seen, "; ") * ".") *
-        "\nOpenWindows needs Vulkan 1.3 with a few of its features, and the extensions that were asked for." *
+        "\nFrontPane needs Vulkan 1.3 with a few of its features, and the extensions that were asked for." *
         (!Sys.isapple() || software ? "" :
             "\nOn macOS, drawing with the GPU goes through MoltenVK, which comes with " *
-            "OpenWindows; it could not be loaded, or this Mac's GPU is not supported."))
+            "FrontPane; it could not be loaded, or this Mac's GPU is not supported."))
 end
 
 function _pick_surface_format(vk, physical_device::VkPhysicalDevice, surface::VkSurfaceKHR)
@@ -635,7 +635,7 @@ function _create_device(vk, physical_device::VkPhysicalDevice, family::Integer,
     for (_, version, singles) in SINGLE_FEATURE_STRUCTURES
         any(tag -> UInt32(tag) in tags, singles) && throw(ArgumentError(
             "give the features that Vulkan 1.2 and 1.3 made part of the core in a `$version`, not in the " *
-            "structure of the single feature: OpenWindows turns features on in the former, and Vulkan " *
+            "structure of the single feature: FrontPane turns features on in the former, and Vulkan " *
             "does not take both"))
     end
     features = _either(features, BASELINE_10)

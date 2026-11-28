@@ -1,6 +1,6 @@
 #version 450
 #extension GL_EXT_nonuniform_qualifier : require
-// OpenWindows 2D overlay fragment shader.
+// FrontPane 2D overlay fragment shader.
 
 layout(push_constant) uniform Push {
     vec2 inv_half_size;

@@ -154,7 +154,7 @@ os = "linux"
     url = "https://github.com/nhz2/Lavapipe_headless_jll.jl/releases/download/Lavapipe_headless-v26.2.2+0/Lavapipe_headless.v26.2.2.x86_64-linux-musl-cxx11.tar.gz"
 
 # Vulkan-Headers, version 1.4.321, for Vulkan's registry (vk.xml and
-# video.xml), read when OpenWindows is precompiled: the archive that the
+# video.xml), read when FrontPane is precompiled: the archive that the
 # Vulkan_Headers_jll package is built from. See src/libvulkan.jl.
 [Vulkan_Headers]
 git-tree-sha1 = "cc37117d9c7d0a0a58a7fb995e7c8907f9b121dd"

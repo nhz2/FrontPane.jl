@@ -81,7 +81,7 @@ title = text_field!(window, ID(FORM, 1), rect, title; name = "Title")
 ```
 
 `name` says what the field is for, as a [`label!`](@ref) beside it says it
-to the eye. It is for screen readers, which OpenWindows does not support yet.
+to the eye. It is for screen readers, which FrontPane does not support yet.
 
 Click the field to put the caret there, or reach it with Tab, which selects
 all of its text. Then:

@@ -42,7 +42,7 @@ the offset may be outside it.
 
 Scroll areas can be nested; the wheel goes to the innermost one under the
 mouse. `name` says what is in the area, as a [`label!`](@ref) above it says it
-to the eye. It is for screen readers, which OpenWindows does not support yet.
+to the eye. It is for screen readers, which FrontPane does not support yet.
 """
 function begin_scroll!(window::Window, id::ID, area::Rect, offset::Real;
                        height::Real = _scroll_row_height(window), gap::Real = _scroll_row_gap(window),

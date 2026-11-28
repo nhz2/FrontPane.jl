@@ -289,7 +289,7 @@ end
     begin_drawing!(window)
     rect!(window, 0, 0, 10, 20, WHITE)
     # Stand-in for a real scene: fill the left half with green.
-    green = OpenWindows._vk_clear_color((0.0f0, 1.0f0, 0.0f0, 1.0f0))
+    green = FrontPane._vk_clear_color((0.0f0, 1.0f0, 0.0f0, 1.0f0))
     function fill_left_half(command_buffer)
         attachment = Ref(VkClearAttachment(VK_IMAGE_ASPECT_COLOR_BIT, 0, green))
         area = Ref(VkClearRect(VkRect2D(VkOffset2D(0, 0), VkExtent2D(20, 20)), 0, 1))
@@ -345,14 +345,14 @@ end
         sharingMode = VK_SHARING_MODE_EXCLUSIVE, initialLayout = VK_IMAGE_LAYOUT_UNDEFINED)
     image = @vkout VkImage vkCreateImage(window, device, info, C_NULL)
     requirements = @vkout VkMemoryRequirements vkGetImageMemoryRequirements(window, device, image)
-    memory = OpenWindows._allocate(g, requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+    memory = FrontPane._allocate(g, requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
     @vkcheck vkBindImageMemory(window, device, image, memory, 0)
-    view = OpenWindows._create_view(g, image, window.color_format, VK_IMAGE_ASPECT_COLOR_BIT)
+    view = FrontPane._create_view(g, image, window.color_format, VK_IMAGE_ASPECT_COLOR_BIT)
     for round in 1:2            # the second with the pipeline the first one made
         begin_drawing!(window)
         rect!(window, 0, 0, 10, 20, WHITE)
         commands = begin_commands!(window)
-        OpenWindows._transition!(window, commands.command_buffer, image, 0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        FrontPane._transition!(window, commands.command_buffer, image, 0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
         color = @vkstruct VkRenderingAttachmentInfo(imageView = view,
@@ -422,7 +422,7 @@ end
 end
 
 @testset "device features" begin
-    # Structures of whole Vulkan versions, in which what OpenWindows needs
+    # Structures of whole Vulkan versions, in which what FrontPane needs
     # itself has to be turned on, next to a feature of Vulkan 1.0.
     seen = Ref(VkPhysicalDevice(C_NULL))
     window = headless(size = (8, 8);
@@ -430,7 +430,7 @@ end
                            @vkstruct(VkPhysicalDeviceVulkan12Features(scalarBlockLayout = true))),
         configure_device = function (vk, physical_device)
             seen[] = physical_device
-            @test OpenWindows.device_extension_names(vk, physical_device) isa Set{String}
+            @test FrontPane.device_extension_names(vk, physical_device) isa Set{String}
             return (extensions = String[],
                     features = @vkstruct(VkPhysicalDeviceVulkan13Features(synchronization2 = true)))
         end)
@@ -443,7 +443,7 @@ end
     @test all(==(RGBA{N0f8}(1, 1, 1, 1)), screenshot(window))
     close(window)
 
-    # Nothing from the function, and a structure that OpenWindows has no part in.
+    # Nothing from the function, and a structure that FrontPane has no part in.
     window = headless(size = (8, 8); configure_device = Returns(nothing),
         device_features = @vkstruct(VkPhysicalDeviceVulkan11Features()))
     begin_drawing!(window)
@@ -556,7 +556,7 @@ const PACKED_VERTEX = glsl"""
     end_pass!(commands)
     submit_commands!(commands)
     @test all(==(RGBA{N0f8}(0, 1, 0, 1)), screenshot(window))
-    @test isempty(OpenWindows._baseline_missing(window, window.physical_device))
+    @test isempty(FrontPane._baseline_missing(window, window.physical_device))
     close(window)
 end
 
@@ -909,16 +909,16 @@ end
 @testset "defaults from scoped values" begin
     software_device(window) = (@vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(
         window, window.physical_device)).deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU
-    @test OpenWindows.HEADLESS[] === OpenWindows.SOFTWARE[] === OpenWindows.FRAME_LIMIT[] === nothing
+    @test FrontPane.HEADLESS[] === FrontPane.SOFTWARE[] === FrontPane.FRAME_LIMIT[] === nothing
     # Set for a scope, they are the defaults of `open_window`: here, a
     # headless window on the software renderer, without any keyword.
-    window = @with OpenWindows.HEADLESS => true OpenWindows.SOFTWARE => true open_window(;
+    window = @with FrontPane.HEADLESS => true FrontPane.SOFTWARE => true open_window(;
         size = (16, 8), validation = VALIDATION)
     @test window.handle == C_NULL && software_device(window)
     close(window)
     # A keyword wins over the scoped value. (The software renderer on screen
     # is in onscreen.jl.)
-    @with OpenWindows.HEADLESS => false OpenWindows.SOFTWARE => false begin
+    @with FrontPane.HEADLESS => false FrontPane.SOFTWARE => false begin
         window = open_window(; headless = true, software = true, size = (16, 8), validation = VALIDATION)
         @test window.handle == C_NULL && software_device(window)
         close(window)
@@ -937,7 +937,7 @@ end
     end
     @test frames_until_close(headless(; size = (16, 8), frame_limit = 3)) == 3
     @test frames_until_close(headless(; size = (16, 8))) == 10
-    @with OpenWindows.FRAME_LIMIT => 2 begin
+    @with FrontPane.FRAME_LIMIT => 2 begin
         @test frames_until_close(headless(; size = (16, 8))) == 2
         @test frames_until_close(headless(; size = (16, 8), frame_limit = 4)) == 4
     end

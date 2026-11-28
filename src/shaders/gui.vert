@@ -1,5 +1,5 @@
 #version 450
-// OpenWindows 2D overlay vertex shader.
+// FrontPane 2D overlay vertex shader.
 // Positions are framebuffer pixels (origin top-left, y down), texture
 // coordinates are texels, colors are sRGB-encoded with straight alpha.
 

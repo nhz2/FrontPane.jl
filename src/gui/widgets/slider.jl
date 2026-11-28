@@ -38,7 +38,7 @@ number in between, which is returned as a floating-point number.
 numbers are shown with up to four significant digits.
 
 `name` says what the slider is for, as a [`label!`](@ref) beside it says it
-to the eye. It is for screen readers, which OpenWindows does not support yet.
+to the eye. It is for screen readers, which FrontPane does not support yet.
 
 ```julia
 gain = slider!(window, ID(AUDIO, 1), rect, gain, 0:0.1:2; name = "Gain")

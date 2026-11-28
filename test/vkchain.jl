@@ -12,7 +12,7 @@
     @test isbitstype(VkCommandBuffer)
     # What the window system is asked for carries handles of these types; the
     # request that stops it, made at exit, has none.
-    stop = OpenWindows.Request(:stop)
+    stop = FrontPane.Request(:stop)
     @test isnull(stop.instance) && isnull(stop.surface)
     @test sprint(show, VkBuffer(Ptr{Cvoid}(UInt(0x10)))) == "VkBuffer(Ptr{Nothing}(0x0000000000000010))"
 end
@@ -34,7 +34,7 @@ end
 end
 
 @testset "layouts" begin
-    L = OpenWindows.LibVulkan
+    L = FrontPane.LibVulkan
     # Sizes from the C header, on 64-bit systems.
     @test L.layout(VkBufferCreateInfo) == (56, 8)
     @test L.layout(VkImageMemoryBarrier) == (72, 8)
@@ -221,21 +221,21 @@ end
     # A structure for Vulkan to fill in, with `sType` set.
     properties = @vkout VkPhysicalDeviceProperties2 vkGetPhysicalDeviceProperties2(window, window.physical_device)
     @test properties isa VkChain{VkPhysicalDeviceProperties2}
-    @test properties.properties.apiVersion >= OpenWindows._vk_version(1, 3)
+    @test properties.properties.apiVersion >= FrontPane._vk_version(1, 3)
     # A list of them.
     families = @vklist VkQueueFamilyProperties2 vkGetPhysicalDeviceQueueFamilyProperties2(window,
                                                                                          window.physical_device)
     @test families isa VkChain{VkQueueFamilyProperties2} && length(families) >= 1
     @test all(f -> f.sType == VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2, families)
     @test families[window.queue_family_index + 1].queueFamilyProperties.queueFlags &
-          OpenWindows._flags(VK_QUEUE_GRAPHICS_BIT) != 0
+          FrontPane._flags(VK_QUEUE_GRAPHICS_BIT) != 0
     # A chain made for several of a kind.
     @test length(VkChain{VkQueueFamilyProperties2}(3)) == 3
     # A memory type for memory of one's own.
-    index = OpenWindows.memory_type(window, typemax(UInt32), VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
+    index = FrontPane.memory_type(window, typemax(UInt32), VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
     memory = @vkout VkPhysicalDeviceMemoryProperties vkGetPhysicalDeviceMemoryProperties(window, window.physical_device)
-    @test memory.memoryTypes[index + 1].propertyFlags & OpenWindows._flags(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0
-    @test_throws ErrorException OpenWindows.memory_type(window, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
+    @test memory.memoryTypes[index + 1].propertyFlags & FrontPane._flags(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0
+    @test_throws ErrorException FrontPane.memory_type(window, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
     close(window)
 end
 
@@ -292,16 +292,16 @@ end
     data = Float32[1, 2, 3]
     memory = Libc.malloc(16)
     try
-        @test OpenWindows.copy_to_mapped!(memory, data; offset = 4) == memory
-        @test OpenWindows.copy_from_mapped!(zeros(Float32, 3), memory; offset = 4) == data
-        @test_throws ArgumentError OpenWindows.copy_to_mapped!(memory, Any[1])
+        @test FrontPane.copy_to_mapped!(memory, data; offset = 4) == memory
+        @test FrontPane.copy_from_mapped!(zeros(Float32, 3), memory; offset = 4) == data
+        @test_throws ArgumentError FrontPane.copy_to_mapped!(memory, Any[1])
         # Any array laid out as an `Array` is: a contiguous view, a reinterpretation.
-        OpenWindows.copy_to_mapped!(memory, view(Float32[0, 7, 8, 9], 2:4))
-        @test OpenWindows.copy_from_mapped!(zeros(Float32, 3), memory) == [7, 8, 9]
-        OpenWindows.copy_to_mapped!(memory, reinterpret(Float32, UInt32[0x3f800000]))
-        @test OpenWindows.copy_from_mapped!(zeros(Float32, 1), memory) == [1]
+        FrontPane.copy_to_mapped!(memory, view(Float32[0, 7, 8, 9], 2:4))
+        @test FrontPane.copy_from_mapped!(zeros(Float32, 3), memory) == [7, 8, 9]
+        FrontPane.copy_to_mapped!(memory, reinterpret(Float32, UInt32[0x3f800000]))
+        @test FrontPane.copy_from_mapped!(zeros(Float32, 1), memory) == [1]
         into = zeros(Float32, 4)
-        OpenWindows.copy_from_mapped!(view(into, 2:3), memory)
+        FrontPane.copy_from_mapped!(view(into, 2:3), memory)
         @test into[2] == 1
     finally
         Libc.free(memory)

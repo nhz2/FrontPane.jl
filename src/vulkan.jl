@@ -1,6 +1,6 @@
 # Helpers for calling Vulkan's C API.
 #
-# OpenWindows calls Vulkan through `LibVulkan` (libvulkan.jl): the C
+# FrontPane calls Vulkan through `LibVulkan` (libvulkan.jl): the C
 # structures, constants and one thin `ccall` wrapper per function, with the
 # names of the C API, made from Vulkan's registry. That is plain data and plain calls, which keeps every call something
 # the compiler can resolve ahead of time (`juliac --trim`). They are called
@@ -20,7 +20,7 @@
 # Applications that draw their own scene can use them too; they are public.
 
 """
-    OpenWindows.vulkan_result_name(code) -> String
+    FrontPane.vulkan_result_name(code) -> String
 
 The name of a `VkResult`, such as `"VK_ERROR_DEVICE_LOST"`; the number, for
 the rare ones that are not listed here.
@@ -66,7 +66,7 @@ function _vk_call_name(call, macro_name::String)
 end
 
 """
-    OpenWindows.@vkcheck vkFunction(arguments...) -> VkResult
+    FrontPane.@vkcheck vkFunction(arguments...) -> VkResult
 
 Call a Vulkan function and throw an error that names it if it returns an
 error code. Codes that are not errors, such as `VK_SUBOPTIMAL_KHR`, are
@@ -82,7 +82,7 @@ macro vkcheck(call)
 end
 
 """
-    OpenWindows.@vkout T vkFunction(arguments...) -> T
+    FrontPane.@vkout T vkFunction(arguments...) -> T
 
 Call a Vulkan function that returns something of type `T` through its last
 argument, a pointer, which is left out here. The call is checked like
@@ -132,7 +132,7 @@ function _vk_list(f::F, ::Type{T}, name::String, arguments::Vararg{Any,N}) where
 end
 
 """
-    OpenWindows.@vklist T vkFunction(arguments...) -> Vector{T} or VkChain{T}
+    FrontPane.@vklist T vkFunction(arguments...) -> Vector{T} or VkChain{T}
 
 Call a Vulkan function that fills an array of `T`, leaving out its last two
 arguments, the count and the array. For a structure that `@vkstruct` lays
@@ -176,7 +176,7 @@ const VK_GLOBAL, VK_INSTANCE, VK_DEVICE = LibVulkan.GLOBAL, LibVulkan.INSTANCE, 
 const VK_COMMAND_INDEX = Dict(name => i for (i, name) in enumerate(VK_COMMANDS))
 
 """
-    OpenWindows.VulkanFunctions
+    FrontPane.VulkanFunctions
 
 The Vulkan functions of one window's instance and device, as pointers, which
 every call goes through. Each window has its own, filled in when it opens,
@@ -298,8 +298,8 @@ _vk_clear_depth(depth::Float32, stencil::UInt32 = UInt32(0)) =
     VkClearValue(reinterpret(NTuple{16,UInt8}, (depth, stencil, UInt32(0), UInt32(0))))
 
 """
-    OpenWindows.clear_value(red, green, blue, alpha = 1) -> VkClearValue
-    OpenWindows.clear_value(depth; stencil = 0) -> VkClearValue
+    FrontPane.clear_value(red, green, blue, alpha = 1) -> VkClearValue
+    FrontPane.clear_value(depth; stencil = 0) -> VkClearValue
 
 What an attachment is cleared to, the `clearValue` of a `VkRenderingAttachmentInfo`: a color,
 its four numbers written to the attachment as they are, or a depth and a

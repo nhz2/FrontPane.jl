@@ -94,7 +94,7 @@ end
 # window needs: the code is type-stable, so compiling `open_window` and
 # `submit_commands!` also compiles the branches a headless window does not take
 # (the platform thread, the window system backend, the swapchain). Check with
-#     julia --trace-compile=stderr -e "using OpenWindows; ...open a window..."
+#     julia --trace-compile=stderr -e "using FrontPane; ...open a window..."
 # What that still showed is listed here.
 precompile(_stop_platform, ())
 
@@ -103,6 +103,6 @@ precompile(_stop_platform, ())
         _precompile_workload()
     catch err
         # A machine without a working software renderer can still load the package.
-        @debug "OpenWindows: precompile workload skipped" exception = err
+        @debug "FrontPane: precompile workload skipped" exception = err
     end
 end

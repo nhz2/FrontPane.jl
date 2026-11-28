@@ -1,5 +1,5 @@
 """
-    OpenWindows
+    FrontPane
 
 A small hardware and platform layer for desktop applications that mix a
 custom Vulkan 3D scene with a 2D user interface drawn on top of it.
@@ -18,9 +18,9 @@ custom Vulkan 3D scene with a 2D user interface drawn on top of it.
   default one. Text is drawn and measured one line at a time.
 - [`poll_events!`](@ref) and [`wait_events!`](@ref) fill `window.events` with
   [`Event`](@ref)s. All of this can be called from any task on any thread;
-  the OS-facing work happens on a thread that OpenWindows manages itself.
+  the OS-facing work happens on a thread that FrontPane manages itself.
 """
-module OpenWindows
+module FrontPane
 
 using Artifacts: Artifacts, @artifact_str
 using Base.ScopedValues: ScopedValue
@@ -111,4 +111,4 @@ include("gui/widgets/color_picker.jl")
 include("gui/widgets/scroll.jl")
 include("precompile.jl")
 
-end # module OpenWindows
+end # module FrontPane

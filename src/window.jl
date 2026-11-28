@@ -14,7 +14,7 @@ from other tasks while the window is in use are [`should_close`](@ref),
 
 # The clock
 Every window has a clock: nanoseconds since it was opened, as an `Int64`. All
-times in OpenWindows are on it: `window.time` and `window.dt`, `event.time`,
+times in FrontPane are on it: `window.time` and `window.dt`, `event.time`,
 and the deadlines of [`wait_events!`](@ref) and [`sleep_until`](@ref). An
 on-screen window's clock is real time. A headless window's clock only moves
 when [`feed_time!`](@ref) is called, so a test decides exactly when what
@@ -64,12 +64,12 @@ happens; a wait on it ends when enough time has been fed.
   `window.gui.font`, the default [`Font`](@ref) for [`draw_text!`](@ref).
 
 # Vulkan fields
-These are handles of Vulkan's C API, as `OpenWindows.LibVulkan` declares them,
+These are handles of Vulkan's C API, as `FrontPane.LibVulkan` declares them,
 for applications that draw their own 3D scene (see [`done_drawing!`](@ref)).
 They are valid until the window is closed.
 - `instance::VkInstance`, `physical_device::VkPhysicalDevice`, `device::VkDevice`
-- `queue::VkQueue`, `queue_family_index`: the graphics queue OpenWindows itself
-  submits to. Use it only from the task that owns the window; OpenWindows
+- `queue::VkQueue`, `queue_family_index`: the graphics queue FrontPane itself
+  submits to. Use it only from the task that owns the window; FrontPane
   submits to it only in its own functions, such as `done_drawing!`.
 - `color_format::VkFormat`: the format of the image a frame is drawn to and
   the display shows. It is an sRGB format, so shaders write linear light.
@@ -166,16 +166,16 @@ end
 # drawn by the software renderer, without a keyword passed through it. A keyword wins over a scoped value.
 
 """
-    OpenWindows.HEADLESS
+    FrontPane.HEADLESS
 
 The default of `open_window`'s `headless` keyword, a
 `ScopedValue{Union{Nothing,Bool}}`. Where it is not set, `headless` is `false`.
-With [`OpenWindows.SOFTWARE`](@ref), it makes every window an application
+With [`FrontPane.SOFTWARE`](@ref), it makes every window an application
 opens one that a test can use, with no display and no GPU:
 
 ```julia
 using Base.ScopedValues: @with
-@with OpenWindows.HEADLESS => true OpenWindows.SOFTWARE => true begin
+@with FrontPane.HEADLESS => true FrontPane.SOFTWARE => true begin
     app = MyApp()            # opens its window with `open_window()`
     ...
 end
@@ -184,20 +184,20 @@ end
 const HEADLESS = ScopedValue{Union{Nothing,Bool}}(nothing)
 
 """
-    OpenWindows.SOFTWARE
+    FrontPane.SOFTWARE
 
 The default of `open_window`'s `software` keyword, a
 `ScopedValue{Union{Nothing,Bool}}`. Where it is not set, `software` is `false`.
-See [`OpenWindows.HEADLESS`](@ref).
+See [`FrontPane.HEADLESS`](@ref).
 """
 const SOFTWARE = ScopedValue{Union{Nothing,Bool}}(nothing)
 
 """
-    OpenWindows.FRAME_LIMIT
+    FrontPane.FRAME_LIMIT
 
 The default of `open_window`'s `frame_limit` keyword, a
 `ScopedValue{Union{Nothing,Int}}`. Where it is not set, there is no limit.
-See [`OpenWindows.HEADLESS`](@ref).
+See [`FrontPane.HEADLESS`](@ref).
 """
 const FRAME_LIMIT = ScopedValue{Union{Nothing,Int}}(nothing)
 
@@ -209,7 +209,7 @@ open it with [`open_window(body; kwargs...)`](@ref open_window(::Any)), which
 closes it for you.
 
 # Keyword arguments
-- `title = "OpenWindows"`: the window title.
+- `title = "FrontPane"`: the window title.
 - `size = (1280, 720)`: the requested `(width, height)`. On high-DPI displays
   the OS may scale this; the true size in pixels is `window.size`.
 - `headless = false`: do not create an on-screen window. Everything is drawn to an image that [`screenshot`](@ref)
@@ -217,7 +217,7 @@ closes it for you.
   [`feed_button!`](@ref), [`feed_text!`](@ref), [`feed_motion!`](@ref),
   [`feed_scroll!`](@ref) and [`feed_close!`](@ref). It needs no display.
 - `software = false`: render on the CPU with Lavapipe (it comes with
-  OpenWindows) instead of on a GPU, so no graphics hardware or driver is
+  FrontPane) instead of on a GPU, so no graphics hardware or driver is
   needed. An on-screen window drawn this way has each frame copied to it by
   the CPU, which is much slower than a GPU showing it.
 
@@ -225,7 +225,7 @@ closes it for you.
   both, `headless = true, software = true`: no display and no GPU.
 
   An on-screen window is also drawn this way, with a warning, when no GPU has
-  what OpenWindows needs (see "What every window has" below).
+  what FrontPane needs (see "What every window has" below).
 - `frame_limit = nothing`: after this many calls to [`done_drawing!`](@ref),
   [`should_close`](@ref) turns `true`, so that the application's loop ends.
   For running an application's `main` in a test: `nothing` is no limit.
@@ -243,7 +243,7 @@ closes it for you.
   chain of `VkDeviceCreateInfo`, which is built from them here.
 
   ```julia
-  using OpenWindows: @vkstruct
+  using FrontPane: @vkstruct
   open_window(; device_features = (
       @vkstruct(VkPhysicalDeviceFeatures(samplerAnisotropy = true)),
       @vkstruct(VkPhysicalDeviceVulkan12Features(descriptorIndexing = true)),
@@ -264,7 +264,7 @@ closes it for you.
 
   ```julia
   open_window(; configure_device = (vk, physical_device) -> begin
-      names = OpenWindows.device_extension_names(vk, physical_device)
+      names = FrontPane.device_extension_names(vk, physical_device)
       "VK_EXT_mesh_shader" in names || return nothing
       (extensions = ["VK_EXT_mesh_shader"],
        features = @vkstruct(VkPhysicalDeviceMeshShaderFeaturesEXT(meshShader = true)))
@@ -294,10 +294,10 @@ and they are always on, so an application can count on them:
   `descriptorBindingVariableDescriptorCount`.
 
 The defaults of `headless`, `software` and `frame_limit` can be changed for a
-scope, with [`OpenWindows.HEADLESS`](@ref), [`OpenWindows.SOFTWARE`](@ref) and
-[`OpenWindows.FRAME_LIMIT`](@ref). A keyword wins over a scoped value.
+scope, with [`FrontPane.HEADLESS`](@ref), [`FrontPane.SOFTWARE`](@ref) and
+[`FrontPane.FRAME_LIMIT`](@ref). A keyword wins over a scoped value.
 """
-function open_window(; title::String = "OpenWindows",
+function open_window(; title::String = "FrontPane",
                      size::Tuple{Integer,Integer} = (1280, 720),
                      headless::Bool = something(HEADLESS[], false),
                      software::Bool = something(SOFTWARE[], false),
@@ -462,7 +462,7 @@ function _open_window(title::String, width::Int, height::Int, headless::Bool, so
 end
 
 @noinline function _warn_software_fallback(seen::Vector{String})
-    message = "OpenWindows: no graphics device has what OpenWindows needs, so this window is drawn " *
+    message = "FrontPane: no graphics device has what FrontPane needs, so this window is drawn " *
               "on the CPU with the software renderer, which is much slower."
     Sys.isapple() && (message *= " On macOS, MoltenVK gives a GPU bufferDeviceAddress only from macOS 13 on.")
     @warn message devices = join(seen, "; ")
@@ -1635,7 +1635,7 @@ how they start, and how they end. This is Vulkan's `vkCmdBeginRendering`;
 there are no render pass or framebuffer objects.
 
 ```julia
-using OpenWindows: @vkstruct, clear_value
+using FrontPane: @vkstruct, clear_value
 begin_pass!(commands, @vkstruct VkRenderingInfo(
     renderArea = VkRect2D(VkOffset2D(0, 0), VkExtent2D(commands.width, commands.height)), layerCount = 1,
     pColorAttachments = VkRenderingAttachmentInfo(imageView = commands.view,

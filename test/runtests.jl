@@ -1,18 +1,18 @@
-using OpenWindows
+using FrontPane
 using Artifacts: artifact_hash, artifact_path
 using Colors
 using Colors: N0f8
 using Logging
 using Test
-using OpenWindows.LibVulkan
+using FrontPane.LibVulkan
 using Base.ScopedValues: @with
-using OpenWindows: @vkout, @vkstruct, @vkcheck, @vklist, VkChain, VkView, VkCView, clear_value
+using FrontPane: @vkout, @vkstruct, @vkcheck, @vklist, VkChain, VkView, VkCView, clear_value
 
-# Set OPENWINDOWS_TEST_VALIDATION=true to run everything under the Vulkan
+# Set FRONTPANE_TEST_VALIDATION=true to run everything under the Vulkan
 # validation layers (they must be installed) and fail on anything they report.
-# Set OPENWINDOWS_TEST_DISPLAY=true to also open real windows.
-get(ENV, "OPENWINDOWS_TEST_MAIN_THREAD_DRIVER", "false") == "true" && (OpenWindows.MAIN_THREAD_DRIVER[] = true)
-const VALIDATION = get(ENV, "OPENWINDOWS_TEST_VALIDATION", "false") == "true"
+# Set FRONTPANE_TEST_DISPLAY=true to also open real windows.
+get(ENV, "FRONTPANE_TEST_MAIN_THREAD_DRIVER", "false") == "true" && (FrontPane.MAIN_THREAD_DRIVER[] = true)
+const VALIDATION = get(ENV, "FRONTPANE_TEST_VALIDATION", "false") == "true"
 
 struct CountingLogger <: AbstractLogger
     parent::AbstractLogger
@@ -29,7 +29,7 @@ include("helpers.jl")
 
 logger = CountingLogger(current_logger(), String[])
 with_logger(logger) do
-    @testset "OpenWindows" begin
+    @testset "FrontPane" begin
         include("namespaced_enum.jl")
         include("events.jl")
         include("vkchain.jl")
@@ -42,7 +42,7 @@ with_logger(logger) do
         include("drawing.jl")
         include("text.jl")
         include("widgets.jl")
-        get(ENV, "OPENWINDOWS_TEST_DISPLAY", "false") == "true" && include("onscreen.jl")
+        get(ENV, "FRONTPANE_TEST_DISPLAY", "false") == "true" && include("onscreen.jl")
     end
 end
 @testset "no warnings or errors were logged" begin

@@ -66,7 +66,7 @@ const RAWMOUSE_LAST_X = RAWINPUTHEADER_SIZE + 12
 const RAWMOUSE_LAST_Y = RAWINPUTHEADER_SIZE + 16
 const RAWINPUT_BUFFER = 64
 
-# Scan codes of the keys OpenWindows knows: the number the keyboard itself
+# Scan codes of the keys FrontPane knows: the number the keyboard itself
 # gives a key, plus 0x100 for the keys that are marked "extended".
 const WIN32_KEYS = Pair{Int,Button}[
     # The main block has the numbers that Linux took over as its key codes.
@@ -167,7 +167,7 @@ function _start_backend(::Type{Win32Backend}, platform::Platform)
         ccall((:SetProcessDPIAware, user32), Cint, ())
     end
     instance = ccall((:GetModuleHandleW, kernel32), Ptr{Cvoid}, (Ptr{Cvoid},), C_NULL)
-    class = _wide("OpenWindows")
+    class = _wide("FrontPane")
     procedure = @cfunction(_win32_procedure, Int, (HWND, UInt32, UInt, Int))
     class_converted = Base.cconvert(Ptr{UInt16}, class)
     registered = GC.@preserve class_converted begin

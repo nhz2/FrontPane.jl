@@ -1,15 +1,15 @@
 """
-    OpenWindows.LibVulkan
+    FrontPane.LibVulkan
 
 Vulkan's C API in Julia, with the names of the C header: its structures,
 enumerations, constants and functions. It is made from Vulkan's registry
-(`vk.xml` from Vulkan-Headers) when OpenWindows is precompiled.
+(`vk.xml` from Vulkan-Headers) when FrontPane is precompiled.
 
 A function takes, before its C arguments, the window whose driver the call
-goes to (see [`OpenWindows.VulkanFunctions`](@ref)):
+goes to (see [`FrontPane.VulkanFunctions`](@ref)):
 
 ```julia
-using OpenWindows.LibVulkan
+using FrontPane.LibVulkan
 vkCmdDraw(window, command_buffer, 3, 1, 0, 0)
 ```
 
@@ -27,8 +27,8 @@ Its types come in four kinds:
   ordinary Julia structs with the layout of the C ones.
 - **Structures that point at things or are chained**, such as
   `VkBufferCreateInfo`: an abstract type with the name of the structure, and
-  no instances. Vulkan reads them from memory that OpenWindows lays out (see
-  `OpenWindows.VkChain`); [`LibVulkan.members`](@ref) describes that layout.
+  no instances. Vulkan reads them from memory that FrontPane lays out (see
+  `FrontPane.VkChain`); [`LibVulkan.members`](@ref) describes that layout.
 
 Unions hold their bytes in a field `data` and are read as any of their members
 (`value.color`); they are made from a value of any of their members' types,
@@ -64,7 +64,7 @@ Base.show(io::IO, h::VkHandle) = print(io, nameof(typeof(h)), "(", getfield(h, :
 The supertype of the structures that point at other memory or are chained
 through `pNext`. They are abstract types with no instances, named as in C:
 their layout is described by [`LibVulkan.members`](@ref) and
-[`LibVulkan.layout`](@ref), and their bytes live in an `OpenWindows.VkChain`.
+[`LibVulkan.layout`](@ref), and their bytes live in a `FrontPane.VkChain`.
 """
 abstract type VkStructure end
 
@@ -168,7 +168,7 @@ end
 # The registry is the Vulkan_Headers artifact (see Artifacts.toml), the
 # archive Vulkan_Headers_jll is built from. That package is not used: it has
 # nothing but files, and it would bring Pkg, and with it libcurl, libgit2 and
-# OpenSSL, into every program built with OpenWindows.
+# OpenSSL, into every program built with FrontPane.
 const REGISTRY = let registry = joinpath(artifact"Vulkan_Headers", "share", "vulkan", "registry")
     [joinpath(registry, "vk.xml"), joinpath(registry, "video.xml")]
 end

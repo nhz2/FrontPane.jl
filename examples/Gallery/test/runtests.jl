@@ -3,13 +3,13 @@
 
 using Gallery
 using Gallery: App, State, step!
-using OpenWindows
+using FrontPane
 using Colors
 using Test
 using Base.ScopedValues: @with
 
 # Every window the gallery opens, the second one too, is headless.
-@with OpenWindows.HEADLESS => true OpenWindows.SOFTWARE => true @testset "Gallery" begin
+@with FrontPane.HEADLESS => true FrontPane.SOFTWARE => true @testset "Gallery" begin
     window = open_window(; size = (1000, 700))
     app = App(window)
     state = app.state
@@ -135,6 +135,6 @@ using Base.ScopedValues: @with
 
     @testset "the program" begin
         # The whole thing, as `main` runs it, for a few frames.
-        @test (@with OpenWindows.FRAME_LIMIT => 5 Gallery.main()) == 0
+        @test (@with FrontPane.FRAME_LIMIT => 5 Gallery.main()) == 0
     end
 end

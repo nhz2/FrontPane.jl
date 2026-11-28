@@ -23,7 +23,7 @@
 #
 # Adding a widget, say `thing!` (`widgets/button.jl` is the simplest to copy):
 #
-# 1. A file `widgets/thing.jl`, included in `OpenWindows.jl` after the other
+# 1. A file `widgets/thing.jl`, included in `FrontPane.jl` after the other
 #    widgets, with `thing!` and `use_thing!` added to the exports there.
 # 2. `thing!(window, id::ID, rect::Rect, ...)` calls `_check_drawing`, turns
 #    `rect` into pixels with `pixel_rect`, and calls `_interact!`, which claims
@@ -225,7 +225,7 @@ end
 # - while `gui.popup == id`, sets `gui.popup_seen = true` and draws the popup
 #   in an overlay (`push_overlay!`), reading its state back with a type
 #   assertion: `state = gui.popup_state::MyPopup`;
-# - gives the parts of the popup IDs of OpenWindows's own, `ID(k, n, 0, _POPUP)`,
+# - gives the parts of the popup IDs of FrontPane's own, `ID(k, n, 0, _POPUP)`,
 #   with `n` a number of the widget's own (the color picker's is 0), so that
 #   they never equal the parts of another widget's popup;
 # - closes it with `_close_popup!`, and then does not draw it in that frame:

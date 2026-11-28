@@ -1,7 +1,7 @@
 # Reading Vulkan's registry (vk.xml, and video.xml for the video codecs'
 # types) and defining from it, in the module this is included in, what the C
 # header `vulkan.h` declares: the types, enumerations and constants, and the
-# functions with what they take and return. This runs when OpenWindows is
+# functions with what they take and return. This runs when FrontPane is
 # precompiled, not when it is loaded.
 #
 # Only what the API `vulkan` has is defined: the registry also describes
@@ -317,7 +317,7 @@ function _define_scalars!(g::Generator)
             T = _basetype(t)
             T === nothing || T === Cvoid || _define!(g, name, :(const $(Symbol(name)) = $T))
         elseif category == "handle"
-            # Every handle is pointer-sized: OpenWindows is for 64-bit systems.
+            # Every handle is pointer-sized: FrontPane is for 64-bit systems.
             H = Symbol(name)
             _define!(g, name, :(struct $H <: VkHandle
                 handle::Ptr{Cvoid}

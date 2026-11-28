@@ -1,4 +1,4 @@
-# The Vulkan drivers that come with OpenWindows.
+# The Vulkan drivers that come with FrontPane.
 #
 # - Lavapipe, Mesa's software renderer, is what `software = true` draws with:
 #   headless windows, tests and precompile workloads need no GPU.
@@ -9,7 +9,7 @@
 # without those packages. The headless build of Lavapipe links against no
 # window-system libraries.
 #
-# No Vulkan loader comes with OpenWindows. Where one of these drivers is all an
+# No Vulkan loader comes with FrontPane. Where one of these drivers is all an
 # instance needs, it is called directly, without a loader: its own
 # `vk_icdGetInstanceProcAddr` is the instance's `vkGetInstanceProcAddr` (see
 # "Which driver a call goes to" in vulkan.jl). Where the system has a loader
@@ -228,6 +228,6 @@ end
 
 # Why there is no instance, when `_driver` found nothing.
 _no_driver_reason(software::Bool) =
-    software ? "Lavapipe, the software renderer that comes with OpenWindows, could not be loaded" :
-    Sys.isapple() ? "MoltenVK, which comes with OpenWindows, could not be loaded" :
+    software ? "Lavapipe, the software renderer that comes with FrontPane, could not be loaded" :
+    Sys.isapple() ? "MoltenVK, which comes with FrontPane, could not be loaded" :
     "this system has no Vulkan loader (" * join(SYSTEM_LOADER_NAMES, ", ") * "), which comes with a GPU driver"

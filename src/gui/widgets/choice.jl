@@ -12,7 +12,7 @@ Use it to pick one of a few alternatives that are all worth seeing at once.
 `format` turns an option into the text shown for it.
 
 `name` says what the choice is for, as a [`label!`](@ref) beside it says it
-to the eye. It is for screen readers, which OpenWindows does not support yet.
+to the eye. It is for screen readers, which FrontPane does not support yet.
 
 ```julia
 mode = choice!(window, ID(VIEW, 2), rect, mode, (:orbit, :pan, :zoom); name = "Mode")

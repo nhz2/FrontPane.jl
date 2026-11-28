@@ -8,7 +8,7 @@ const HAN = string(Char(0x4e2d))     # the CJK ideograph "middle", which no Deja
 # have nothing to draw. What face a space takes shows in a neutral character
 # after it, which stays in that face.
 faces_of(font, text) =
-    (out = Int[]; OpenWindows.layout_text((face, glyph, pen, _...) -> push!(out, face),
+    (out = Int[]; FrontPane.layout_text((face, glyph, pen, _...) -> push!(out, face),
                                           font, text, Int32(64 * 20)); out)
 
 @testset "measuring text" begin
@@ -24,7 +24,7 @@ faces_of(font, text) =
     # They scale with the size, each rounded up by less than a pixel, or down
     # by less than a tenth of one.
     @test 2 * width - 5 <= measure_text(font, "Hello"; size = 40)[1] <= 2 * width + 1
-    whole = OpenWindows._whole_pixels
+    whole = FrontPane._whole_pixels
     @test whole.((0, 64, 70, 71, 127, 128, -32, -57, -58, -64), 64) == (0, 1, 1, 2, 2, 2, 0, 0, -1, -1)
     # Kerning pulls some pairs together.
     a, v = measure_text(font, "A"; size = 40)[1], measure_text(font, "V"; size = 40)[1]
@@ -45,7 +45,7 @@ end
     # face's missing glyph.
     @test measure_text(font, String(UInt8[0xff]); size = 20)[1] == missing_box
     glyphs = UInt32[]
-    OpenWindows.layout_text((face, glyph, pen, _...) -> push!(glyphs, glyph), font,
+    FrontPane.layout_text((face, glyph, pen, _...) -> push!(glyphs, glyph), font,
                             "a$(HAN)" * String(UInt8[0xff]), Int32(64 * 20))
     @test glyphs[1] != 0 && glyphs[2:3] == [0, 0]
     @test faces_of(Font(Font(dejavu("DejaVuSans-ExtraLight")), font), HAN) == [1]
@@ -66,7 +66,7 @@ end
     # space or line break, a tab, or another control character.
     glyphs = UInt32[]
     text = string("a\r\nb\tc\0d", Char(0x2028))
-    OpenWindows.layout_text((face, glyph, _...) -> push!(glyphs, glyph), font, text, Int32(64 * 20))
+    FrontPane.layout_text((face, glyph, _...) -> push!(glyphs, glyph), font, text, Int32(64 * 20))
     @test length(glyphs) == 4
     # A line break is a space in the face of the text before it.
     @test faces_of(Font(Font(dejavu("DejaVuSans-ExtraLight")), font), "$(ESH)\na") == [2, 1]
@@ -103,7 +103,7 @@ end
     # Private-use characters follow the order of the faces: both have U+F400.
     @test faces_of(font, string(ESH, Char(0xf400))) == [2, 1]
     @test faces_of(font, string(ESH, Char(0xf0000))) == [2, 1]               # neither has it: a box
-    @test OpenWindows._neutral(Char(0x10fffd)) == OpenWindows._neutral(Char(0xe000)) == false
+    @test FrontPane._neutral(Char(0x10fffd)) == FrontPane._neutral(Char(0xe000)) == false
     @test faces_of(font, ", $(ESH)") == [1, 2]                   # nothing before: the first face
     @test faces_of(font, "a $(ESH)") == [1, 2]
     # Combining marks stay with the letter they are on, if its face has them.
@@ -123,7 +123,7 @@ end
 @testset "pen positions" begin
     font = DEJAVU_SANS
     key = Int32(64 * 20)
-    pens(text) = OpenWindows.text_pens!(Float64[9.0], font, text, key)
+    pens(text) = FrontPane.text_pens!(Float64[9.0], font, text, key)
     m(text) = measure_text(font, text; size = 20)[1]
     @test pens("") == [0]
     # One for every character, then the width.
@@ -146,8 +146,8 @@ end
     # The same pens as the letters `layout_text` places: a letter's bitmap is
     # where its box is from the pen.
     origins = Int[]
-    OpenWindows.layout_text(font, "AVa b", key) do face, glyph, x, y, w, h
-        push!(origins, x - OpenWindows._glyph_box(font.faces[face], glyph, Int64(key))[1])
+    FrontPane.layout_text(font, "AVa b", key) do face, glyph, x, y, w, h
+        push!(origins, x - FrontPane._glyph_box(font.faces[face], glyph, Int64(key))[1])
     end
     @test origins == pens("AVa b")[[1, 2, 3, 5]]
 end

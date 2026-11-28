@@ -1,5 +1,5 @@
 ================================================================================
-                  VULKAN'S TYPE SYSTEM IN OPENWINDOWS.JL
+                   VULKAN'S TYPE SYSTEM IN FRONTPANE.JL
          How C's structures, handles and pointers are laid out from Julia
 ================================================================================
 
@@ -24,9 +24,9 @@ Contents
 1. OVERVIEW
 ================================================================================
 
-OpenWindows calls Vulkan through two pieces:
+FrontPane calls Vulkan through two pieces:
 
-  - LibVulkan, generated from the Vulkan registry when OpenWindows is
+  - LibVulkan, generated from the Vulkan registry when FrontPane is
     precompiled. It defines a type for every handle, structure and union, an
     integer type and constants for every enumeration and set of flags, and a
     method for every command. Structures that hold pointers
@@ -123,7 +123,7 @@ Julia:
 
 On x86-64 (SysV and Win64) and AArch64, a struct with one pointer-sized field
 is passed exactly like the pointer, so ccall with VkBuffer as an argument
-type follows C's ABI. OpenWindows supports only 64-bit systems.
+type follows C's ABI. FrontPane supports only 64-bit systems.
 
       VkFence(C_NULL)           -> a null handle
       isnull(fence)             -> whether the handle is null
@@ -663,7 +663,7 @@ All of these are in the docstrings:
                                that can wait
          │
          ▼
-    the FFI, in OpenWindows                   (src/vkchain.jl)
+    the FFI, in FrontPane                   (src/vkchain.jl)
          @vkstruct     reads members and extends while expanding: names, sType, links
          _vk_write!    @generated from members: literal offsets, counts, checks
          VkChain       cconvert and unsafe_convert: the BigFloat pair

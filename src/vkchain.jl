@@ -35,7 +35,7 @@ _vk_size(::Type{T}) where {T} = sizeof(T)
 _vk_align(::Type{T}) where {T} = Base.datatype_alignment(T)
 
 """
-    OpenWindows.VkChain{H}
+    FrontPane.VkChain{H}
 
 Vulkan structures of type `H` (a `LibVulkan.VkStructure`, such as
 `VkBufferCreateInfo`), with everything they point at and every structure
@@ -84,7 +84,7 @@ struct VkChain{H}
 end
 
 """
-    OpenWindows.VkView{T}
+    FrontPane.VkView{T}
 
 One structure of type `T` inside a [`VkChain`](@ref): a member held by value,
 an element, or a structure chained through `pNext`. It reads and writes like
@@ -717,7 +717,7 @@ end
 # --- Structures in C's memory.
 
 """
-    OpenWindows.VkCView{T}(p::Ptr)
+    FrontPane.VkCView{T}(p::Ptr)
 
 A structure of type `T` (a `LibVulkan.VkStructure`) in memory that C owns,
 such as the callback data a debug messenger's callback is given. It reads
@@ -918,7 +918,7 @@ function _vk_bits(::Type{T}, name::Symbol, value, shift::Int, width::Int) where 
 end
 
 """
-    OpenWindows.@vkstruct VkStructure(field = value, ...)
+    FrontPane.@vkstruct VkStructure(field = value, ...)
 
 Make a Vulkan structure from the fields that matter. Every field that is not
 given is zero (a null pointer, `VK_FALSE`, no flags), `sType` is filled in,

@@ -1,7 +1,7 @@
 # The platform: the one place that talks to the window system.
 #
 # Window systems want every window and event call to come from one particular
-# OS thread, and Julia tasks do not stay on one. OpenWindows therefore keeps
+# OS thread, and Julia tasks do not stay on one. FrontPane therefore keeps
 # all of that work on a thread it controls, turns what the OS reports into
 # `Event`s in an `Inbox`, and executes the few requests (create / destroy a
 # window, create its surface) that other threads send. Nothing outside this
@@ -11,7 +11,7 @@
 # use them:
 #
 # - Windows ties a window to the thread that created it, and a Julia task does
-#   not stay on one thread. There OpenWindows starts a native thread of its
+#   not stay on one thread. There FrontPane starts a native thread of its
 #   own that sleeps in the window system. Julia never schedules tasks on it,
 #   so it can block for as long as it likes.
 #
@@ -113,7 +113,7 @@ mutable struct Request
 end
 
 """
-    OpenWindows.PlatformError
+    FrontPane.PlatformError
 
 Thrown when the code that talks to the window system fails in a way it does
 not expect. `context` says what was going on and `cause` is the original
@@ -248,7 +248,7 @@ function _execute!(platform::Platform, request::Request)
         if err isa ErrorException
             request.error = _message(err)
         else
-            request.error, request.cause = "internal error in the OpenWindows platform code", err
+            request.error, request.cause = "internal error in the FrontPane platform code", err
         end
     end
     _notify!(request.done)
@@ -428,7 +428,7 @@ function _platform_thread_entry(arg::Ptr{Cvoid})::Ptr{Cvoid}
     try
         _platform_thread_main(platform)
     catch err
-        platform.error, platform.cause = "the OpenWindows platform thread failed", err
+        platform.error, platform.cause = "the FrontPane platform thread failed", err
         @atomic platform.state = :failed
     end
     _notify!(platform.started)
@@ -447,7 +447,7 @@ function _spawn_native_thread(entry::Ptr{Cvoid}, platform::Platform)
         handle = ccall((:CreateThread, "kernel32"), Ptr{Cvoid},
                        (Ptr{Cvoid}, Csize_t, Ptr{Cvoid}, Any, UInt32, Ptr{UInt32}),
                        C_NULL, 8 << 20, entry, platform, 0x00010000, C_NULL)
-        handle == C_NULL && error("could not start the OpenWindows platform thread")
+        handle == C_NULL && error("could not start the FrontPane platform thread")
         ccall((:CloseHandle, "kernel32"), Cint, (Ptr{Cvoid},), handle)
     else
         thread = Ref{UInt}(0)
@@ -652,7 +652,7 @@ function _backend_type()
     elseif Sys.isapple()
         return CocoaBackend
     else
-        error("OpenWindows has no support for this operating system's window system")
+        error("FrontPane has no support for this operating system's window system")
     end
 end
 
@@ -687,7 +687,7 @@ function _platform()
             atexit(_stop_platform)
         end
         state = @atomic platform.state
-        state === :stopped && error("the OpenWindows window system has shut down")
+        state === :stopped && error("the FrontPane window system has shut down")
         state === :running || @invoke _raise(platform.error::String, platform.cause::Any)
         return platform
     end
@@ -809,7 +809,7 @@ function _copy_from_c!(destination::AbstractArray{T}, source::Ptr) where {T}
 end
 
 """
-    OpenWindows.copy_to_mapped!(mapped::Ptr, data::AbstractArray{T}; offset = 0) -> mapped
+    FrontPane.copy_to_mapped!(mapped::Ptr, data::AbstractArray{T}; offset = 0) -> mapped
 
 Copy `data`, an array of plain data such as `Float32`s or isbits structs, to
 memory that Vulkan has mapped (`vkMapMemory`), `offset` bytes from `mapped`.
@@ -832,7 +832,7 @@ function copy_to_mapped!(mapped::Ptr, data::AbstractArray{T}; offset::Integer = 
 end
 
 """
-    OpenWindows.copy_from_mapped!(data::AbstractArray{T}, mapped::Ptr; offset = 0) -> data
+    FrontPane.copy_from_mapped!(data::AbstractArray{T}, mapped::Ptr; offset = 0) -> data
 
 Fill `data`, an array of plain data, from memory that Vulkan has mapped,
 `offset` bytes from `mapped`: what the GPU wrote, once it is done (after its
