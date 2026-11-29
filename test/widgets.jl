@@ -5,7 +5,7 @@
 function gui_frame(body, window)
     begin_drawing!(window)
     result = body()
-    done_drawing!(window)
+    end_drawing!(window)
     return result
 end
 
@@ -30,7 +30,7 @@ placed(window, x, y, size::Tuple) = placed(window, x, y, size...)
     begin_drawing!(window)
     @test draw_rect!(window, PixelRect(10, 10, 40, 20), colorant"white"; radius = 8) === window
     draw_rect!(window, PixelRect(2.4, 2.6, 4, 4), colorant"red")       # no radius, snapped to pixels
-    done_drawing!(window)
+    end_drawing!(window)
     image = screenshot(window)
     black, white = RGBA{N0f8}(0, 0, 0, 1), RGBA{N0f8}(1, 1, 1, 1)
     @test all(==(white), image[19:22, 11:50])                     # full width through the middle
@@ -43,7 +43,7 @@ placed(window, x, y, size::Tuple) = placed(window, x, y, size...)
     # A radius larger than fits is limited to a half circle.
     begin_drawing!(window)
     draw_rect!(window, PixelRect(10, 10, 40, 20), colorant"white"; radius = 500)
-    done_drawing!(window)
+    end_drawing!(window)
     image = screenshot(window)
     @test image[20, 11] != black && image[11, 11] == black && all(==(white), image[11:30, 21:40])
     close(window)
@@ -114,10 +114,10 @@ end
     @test_throws ArgumentError begin_scroll!(window, ID(1), rect, 0)
     button!(window, ID(1, 1), rect, "d")
     button!(window, ID(0), rect, "e")               # all zeros is an ID like any other
-    done_drawing!(window)
+    end_drawing!(window)
     begin_drawing!(window)                      # the next frame starts afresh
     button!(window, ID(1), rect, "a")
-    done_drawing!(window)
+    end_drawing!(window)
     close(window)
 end
 
@@ -163,7 +163,7 @@ end
     @test_throws MethodError begin_scroll!(window, ID(3), fixed, 0)
     @test_throws MethodError draw_rect!(window, Rect(0, 0, 1, 1), colorant"white")
     @test_throws MethodError push_clip!(window, Rect(0, 0, 1, 1))
-    done_drawing!(window)
+    end_drawing!(window)
     close(window)
 
     # Neighbors share their edge whatever the window size: no gaps, no overlap.
@@ -990,7 +990,7 @@ end
     # The keywords are checked, and it needs a frame.
     begin_drawing!(window)
     @test_throws ArgumentError selectable_label!(window, ID(2), rect, "x"; align = :middle)
-    done_drawing!(window)
+    end_drawing!(window)
     @test_throws ArgumentError selectable_label!(window, ID(2), rect, "x")
     close(window)
 end
@@ -1229,9 +1229,9 @@ end
     @test_throws "push_clip!" end_scroll!(window)
     begin_drawing!(window)
     begin_scroll!(window, ID(1), area, 0)
-    @test_throws "begin_scroll!" done_drawing!(window)
+    @test_throws "begin_scroll!" end_drawing!(window)
     begin_drawing!(window)
-    done_drawing!(window)
+    end_drawing!(window)
     close(window)
 end
 
@@ -1300,7 +1300,7 @@ end
         background!(window, panel)
         text = text_field!(window, ID(1), field, text)
         answer = ask()
-        done_drawing!(window)
+        end_drawing!(window)
         return answer
     end
     keys() = (pressed(window, Buttons.key_space), pressed(window, Buttons.key_escape))
@@ -1410,7 +1410,7 @@ end
         name = text_field!(window, ID(2), placed(window, 10, 40, 80, 20), name)
         # Half of this one is out of the window.
         corner = button!(window, ID(3), placed(window, 180, 70, 40, 20), "Corner")
-        done_drawing!(window)
+        end_drawing!(window)
         return clicked, corner
     end
     @test_throws "could be seen in the last frame" feed_click!(window, ID(1))   # nothing drawn yet
@@ -1460,7 +1460,7 @@ end
         button!(window, ID(9), placed(window, 50, 50, 100, 50), "Over")
         name = text_field!(window, FIELD, placed(window, 0, 60, 40, 20), name)    # in FILES
         cover && drop_target!(window, ID(6), placed(window, 0, 0, 200, 100))
-        done_drawing!(window)
+        end_drawing!(window)
         return (; files, text, both)
     end
     untouched(target) = !target.hovering && isempty(target.drops)
@@ -1472,7 +1472,7 @@ end
     button!(window, ID(7), Rect(0, 0, 1, 1), "")
     drop_target!(window, ID(7), Rect(0, 0, 1, 1))
     @test_throws "two drop targets" drop_target!(window, ID(7), Rect(0, 0, 1, 1))
-    done_drawing!(window)
+    end_drawing!(window)
     frame()
 
     # While something is dragged over the window, the target under it that
@@ -1553,13 +1553,13 @@ end
     feed_drag!(window)
 
     # While the mouse is locked, nothing is dropped.
-    begin_drawing!(window); lock_mouse!(window, true); done_drawing!(window)
+    begin_drawing!(window); lock_mouse!(window, true); end_drawing!(window)
     frame()
     feed_drag!(window, 30, 30; paths = true)
     @test !frame().files.hovering
     feed_drop!(window, ["/x"], 20, 20)
     @test untouched(frame().files)
-    begin_drawing!(window); lock_mouse!(window, false); done_drawing!(window)
+    begin_drawing!(window); lock_mouse!(window, false); end_drawing!(window)
     frame()
     feed_drop!(window, ["/y"], 20, 20)
     @test paths_of(frame().files) == [["/y"]]
@@ -1616,7 +1616,7 @@ end
         background!(window, panel)
         clicked = button!(window, ID(1), placed(window, 10, 10, 80, 20), "Go")
         answer = ask()
-        done_drawing!(window)
+        end_drawing!(window)
         return answer
     end
     moved() = frame(() -> mouse_moved(window))
@@ -1706,7 +1706,7 @@ end
         button!(window, ID(1), placed(window, 10, 10, 80, 20), "Go")
         level = slider!(window, ID(2), placed(window, 10, 40, 80, 20), level, 0:3)
         answer = ask()
-        done_drawing!(window)
+        end_drawing!(window)
         return answer
     end
     frame()
@@ -1736,7 +1736,7 @@ end
         draw_picker && (color = color_picker!(window, ID(1), placed(window, 10, 10, 100, 24), color))
         # Drawn after the picker, where its popup opens.
         button!(window, ID(2), placed(window, 10, 40, 300, 270), "Under") && (clicks += 1)
-        done_drawing!(window)
+        end_drawing!(window)
         return answer
     end
     part(id) = Dict(region[1] => region[2] for region in window.gui.regions)[id]
@@ -1836,7 +1836,7 @@ end
     begin_drawing!(window)
     @test color_picker!(window, ID(1), placed(window, 10, 10, 100, 24), RGBA(1, 0, 0, 0.5)) ===
           RGBA{Float32}(1, 0, 0, 0.5)
-    done_drawing!(window)
+    end_drawing!(window)
     close(window)
 
     @test _parse_hex("#3399CC") == _parse_hex("3399cc") == RGB{Float32}(0.2, 0.6, 0.8)
@@ -1864,7 +1864,7 @@ end
     band!(50, 80, yellow)
     pop_overlay!(window)
     band!(0, 80, red; y1 = 40)              # the frame's, drawn last but under all
-    done_drawing!(window)
+    end_drawing!(window)
     image = screenshot(window)
     at(x, y = 10) = image[y + 1, x + 1]
     @test close_to(at(10), green) && close_to(at(30), blue) && close_to(at(45), blue)
@@ -1882,7 +1882,7 @@ end
     pop_overlay!(window)
     band!(0, 80, red; y0 = 20, y1 = 40)
     pop_clip!(window)
-    done_drawing!(window)
+    end_drawing!(window)
     image = screenshot(window)
     @test close_to(at(70), green) && close_to(at(5, 30), red) && close_to(at(70, 30), RGB(0, 0, 0))
 
@@ -1894,7 +1894,7 @@ end
     pop_overlay!(window)
     band!(0, 80, red)
     draw_image!(window, fill(RGB(1, 1, 0), 4, 4), 40, 2)
-    done_drawing!(window)
+    end_drawing!(window)
     image = screenshot(window)
     @test close_to(at(3, 3), red) && close_to(at(21, 3), green) && close_to(at(41, 3), yellow)
 
@@ -1906,7 +1906,7 @@ end
         button!(window, ID(1), placed(window, 0, 0, 40, 40), "Over") && push!(clicked, 1)
         pop_overlay!(window)
         button!(window, ID(2), placed(window, 0, 0, 80, 40), "Under") && push!(clicked, 2)
-        done_drawing!(window)
+        end_drawing!(window)
     end
     frame()
     feed_motion!(window, 20, 20); frame()
@@ -1919,9 +1919,9 @@ end
     begin_drawing!(window)
     @test_throws ArgumentError pop_overlay!(window)
     push_overlay!(window)
-    @test_throws ArgumentError done_drawing!(window)
+    @test_throws ArgumentError end_drawing!(window)
     begin_drawing!(window)                  # the next frame starts afresh
-    done_drawing!(window)
+    end_drawing!(window)
     close(window)
 end
 
@@ -1948,7 +1948,7 @@ end
                 end
             end
         end
-        done_drawing!(window)
+        end_drawing!(window)
     end
     # Only a widget seen in the last frame can be used.
     @test_throws ArgumentError use_button!(window, ID(1))

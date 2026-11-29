@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- `done_drawing!` is now `end_drawing!`, to pair with `begin_drawing!` as
+  `end_pass!` does with `begin_pass!` and `end_scroll!` with `begin_scroll!`.
 - A rectangle in pixels is now a `PixelRect`, and `Rect` is one relative to
   the window, in fractions of its width and height. They were both `Rect`.
   The drawing functions (`draw_rect!`, `push_clip!`, `draw_image!`,

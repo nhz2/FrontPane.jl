@@ -1,7 +1,7 @@
 # Vulkan setup and the per-frame rendering path.
 #
 # A frame is made in two halves. `begin_commands!` gets the image to draw to and
-# starts the frame's command buffer; the application, or `done_drawing!` for
+# starts the frame's command buffer; the application, or `end_drawing!` for
 # one that only has an interface, records its render passes into it;
 # `submit_commands!` hands the frame to the GPU and to the display's queue, waits
 # for the GPU to finish drawing it, however long that takes, and then, where
@@ -1642,7 +1642,7 @@ end
 function _read_pixels(w)
     target = w.target
     (target === nothing || !target.rendered) && error(
-        "nothing has been drawn yet; call `done_drawing!` before `screenshot`")
+        "nothing has been drawn yet; call `end_drawing!` before `screenshot`")
     w.pending == 0 || error("a frame is being recorded; call `submit_commands!` before `screenshot`")
     g = w.graphics
     @vkcheck vkDeviceWaitIdle(g, g.device)   # the frame to read, and every slot, is finished

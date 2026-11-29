@@ -7,11 +7,11 @@ custom Vulkan 3D scene with a 2D user interface drawn on top of it.
 - [`open_window`](@ref) opens a window with Vulkan ready to use, or a headless
   software-rendered one for tests. `close(window)` releases it.
 - [`begin_drawing!`](@ref), [`append_texture!`](@ref), [`push_clip!`](@ref),
-  [`draw_tri!`](@ref), [`pop_clip!`](@ref) and [`done_drawing!`](@ref) draw
+  [`draw_tri!`](@ref), [`pop_clip!`](@ref) and [`end_drawing!`](@ref) draw
   textured, colored triangles.
 - [`begin_commands!`](@ref), [`begin_pass!`](@ref), [`draw_gui!`](@ref),
   [`end_pass!`](@ref) and [`submit_commands!`](@ref) take the place of
-  `done_drawing!` in an application that records Vulkan commands of its own:
+  `end_drawing!` in an application that records Vulkan commands of its own:
   a 3D scene under the interface, or any render passes it likes.
 - [`draw_text!`](@ref) draws text with a [`Font`](@ref), and
   [`measure_text`](@ref) measures it from the font alone; each window has a
@@ -40,7 +40,7 @@ using .LibVulkan
 
 const FT = FreeType
 
-export open_window, begin_drawing!, done_drawing!, Commands, begin_commands!, begin_pass!, draw_gui!,
+export open_window, begin_drawing!, end_drawing!, Commands, begin_commands!, begin_pass!, draw_gui!,
        end_pass!, submit_commands!, append_texture!, draw_image!, push_clip!,
        pop_clip!,
        draw_tri!, poll_events!, wait_events!, should_close, should_close!, feed_button!,

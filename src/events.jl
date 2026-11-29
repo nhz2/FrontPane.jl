@@ -368,7 +368,7 @@ type; `tag` says which kind it is and which other fields are meaningful.
   is `false`), because it was minimized, or, where the window system says so,
   completely covered or moved to another desktop; or it can be seen again.
   There is no point in drawing a window that cannot be seen, and
-  [`done_drawing!`](@ref) does not.
+  [`end_drawing!`](@ref) does not.
 - `EventTags.focus`: the window got the keyboard (`focused` is `true`), or
   another window took it. While the mouse is locked, losing the keyboard
   releases the mouse until it comes back, and the click that brings it back

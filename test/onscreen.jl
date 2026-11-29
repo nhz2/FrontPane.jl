@@ -17,7 +17,7 @@ clock(window) = FrontPane._clock(window.inbox)
             empty!(poll_events!(window))
             begin_drawing!(window)
             rect!(window, 0, 0, window.size[1] / 2, window.size[2], colorant"orange")
-            shown += done_drawing!(window)
+            shown += end_drawing!(window)
         end
         @test shown == 10 && (@atomic window.inbox.frames) == 10
         @test_throws ArgumentError screenshot(window)
@@ -42,7 +42,7 @@ end
             begin_drawing!(window)
             rect!(window, 0, 0, window.size[1] / 2, window.size[2], colorant"orange")
             draw_image!(window, fill(RGBA{N0f8}(0, 0.5, 1, 1), 40 + shown, 60), 20, 20)
-            shown += done_drawing!(window)
+            shown += end_drawing!(window)
         end
         @test shown == 30
         @test_throws ArgumentError screenshot(window)
@@ -74,7 +74,7 @@ end
         # Text drawn on a real window.
         begin_drawing!(window)
         @test draw_text!(window, "On-screen text", 10, 10; size = 14 * window.scale)[1] > 0
-        @test done_drawing!(window)
+        @test end_drawing!(window)
         close(window)
         @test !isopen(window)
         return nothing
@@ -90,7 +90,7 @@ end
         X = FrontPane
         window = open_window(; size = (200, 120))
         id = X._window_id(window.handle)
-        begin_drawing!(window); done_drawing!(window)
+        begin_drawing!(window); end_drawing!(window)
         function send!(type; code = 0, state = 0, x = 0, y = 0, time = 0)
             event = zeros(UInt8, 192)
             X._set_field!(event, 0, Cint(type))
@@ -267,7 +267,7 @@ end
             deadline = time_ns() + 3_000_000_000
             while read_counter() == 0 && time_ns() < deadline
                 empty!(poll_events!(window))
-                begin_drawing!(window); done_drawing!(window)
+                begin_drawing!(window); end_drawing!(window)
                 sleep(0.01)
             end
             @test window.size == (old[1] + 40, old[2] + 20)
@@ -279,7 +279,7 @@ end
         ccall((:XFlush, FrontPane.libX11), Cint, (Ptr{Cvoid},), backend.display)
         @test [e.visible for e in collect_events(1, EventTags.visibility)] == [false]
         @test !window.visible
-        begin_drawing!(window); @test done_drawing!(window) === false
+        begin_drawing!(window); @test end_drawing!(window) === false
         ccall((:XMapWindow, FrontPane.libX11), Cint, (Ptr{Cvoid}, Culong), backend.display, id)
         ccall((:XFlush, FrontPane.libX11), Cint, (Ptr{Cvoid},), backend.display)
         @test last(collect_events(1, EventTags.visibility)).visible && window.visible
@@ -292,7 +292,7 @@ end
     if isdefined(FrontPane, :WaylandBackend) && backend isa FrontPane.WaylandBackend
         W = FrontPane
         window = open_window(; size = (200, 120))
-        begin_drawing!(window); done_drawing!(window)
+        begin_drawing!(window); end_drawing!(window)
         sleep(0.3); empty!(poll_events!(window))            # what the real mouse may have caused
         entry = backend.windows[window.handle]
         arguments(values...) = W.WlArgument[values...]
@@ -401,7 +401,7 @@ end
     if isdefined(FrontPane, :Win32Backend) && backend isa FrontPane.Win32Backend
         window = open_window(; size = (200, 120))
         hwnd = window.handle
-        begin_drawing!(window); done_drawing!(window)
+        begin_drawing!(window); end_drawing!(window)
         post!(message, wparam, lparam) = ccall((:PostMessageW, "user32"), Cint,
             (Ptr{Cvoid}, UInt32, UInt, Int), hwnd, message, wparam, lparam)
         # The second number of a key message: scan code, "extended", "was down", "is going up".
@@ -476,7 +476,7 @@ end
         @test all(isnan, last(gather(1, EventTags.motion)).mouse)
 
         # Resizing: the new size is reported and frames go on at that size.
-        frame() = (begin_drawing!(window); rect!(window, 0, 0, window.size..., colorant"teal"); done_drawing!(window))
+        frame() = (begin_drawing!(window); rect!(window, 0, 0, window.size..., colorant"teal"); end_drawing!(window))
         sizes = Tuple{Int,Int}[]
         for (width, height) in ((420, 300), (260, 180), (640, 400))
             # 0x0016: do not move, reorder or activate. This call returns when the window has the size.
@@ -496,7 +496,7 @@ end
         ccall((:ShowWindow, "user32"), Cint, (Ptr{Cvoid}, Cint), hwnd, 6)
         gather(1, EventTags.resize)
         begin_drawing!(window)
-        @test window.size == (0, 0) && done_drawing!(window) === false
+        @test window.size == (0, 0) && end_drawing!(window) === false
         @test !window.visible
         ccall((:ShowWindow, "user32"), Cint, (Ptr{Cvoid}, Cint), hwnd, 9)
         gather(1, EventTags.resize)
@@ -520,7 +520,7 @@ end
         sleep(0.1)
         @test backend.modal == 1
         other = open_window(; size = (120, 80))
-        begin_drawing!(other); @test done_drawing!(other)
+        begin_drawing!(other); @test end_drawing!(other)
         set_cursor!(window, Cursors.hand)
         deadline = time_ns() + 2_000_000_000
         while window.inbox.applied_cursor !== Cursors.hand && time_ns() < deadline

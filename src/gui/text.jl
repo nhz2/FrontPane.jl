@@ -32,7 +32,7 @@ scripts that need contextual forms are not handled.
 Glyphs are rendered the first time they are drawn and kept in the window's
 atlas (see [`clear_atlas!`](@ref)).
 
-This must be called between `begin_drawing!` and `done_drawing!`.
+This must be called between `begin_drawing!` and `end_drawing!`.
 """
 function draw_text!(window::Window, text::String, x::Real, y::Real; size::Real,
                     color::Colorant = RGBA{Float32}(1, 1, 1, 1), font::Font = window.gui.font)

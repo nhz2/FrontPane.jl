@@ -35,7 +35,7 @@ end
 # the first time they are drawn, at the exact size they are needed, so text
 # is sharp at any size; the atlas grows as required, and `clear_atlas!`
 # empties it. Every window owns one and uploads it as its texture whenever it
-# has changed (see `done_drawing!`).
+# has changed (see `end_drawing!`).
 mutable struct GlyphAtlas
     pixels::Matrix{UInt8}       # [row, column]
     shelf_x::Int                # where the next glyph goes: glyphs fill a row ("shelf")

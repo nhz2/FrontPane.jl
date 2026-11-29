@@ -7,7 +7,7 @@ function render(draw; size = (300, 80), kwargs...)
     try
         begin_drawing!(window)
         draw(window)
-        done_drawing!(window)
+        end_drawing!(window)
         return screenshot(window)
     finally
         close(window)
@@ -113,7 +113,7 @@ end
     function frame()
         begin_drawing!(window)
         draw_text!(window, "Sphinx of black quartz", 5, 5; size = 18, color = black)
-        done_drawing!(window)
+        end_drawing!(window)
         return screenshot(window)
     end
     before = frame()
@@ -127,7 +127,7 @@ end
     for size in 20:4:72
         draw_text!(window, alphabet, 0, 0; size)
     end
-    done_drawing!(window)
+    end_drawing!(window)
     @test size(atlas.pixels, 1) > 256 && atlas.version > version
     @test frame() == before && window.atlas_version == atlas.version
     @test all(==(0xff), atlas.pixels[1:3, 1:3])
@@ -145,7 +145,7 @@ end
     function draw_abc(font)
         begin_drawing!(window)
         draw_text!(window, "abc", 0, 0; size = 18, font)
-        done_drawing!(window)
+        end_drawing!(window)
         return length(atlas.glyphs)
     end
     count_before = length(atlas.glyphs)
@@ -158,7 +158,7 @@ end
     begin_drawing!(window)
     draw_text!(window, "Sphinx of black quartz", 5, 5; size = 18, color = black)
     rect!(window, 250, 40, 20, 20, black; u = block.x + 2, v = block.y + 2)
-    done_drawing!(window)
+    end_drawing!(window)
     shot = screenshot(window)
     @test all(==(INK), shot[41:60, 251:270]) && shot[:, 1:240] == before[:, 1:240]
     close(window)
@@ -172,7 +172,7 @@ end
         begin_drawing!(window)
         draw_text!(window, "Sphinx of black quartz", 5, 5; size, color = black)
         draw_rect!(window, PixelRect(250, 40, 30, 30), black; radius = 6)
-        done_drawing!(window)
+        end_drawing!(window)
         return screenshot(window)
     end
     before = frame()
@@ -180,7 +180,7 @@ end
     for size in 20:4:72
         draw_text!(window, String(['!':'~'; Char(0x03b1):Char(0x03c9)]), 0, 0; size)
     end
-    done_drawing!(window)
+    end_drawing!(window)
     @test size(atlas.pixels, 1) > 256
     version = atlas.version
     clear_atlas!(window)
@@ -193,7 +193,7 @@ end
     # Not in the middle of a frame.
     begin_drawing!(window)
     @test_throws ArgumentError clear_atlas!(window)
-    done_drawing!(window)
+    end_drawing!(window)
     close(window)
     @test_throws Exception clear_atlas!(window)
 end

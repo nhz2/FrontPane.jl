@@ -36,7 +36,7 @@ function main()
                 Vertex(width / 2, 0, 0, 0, top),
                 Vertex(width, height, 0, 0, colorant"green"),
                 Vertex(0, height, 0, 0, colorant"blue"))
-            done_drawing!(window)
+            end_drawing!(window)
         end
     end
 end
@@ -46,7 +46,7 @@ main()
 
 ## Drawing
 
-Everything between `begin_drawing!(window)` and `done_drawing!(window)` is one
+Everything between `begin_drawing!(window)` and `end_drawing!(window)` is one
 frame. Calling `begin_drawing!` again discards an unfinished frame. An
 application that also draws with Vulkan ends the frame differently; see
 [Your 3D scene](#your-3d-scene).
@@ -59,7 +59,7 @@ application that also draws with Vulkan ends the frame differently; see
 | `draw_rect!(window, rect, color; radius)` | A filled rectangle with smooth rounded corners. |
 | `push_clip!(window, PixelRect(x, y, w, h))` / `pop_clip!(window)` | Nested clip rectangles. |
 | `draw_tri!(window, a, b, c)` | A triangle of `Vertex(x, y, u, v, color)`. Also accepts a vector of vertices. |
-| `done_drawing!(window)` | Hand the frame to the GPU, without waiting for it to be drawn or displayed. Returns `false` if it was dropped (minimized, or resized mid-frame). |
+| `end_drawing!(window)` | Hand the frame to the GPU, without waiting for it to be drawn or displayed. Returns `false` if it was dropped (minimized, or resized mid-frame). |
 
 Positions are pixels from the top-left corner, and rectangles are
 `PixelRect(x, y, width, height)`, `(x, y)` their top-left corner. Colors are any `Colors.jl` color
@@ -89,7 +89,7 @@ begin_drawing!(window)
 scale = window.scale
 width, height = draw_text!(window, "Hello, world\nαβγ ∫∂x ≤ ∞", 20scale, 20scale;
                            size = 18scale, color = colorant"white")
-done_drawing!(window)
+end_drawing!(window)
 ```
 
 | | |
@@ -174,7 +174,7 @@ Every event is the same concrete `Event` type with a `tag`, an `EventTag`:
   true at the same moment, so most loops can test that and ignore the event.
 - `EventTags.visibility` — the window can no longer be seen at all, typically
   because it was minimized, or can be seen again; `window.visible` says which.
-  Frames are not drawn while it is `false`: `done_drawing!` returns `false`
+  Frames are not drawn while it is `false`: `end_drawing!` returns `false`
   at once. A loop that animates can wait for events instead of spinning:
 
   ```julia
@@ -293,7 +293,7 @@ paused = checkbox!(window, ID(CONTROLS, 2), row, "Paused", paused)
 
 row, area = cut_top(area, 0.05; gap = 0.012)
 button!(window, ID(CONTROLS, 3), row, "Reset") && reset!(camera)
-done_drawing!(window)
+end_drawing!(window)
 ```
 
 | | |
@@ -497,7 +497,7 @@ way.
 
 ## Your 3D scene
 
-`done_drawing!` draws the interface and nothing else. An application with a
+`end_drawing!` draws the interface and nothing else. An application with a
 scene of its own records the frame itself instead: `begin_commands!` returns the
 frame, with a command buffer that takes any Vulkan command, and `submit_commands!`
 hands it over. In between, the application decides what is drawn and where the

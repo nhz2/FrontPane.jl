@@ -1,7 +1,7 @@
 # Immediate-mode widgets.
 #
 # A widget is a function that is called every frame, between `begin_drawing!`
-# and `done_drawing!`, with the rectangle it is to occupy. It draws itself
+# and `end_drawing!`, with the rectangle it is to occupy. It draws itself
 # there, reacts to this frame's input, and returns what the user did: whether
 # a button was clicked, the new value of a slider. Nothing has to be created,
 # kept or destroyed; a widget exists for as long as its function keeps being
@@ -821,7 +821,7 @@ wants_keyboard(window::Window) = window.gui.wants_keyboard
 
 Whether `button` went down in this frame's input, and the press was not for
 the interface. Call it between [`begin_drawing!`](@ref) and
-[`done_drawing!`](@ref), like a widget.
+[`end_drawing!`](@ref), like a widget.
 
 A key press is the interface's while a widget has keyboard focus: a text field
 is being typed into, a selectable label was clicked, or the user is moving
@@ -858,7 +858,7 @@ what was scrolled over a scroll area (see [`scroll!`](@ref)); `(0, 0)` if
 nothing was. One notch of a wheel is 1, and positive `dy` is the wheel turning
 away from the user (see `scroll` under [`Event`](@ref)). Other widgets do not
 use the wheel, so scrolling over them is included. Call it between
-[`begin_drawing!`](@ref) and [`done_drawing!`](@ref).
+[`begin_drawing!`](@ref) and [`end_drawing!`](@ref).
 
 ```julia
 _, dy = scrolled(window)
@@ -883,7 +883,7 @@ How far, in pixels, the mouse moved in this frame's input while the user was
 dragging with the left button something other than the interface, such as a 3D
 scene: from a press that did not land on the interface to its release.
 `(0, 0)` otherwise, including while a slider is dragged. Call it between
-[`begin_drawing!`](@ref) and [`done_drawing!`](@ref).
+[`begin_drawing!`](@ref) and [`end_drawing!`](@ref).
 
 ```julia
 dx, dy = dragged(window)
@@ -901,7 +901,7 @@ end
 How far the mouse moved in this frame's input while it was locked (see
 [`lock_mouse!`](@ref)), in about pixels; `(0, 0)` while it is not locked.
 Positive `dx` is to the right and positive `dy` toward the user, as on the
-screen. Call it between [`begin_drawing!`](@ref) and [`done_drawing!`](@ref).
+screen. Call it between [`begin_drawing!`](@ref) and [`end_drawing!`](@ref).
 
 ```julia
 dx, dy = mouse_moved(window)

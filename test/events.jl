@@ -338,18 +338,18 @@ end
     @test isempty(poll_events!(window))
 
     # A window that cannot be seen is not drawn, and is again when it can.
-    begin_drawing!(window); @test done_drawing!(window)
+    begin_drawing!(window); @test end_drawing!(window)
     feed_visible!(window, false)
     @test wait_events!(window)[1].tag === EventTags.visibility && !window.visible
     @test sprint(show, window.events[1]) == "Event(visibility, hidden)"
     @test !window.events[1].visible
     empty!(window.events)
-    begin_drawing!(window); @test done_drawing!(window) === false
+    begin_drawing!(window); @test end_drawing!(window) === false
     feed_visible!(window, false)
     @test isempty(poll_events!(window))
     feed_visible!(window, true)
     @test only(poll_events!(window)).visible && window.visible
     @test sprint(show, only(window.events)) == "Event(visibility, visible)"
-    begin_drawing!(window); @test done_drawing!(window)
+    begin_drawing!(window); @test end_drawing!(window)
     close(window)
 end

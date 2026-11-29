@@ -65,12 +65,12 @@ happens; a wait on it ends when enough time has been fed.
 
 # Vulkan fields
 These are handles of Vulkan's C API, as `FrontPane.LibVulkan` declares them,
-for applications that draw their own 3D scene (see [`done_drawing!`](@ref)).
+for applications that draw their own 3D scene (see [`end_drawing!`](@ref)).
 They are valid until the window is closed.
 - `instance::VkInstance`, `physical_device::VkPhysicalDevice`, `device::VkDevice`
 - `queue::VkQueue`, `queue_family_index`: the graphics queue FrontPane itself
   submits to. Use it only from the task that owns the window; FrontPane
-  submits to it only in its own functions, such as `done_drawing!`.
+  submits to it only in its own functions, such as `end_drawing!`.
 - `color_format::VkFormat`: the format of the image a frame is drawn to and
   the display shows. It is an sRGB format, so shaders write linear light.
 - `depth_format::VkFormat`: the format of the depth image of the window's own
@@ -227,7 +227,7 @@ closes it for you.
 
   An on-screen window is also drawn this way, with a warning, when no GPU has
   what FrontPane needs (see "What every window has" below).
-- `frame_limit = nothing`: after this many calls to [`done_drawing!`](@ref),
+- `frame_limit = nothing`: after this many calls to [`end_drawing!`](@ref),
   [`should_close`](@ref) turns `true`, so that the application's loop ends.
   For running an application's `main` in a test: `nothing` is no limit.
 - `background = colorant"black"`: the color each frame is cleared to.
@@ -363,7 +363,7 @@ close the window when `body` returns or throws. Returns what `body` returns.
 open_window(; title = "Hello") do window
     while !should_close(window)
         begin_drawing!(window)
-        done_drawing!(window)
+        end_drawing!(window)
     end
 end
 ```
@@ -1164,7 +1164,7 @@ end
     begin_drawing!(window) -> window
 
 Start a new frame. Any frame that was started and not finished with
-[`done_drawing!`](@ref) or [`submit_commands!`](@ref) is discarded.
+[`end_drawing!`](@ref) or [`submit_commands!`](@ref) is discarded.
 
 It polls, and moves everything in `window.events` to `window.frame_events`,
 which then holds this frame's events and nothing else, leaving `window.events`
@@ -1201,7 +1201,7 @@ function begin_drawing!(window::Window)
 end
 
 _check_drawing(window::Window) = window.drawing || throw(ArgumentError(
-    "this must be called between `begin_drawing!` and `done_drawing!`"))
+    "this must be called between `begin_drawing!` and `end_drawing!`"))
 
 _texel(x::UInt8) = x
 _texel(x::Normed{UInt8,8}) = reinterpret(x)
@@ -1269,13 +1269,13 @@ Glyphs and shapes are rendered again the next time they are drawn, but the
 rectangles that `append_texture!` returned are no longer valid: add those
 images again.
 
-This must not be called between `begin_drawing!` and `done_drawing!`, since
+This must not be called between `begin_drawing!` and `end_drawing!`, since
 what is already drawn in the frame refers to the atlas as it was.
 """
 function clear_atlas!(window::Window)
     _check_open(window)
     window.drawing && throw(ArgumentError(
-        "`clear_atlas!` must not be called between `begin_drawing!` and `done_drawing!`"))
+        "`clear_atlas!` must not be called between `begin_drawing!` and `end_drawing!`"))
     _reset!(window.gui.atlas)
     return nothing
 end
@@ -1568,7 +1568,7 @@ function _frame_over!(window::Window)
 end
 
 """
-    done_drawing!(window) -> Bool
+    end_drawing!(window) -> Bool
 
 Finish the frame started by [`begin_drawing!`](@ref) and hand it over to be
 drawn and shown: the interface, over `window.background`. This is all an
@@ -1578,7 +1578,7 @@ said here about waiting holds for its [`submit_commands!`](@ref).
 
 Frames that have been handed over wait in a queue for the display, which takes
 one each time it refreshes, once the GPU has finished drawing it.
-`done_drawing!` puts the frame in that queue and then waits, first for the GPU
+`end_drawing!` puts the frame in that queue and then waits, first for the GPU
 to finish drawing the frame, then for the display to take it. The next frame
 is therefore not started while this one is still being drawn, and frames
 cannot pile up. A queue of frames is a delay between what the user does and what the
@@ -1608,11 +1608,11 @@ because the window cannot be seen (`window.visible` is `false`), or was resized 
 `begin_drawing!`; in the last case a `EventTags.resize` event is on its way and the
 application should simply draw again.
 
-`done_drawing!` yields to other tasks once before it returns, so a loop that
+`end_drawing!` yields to other tasks once before it returns, so a loop that
 draws every frame does not have to yield itself to keep timers, I/O and other
 tasks going.
 """
-function done_drawing!(window::Window)
+function end_drawing!(window::Window)
     commands = begin_commands!(window)
     commands === nothing && return false
     begin_pass!(commands)
@@ -1624,7 +1624,7 @@ end
 """
     begin_commands!(window) -> Union{Commands,Nothing}
 
-Finish what [`begin_drawing!`](@ref) started, as [`done_drawing!`](@ref) does,
+Finish what [`begin_drawing!`](@ref) started, as [`end_drawing!`](@ref) does,
 but instead of drawing the frame, return it for the application to record:
 its render passes, with whatever they draw, and the interface in one of them.
 [`submit_commands!`](@ref) then hands it over.
@@ -1648,7 +1648,7 @@ pass. See [`Commands`](@ref) for what a frame offers, [`begin_pass!`](@ref) for
 beginning a render pass of your own, and [`draw_gui!`](@ref) for drawing the
 interface in it.
 
-Returns `nothing` if the frame is dropped, for the reasons `done_drawing!`
+Returns `nothing` if the frame is dropped, for the reasons `end_drawing!`
 returns `false`. There is then nothing to end.
 
 After this, nothing more can be added to the interface until the next
@@ -1664,12 +1664,12 @@ function begin_commands!(window::Window)
     window.drawing = false
     open_areas = length(window.gui.scroll_stack)
     open_areas == 0 || throw(ArgumentError(
-        "`done_drawing!` with $open_areas `begin_scroll!` not yet ended"))
+        "`end_drawing!` with $open_areas `begin_scroll!` not yet ended"))
     overlays = length(window.gui.layer_stack) - 1
     overlays == 0 || throw(ArgumentError(
-        "`done_drawing!` with $overlays `push_overlay!` not yet popped"))
+        "`end_drawing!` with $overlays `push_overlay!` not yet popped"))
     isempty(window.clips) || throw(ArgumentError(
-        "`done_drawing!` with $(length(window.clips)) `push_clip!` not yet popped"))
+        "`end_drawing!` with $(length(window.clips)) `push_clip!` not yet popped"))
     _end_gui_frame!(window)
     _sync_atlas!(window)
     _pack_images!(window)
@@ -1880,13 +1880,13 @@ end
     submit_commands!(commands)
 
 Hand the frame over to be drawn and shown, and wait for that as
-[`done_drawing!`](@ref) describes. A render pass that [`begin_pass!`](@ref)
+[`end_drawing!`](@ref) describes. A render pass that [`begin_pass!`](@ref)
 began and that is still in progress is ended first. `commands.image` must be
 in the layout it had when the frame began.
 
 When this returns the GPU has finished the frame, so the buffers it read can
 be filled again for the next one and nothing has to be kept per pending frame.
-Like `done_drawing!`, it yields to other tasks once.
+Like `end_drawing!`, it yields to other tasks once.
 """
 function submit_commands!(commands::Commands)
     _check_frame(commands)

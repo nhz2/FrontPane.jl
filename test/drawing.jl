@@ -2,14 +2,14 @@
     window = headless(size = (40, 20), background = colorant"red")
     @test window.size == (40, 20) && window.scale == 1
     @test_throws ErrorException screenshot(window)       # nothing drawn yet
-    @test_throws ArgumentError done_drawing!(window)
+    @test_throws ArgumentError end_drawing!(window)
     @test_throws ArgumentError draw_tri!(window, Vertex(0, 0, 0, 0, WHITE),
                                          Vertex(1, 0, 0, 0, WHITE), Vertex(0, 1, 0, 0, WHITE))
     @test_throws ArgumentError push_clip!(window, PixelRect(0, 0, 1, 1))
 
     # An empty frame is the background.
     @test begin_drawing!(window) === window
-    @test done_drawing!(window)
+    @test end_drawing!(window)
     image = screenshot(window)
     @test size(image) == (20, 40)
     @test all(==(RGBA{N0f8}(1, 0, 0, 1)), image)
@@ -17,7 +17,7 @@
     # Geometry: x is the column, y is the row, colors round-trip through sRGB.
     begin_drawing!(window)
     rect!(window, 10, 5, 20, 10, RGB(0.2, 0.4, 0.6))
-    done_drawing!(window)
+    end_drawing!(window)
     image = screenshot(window)
     inside = falses(20, 40)
     inside[6:15, 11:30] .= true
@@ -28,7 +28,7 @@
     begin_drawing!(window)
     rect!(window, 0, 0, 40, 20, colorant"blue")
     begin_drawing!(window)
-    done_drawing!(window)
+    end_drawing!(window)
     @test all(==(RGBA{N0f8}(1, 0, 0, 1)), screenshot(window))
 
     # Later triangles cover earlier ones; the vector form draws the same thing.
@@ -38,7 +38,7 @@
     draw_tri!(window, [Vertex(0, 0, 0, 0, green), Vertex(20, 0, 0, 0, green), Vertex(20, 20, 0, 0, green),
                        Vertex(0, 0, 0, 0, green), Vertex(20, 20, 0, 0, green), Vertex(0, 20, 0, 0, green)])
     draw_tri!(window, Vertex[])
-    done_drawing!(window)
+    end_drawing!(window)
     image = screenshot(window)
     @test all(==(RGBA{N0f8}(0, 1, 0, 1)), image[:, 1:20])
     @test all(==(RGBA{N0f8}(0, 0, 1, 1)), image[:, 21:40])
@@ -50,7 +50,7 @@
     window.background = colorant"black"
     begin_drawing!(window)
     rect!(window, 0, 0, 40, 20, RGBA(1, 1, 1, 0.5))
-    done_drawing!(window)
+    end_drawing!(window)
     @test all(pixel -> close_to(pixel, RGB(0.7354, 0.7354, 0.7354)), screenshot(window))
     close(window)
 end
@@ -66,7 +66,7 @@ end
     rect!(window, 0, 0, 40, 20, colorant"red")
     pop_clip!(window)
     pop_clip!(window)
-    @test_throws ArgumentError done_drawing!(window)     # one clip is still pushed
+    @test_throws ArgumentError end_drawing!(window)      # one clip is still pushed
     @test_throws ArgumentError pop_clip!(window)         # ... and the frame is over
 
     begin_drawing!(window)
@@ -81,7 +81,7 @@ end
     pop_clip!(window)
     @test_throws ArgumentError pop_clip!(window)
     rect!(window, 38, 18, 2, 2, colorant"lime")          # unclipped again
-    done_drawing!(window)
+    end_drawing!(window)
     image = screenshot(window)
     expected = fill(RGBA{N0f8}(0, 0, 0, 1), 20, 40)
     expected[6:15, 11:30] .= RGBA{N0f8}(1, 1, 1, 1)
@@ -104,7 +104,7 @@ end
         rect!(window, 0, 0, 10, 20, WHITE; u = x + 0.5, v = y + 0.5)     # image[1, 1]
         rect!(window, 10, 0, 10, 20, WHITE; u = x + 1.5, v = y + 0.5)    # image[1, 2]
         rect!(window, 20, 0, 10, 20, WHITE; u = x + 0.5, v = y + 1.5)    # image[2, 1]
-        done_drawing!(window)
+        end_drawing!(window)
         return screenshot(window)
     end
     shot = draw()
@@ -133,7 +133,7 @@ end
     draw_tri!(window, (e, f, g))
     draw_tri!(window, (e, g, h))
     rect!(window, 20, 10, 20, 10, colorant"red")          # plain color at (0, 0)
-    done_drawing!(window)
+    end_drawing!(window)
     shot = screenshot(window)
     @test all(==(RGBA{N0f8}(0, 0, 0, 1)), shot[1:10, 1:9])     # the image's own edge, not its neighbors
     @test all(==(RGBA{N0f8}(1, 1, 1, 1)), shot[1:10, 31:40])
@@ -163,7 +163,7 @@ end
     begin_drawing!(window)
     @test draw_image!(window, picture, 5, 3) === window
     picture .= white                                     # it was copied
-    done_drawing!(window)
+    end_drawing!(window)
     shot = screenshot(window)
     @test shot[4:5, 6:8] == [red green blue; white black RGBA{N0f8}(0.2, 0.4, 0.6, 1)]
     expected = fill(black, 20, 40)
@@ -172,7 +172,7 @@ end
 
     # The copy lasts for one frame only.
     begin_drawing!(window)
-    done_drawing!(window)
+    end_drawing!(window)
     @test all(==(black), screenshot(window))
 
     # Every color survives the trip exactly: a screenshot drawn back is the same picture.
@@ -180,11 +180,11 @@ end
                            reinterpret(N0f8, UInt8(mod(17c, 256))), 1) for r in 1:20, c in 1:40]
     begin_drawing!(window)
     draw_image!(window, colorful, 0, 0)
-    done_drawing!(window)
+    end_drawing!(window)
     @test screenshot(window) == colorful
     begin_drawing!(window)
     draw_image!(window, screenshot(window), 0.4, -0.3)   # positions are rounded to whole pixels
-    done_drawing!(window)
+    end_drawing!(window)
     @test screenshot(window) == colorful
 
     # Other color types, alpha, and opacity. Blending is in linear light.
@@ -196,7 +196,7 @@ end
     draw_image!(window, fill(RGB{Float32}(0, 0, 0), 4, 4), 12, 0; opacity = 0.5)
     draw_image!(window, fill(RGBA{Float32}(0, 0, 0, 0), 4, 4), 16, 0)
     draw_image!(window, fill(RGB{Float32}(2, -1, NaN), 4, 4), 20, 0)        # out of range: clamped
-    done_drawing!(window)
+    end_drawing!(window)
     shot = screenshot(window)
     @test all(==(red), shot[1:4, 1:4]) && all(==(black), shot[1:4, 5:8])
     half = RGB(0.7354, 0.7354, 0.7354)                   # half black over white
@@ -213,7 +213,7 @@ end
     rect!(window, 10, 0, 10, 20, colorant"blue")         # over the image
     draw_image!(window, fill(green, 4, 4), 12, 8)        # over that
     draw_text!(window, "T", 25, 0; size = 16)
-    done_drawing!(window)
+    end_drawing!(window)
     shot = screenshot(window)
     @test all(==(white), shot[1:5, 1:10]) && all(==(red), shot[6:15, 6:10])
     @test all(==(blue), shot[6:8, 11:20]) && all(==(green), shot[9:12, 13:16])
@@ -230,7 +230,7 @@ end
     @test length(window.frame_images) == 1
     draw_image!(window, fill(blue, 3, 3), 37, 17)        # and one that hangs off the window
     draw_image!(window, Matrix{RGBA{N0f8}}(undef, 0, 5), 0, 0)   # an empty image is nothing
-    done_drawing!(window)
+    end_drawing!(window)
     shot = screenshot(window)
     expected = fill(black, 20, 40)
     expected[3:6, 3:6] .= red
@@ -251,7 +251,7 @@ end
             push!(placed, (x, y, side, color))
         end
         draw_image!(window2, fill(blue, 3, 2500), -1100, 197)   # wider than the usual row
-        done_drawing!(window2)
+        end_drawing!(window2)
         shot = screenshot(window2)
         @test all(shot[y + 1, x + 1] == color for (x, y, side, color) in placed)
         @test all(shot[y + min(side, 19), x + min(side, 19)] == color for (x, y, side, color) in placed)
@@ -263,20 +263,20 @@ end
     for i in 1:6
         begin_drawing!(window)
         draw_image!(window, fill(RGBA{N0f8}(reinterpret(N0f8, UInt8(40i)), 0, 0, 1), 20, 40), 0, 0)
-        done_drawing!(window)
+        end_drawing!(window)
     end
     @test all(==(RGBA{N0f8}(reinterpret(N0f8, UInt8(240)), 0, 0, 1)), screenshot(window))
     # A frame that is begun again forgets its images.
     begin_drawing!(window)
     draw_image!(window, fill(green, 20, 40), 0, 0)
     begin_drawing!(window)
-    done_drawing!(window)
+    end_drawing!(window)
     @test all(==(black), screenshot(window))
 
     @test_throws ArgumentError draw_image!(window, fill(red, 2, 2), 0, 0)   # not in a frame
     begin_drawing!(window)
     @test_throws ArgumentError draw_image!(window, fill(red, 1, 10^6), 0, 0)
-    done_drawing!(window)
+    end_drawing!(window)
     close(window)
 end
 
@@ -324,7 +324,7 @@ end
     fill_left_half(lost.command_buffer)
     begin_drawing!(window)
     @test_throws ArgumentError submit_commands!(lost)
-    @test done_drawing!(window)
+    @test end_drawing!(window)
     @test all(==(RGBA{N0f8}(0, 0, 0, 1)), screenshot(window))
 
     # A frame can be closed on, too.
@@ -374,7 +374,7 @@ end
     end
     @test length(g.gui_pipelines) == 2
     begin_drawing!(window)
-    @test done_drawing!(window)                                 # the window's own pass still works
+    @test end_drawing!(window)                                 # the window's own pass still works
     @test all(==(RGBA{N0f8}(0, 0, 0, 1)), screenshot(window))
     vkDestroyImageView(window, device, view, C_NULL)
     vkDestroyImage(window, device, image, C_NULL)
@@ -439,7 +439,7 @@ end
     @test buffer.address != 0
     begin_drawing!(window)
     rect!(window, 0, 0, 8, 8, WHITE)
-    @test done_drawing!(window)
+    @test end_drawing!(window)
     @test all(==(RGBA{N0f8}(1, 1, 1, 1)), screenshot(window))
     close(window)
 
@@ -447,7 +447,7 @@ end
     window = headless(size = (8, 8); configure_device = Returns(nothing),
         device_features = @vkstruct(VkPhysicalDeviceVulkan11Features()))
     begin_drawing!(window)
-    @test done_drawing!(window)
+    @test end_drawing!(window)
     close(window)
 
     # The structures of single features that a version took in are not taken.
@@ -737,14 +737,14 @@ end
     draw_image!(window, target, PixelRect(10, 0, 10, 10))
     pop_clip!(window)
     draw_image!(window, target, PixelRect(0, 0, 0, 5))                        # nothing to it
-    @test done_drawing!(window)
+    @test end_drawing!(window)
     image = screenshot(window)
     @test all(==(red), image[1:5, 1:5]) && all(==(green), image[1:5, 6:10])
     @test all(==(blue), image[6:10, 1:5]) && all(==(white), image[6:10, 6:10])
     @test all(==(red), image[:, 11:15]) && all(==(black), image[:, 16:20])
     begin_drawing!(window)
     draw_image!(window, target, PixelRect(0, 0, 20, 10); opacity = 0.5)
-    done_drawing!(window)
+    end_drawing!(window)
     @test all(pixel -> close_to(pixel, RGBA(0.735, 0, 0, 1); tolerance = 3 / 255), screenshot(window))
 
     # Drawn to, and shown in the interface, in one frame.
@@ -872,7 +872,7 @@ end
         for i in 1:frame * 50      # grows the vertex buffer several times
             rect!(window, 0, 0, 4, 4, WHITE)
         end
-        @test done_drawing!(window)
+        @test end_drawing!(window)
     end
     @test all(size(screenshot(window)) == (16, 16 * i) for (i, window) in enumerate(windows))
 
@@ -884,7 +884,7 @@ end
     while !istaskdone(sleeper) && time_ns() < deadline
         empty!(poll_events!(window))
         begin_drawing!(window)
-        done_drawing!(window)
+        end_drawing!(window)
     end
     @test istaskdone(sleeper) && fetch(sleeper)
     foreach(close, windows)
@@ -929,7 +929,7 @@ end
         count = 0
         while !should_close(window) && count < 10
             begin_drawing!(window)
-            done_drawing!(window)
+            end_drawing!(window)
             count += 1
         end
         close(window)
@@ -949,16 +949,16 @@ end
     @test (window.time, window.dt) == (0, 0)
     begin_drawing!(window)
     @test (window.time, window.dt) == (0, 0)                 # nothing fed: no time passed
-    done_drawing!(window)
+    end_drawing!(window)
     feed_time!(window, 16_666_667)
     begin_drawing!(window)
     @test (window.time, window.dt) == (16_666_667, 16_666_667)
     feed_time!(window, 1)                                     # fixed for the frame
     @test window.time == 16_666_667
-    done_drawing!(window)
+    end_drawing!(window)
     feed_time!(window, 999)
     begin_drawing!(window)
     @test (window.time, window.dt) == (16_667_667, 1000)
-    done_drawing!(window)
+    end_drawing!(window)
     close(window)
 end

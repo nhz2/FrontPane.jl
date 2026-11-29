@@ -494,7 +494,7 @@ function step_other!(app::App)
     top, bottom = split_rows(area, 2; gap = 0.1)
     label!(other, top, "Frame $(app.state.frames) of the main window"; align = :center)
     closing = button!(other, ID(9, 1), bottom, "Close me")
-    done_drawing!(other)
+    end_drawing!(other)
     closing && close_other!(app)
     return
 end
