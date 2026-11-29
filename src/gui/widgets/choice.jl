@@ -61,9 +61,9 @@ function choice!(window::Window, id::ID, rect::Rect, value,
               index == under_mouse && (hovered || held) ? style.hover : nothing
         if lit !== nothing
             left, right = max(x0, inner.x), min(x1, inner.x + inner.width)
-            draw_rect!(window, Rect(left, inner.y, right - left, inner.height), lit)
+            draw_rect!(window, PixelRect(left, inner.y, right - left, inner.height), lit)
         end
-        _draw_label!(window, string(format(option)), Rect(x0, rect.y, x1 - x0, rect.height), style.text;
+        _draw_label!(window, string(format(option)), PixelRect(x0, rect.y, x1 - x0, rect.height), style.text;
                      align = :center)
     end
     return value

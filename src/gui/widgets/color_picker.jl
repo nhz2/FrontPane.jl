@@ -169,7 +169,7 @@ use_color_picker!(window::Window, id::ID, color::Colorant) =
 
 # The popup of the color picker `id`, whose swatch is at `anchor`, in pixels.
 # Returns the new color.
-function _color_popup!(window::Window, id::ID, anchor::Rect, current::RGB{Float32}, was_open::Bool)
+function _color_popup!(window::Window, id::ID, anchor::PixelRect, current::RGB{Float32}, was_open::Bool)
     gui = window.gui
     style = gui.style
     # What is being edited, unless the application changed the color meanwhile.
@@ -192,7 +192,7 @@ function _color_popup!(window::Window, id::ID, anchor::Rect, current::RGB{Float3
         above = anchor.y - _px(window, 4) - height
         y = above >= 0 ? above : max(0.0, window_height - height)
     end
-    panel = Rect(x, y, width, height)
+    panel = PixelRect(x, y, width, height)
     hex_focused = gui.focus == _PICKER_HEX
 
     # A press outside the popup, or Escape, closes it, and then it is not
@@ -204,13 +204,13 @@ function _color_popup!(window::Window, id::ID, anchor::Rect, current::RGB{Float3
         return current
     end
 
-    wheel = Rect(x + pad, y + pad, diameter, diameter)
+    wheel = PixelRect(x + pad, y + pad, diameter, diameter)
     cx, cy = wheel.x + diameter / 2, wheel.y + diameter / 2
     outer = diameter / 2
     inner = outer - thickness
     side = floor(sqrt(2.0) * (inner - _px(window, 6)))       # the square, inside the ring
-    square = Rect(round(cx - side / 2), round(cy - side / 2), side, side)
-    preview, field = cut_left(Rect(x + pad, y + pad + diameter + gap, diameter, row), _px(window, 64);
+    square = PixelRect(round(cx - side / 2), round(cy - side / 2), side, side)
+    preview, field = cut_left(PixelRect(x + pad, y + pad + diameter + gap, diameter, row), _px(window, 64);
                               gap = gap)
     background = RGBA{Float32}(style.panel.r, style.panel.g, style.panel.b, 1)
 
@@ -218,14 +218,14 @@ function _color_popup!(window::Window, id::ID, anchor::Rect, current::RGB{Float3
     try
         # Nothing under the popup takes the mouse while it is open: a click
         # anywhere else only closes it.
-        _add_region!(gui, NO_ID, Rect(0, 0, window_width, window_height))
+        _add_region!(gui, NO_ID, PixelRect(0, 0, window_width, window_height))
         # Nor does it take what is dragged from other programs.
         drop_target!(window, _PICKER_COVER, Rect(0, 0, 1, 1))
 
         # A soft shadow, the border, and the panel.
         for i in 1:4
             spread = _px(window, i)
-            draw_rect!(window, Rect(x - spread, y - spread + _px(window, 3), width + 2spread, height + 2spread),
+            draw_rect!(window, PixelRect(x - spread, y - spread + _px(window, 3), width + 2spread, height + 2spread),
                        RGBA{Float32}(0, 0, 0, 0.07))
         end
         draw_rect!(window, panel, style.border)
@@ -267,7 +267,7 @@ function _color_popup!(window::Window, id::ID, anchor::Rect, current::RGB{Float3
 
         # The new color beside the original, which takes the color back.
         over, _, back = _interact!(window, _PICKER_ORIGINAL,
-                                   Rect(preview.x + preview.width / 2, preview.y, preview.width / 2, preview.height))
+                                   PixelRect(preview.x + preview.width / 2, preview.y, preview.width / 2, preview.height))
         if back || (gui.focus == _PICKER_ORIGINAL &&
                     _presses(window, Buttons.key_enter) + _presses(window, Buttons.key_space) > 0)
             (h, s, v) = _to_hsv(state.original, (h, s, v))
@@ -314,7 +314,7 @@ end
 # Draw the wheel (the ring of hues between radii `inner` and `outer` around
 # `(cx, cy)`, and the square) and the preview, with their marks, for
 # `current`, whose hue, saturation and value are `h`, `s` and `v`.
-function _draw_picker!(window::Window, cx, cy, inner, outer, square::Rect, preview::Rect,
+function _draw_picker!(window::Window, cx, cy, inner, outer, square::PixelRect, preview::PixelRect,
                        h::Float32, s::Float32, v::Float32, current::RGB{Float32},
                        original::RGB{Float32})
     gui = window.gui
@@ -349,7 +349,7 @@ function _draw_picker!(window::Window, cx, cy, inner, outer, square::Rect, previ
     shadow, white = RGBA{Float32}(0, 0, 0, 0.45), RGBA{Float32}(1, 1, 1, 1)
     line = max(1.0, _px(window, 1))
     ring = _px(window, 2)
-    dot(x, y, radius, color) = draw_rect!(window, Rect(x - radius, y - radius, 2radius, 2radius), color; radius)
+    dot(x, y, radius, color) = draw_rect!(window, PixelRect(x - radius, y - radius, 2radius, 2radius), color; radius)
     function mark(x, y, radius, color)
         x, y = round(x), round(y)
         dot(x, y, radius + line, shadow)
@@ -364,7 +364,7 @@ function _draw_picker!(window::Window, cx, cy, inner, outer, square::Rect, previ
     # The preview: the new color on the left, the original on the right.
     draw_rect!(window, inset(preview, -line), gui.style.border)
     half = round(preview.width / 2)
-    draw_rect!(window, Rect(preview.x, preview.y, half, preview.height), current)
-    draw_rect!(window, Rect(preview.x + half, preview.y, preview.width - half, preview.height), original)
+    draw_rect!(window, PixelRect(preview.x, preview.y, half, preview.height), current)
+    draw_rect!(window, PixelRect(preview.x + half, preview.y, preview.width - half, preview.height), original)
     return
 end

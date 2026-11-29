@@ -59,13 +59,13 @@ Use(kind::Symbol; number::Real = 0.0, flag::Bool = false, text::String = "",
 # A scroll area that was begun and not yet ended (see `begin_scroll!`).
 struct ScrollFrame
     id::ID
-    area::Rect                  # in pixels
-    bar::Rect                   # in pixels
+    area::PixelRect                  # in pixels
+    bar::PixelRect                   # in pixels
     view_height::Float64        # relative, like the area it was given
     top::Float64                # where the content starts when not scrolled, relative
     layer::Int32                # the overlay it was begun in
     clips::Int                  # how many clips there were, its own included
-    rows::Rows
+    rows::Rows{Rect}
     offset::Float64             # what the user and the application asked for, not yet clamped
     drawn::Float64              # the offset the content is drawn at
     hovered::Bool               # the mouse is over the bar
@@ -120,8 +120,8 @@ Base.@kwdef mutable struct Gui
     # A region of `block_mouse!` has NO_ID. Add to them with `_add_region!`.
     # The third ID is the scroll area that the wheel over the region goes to
     # (see `begin_scroll!`), or NO_ID.
-    const regions::Vector{Tuple{ID,Rect,ID}} = Tuple{ID,Rect,ID}[]
-    const regions_before::Vector{Tuple{ID,Rect,ID}} = Tuple{ID,Rect,ID}[]
+    const regions::Vector{Tuple{ID,PixelRect,ID}} = Tuple{ID,PixelRect,ID}[]
+    const regions_before::Vector{Tuple{ID,PixelRect,ID}} = Tuple{ID,PixelRect,ID}[]
     hovered::ID = NO_ID
     wants_mouse::Bool = false
     wants_keyboard::Bool = false
@@ -131,7 +131,7 @@ Base.@kwdef mutable struct Gui
     # how high each one's content was in the last frame it was drawn.
     const scroll_stack::Vector{ScrollFrame} = ScrollFrame[]
     const scroll_heights::Dict{ID,Float64} = Dict{ID,Float64}()
-    scroll_focus::Rect = Rect(0, 0, 0, 0)   # where the focused widget was drawn, in pixels,
+    scroll_focus::PixelRect = PixelRect(0, 0, 0, 0)   # where the focused widget was drawn, in pixels,
     scroll_focus_owner::ID = NO_ID          # ... in this scroll area, in this frame
     scroll_grab::Float64 = 0            # where on the thumb it is being dragged, in pixels
 
@@ -164,7 +164,7 @@ Base.@kwdef mutable struct Gui
     const new_firsts::Vector{Int32} = Int32[]
     const sorted_vertices::Vector{Vertex} = Vertex[]
     const sorted_batches::Vector{Batch} = Batch[]
-    const sorted_regions::Vector{Tuple{ID,Rect,ID}} = Tuple{ID,Rect,ID}[]
+    const sorted_regions::Vector{Tuple{ID,PixelRect,ID}} = Tuple{ID,PixelRect,ID}[]
 
     # Drags from other programs (see `drop_target!`): the drop targets of
     # this frame, in the order given, with their layers, like `regions`; the
@@ -196,7 +196,7 @@ end
 
 Gui(font::Font) = Gui(; font)
 
-_contains(rect::Rect, (x, y)::Tuple{Float64,Float64}) =
+_contains(rect::PixelRect, (x, y)::Tuple{Float64,Float64}) =
     rect.x <= x < rect.x + rect.width && rect.y <= y < rect.y + rect.height
 
 function _set_focus!(gui::Gui, id::ID)

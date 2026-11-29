@@ -132,7 +132,7 @@ end
 
 # Text dropped on the field `id` at `x` goes in at the nearest character
 # boundary, and the field gets focus with the caret after it. Returns the new text.
-function _drop_text!(window::Window, id::ID, inner::Rect, text::String, dropped::String, x::Float64)
+function _drop_text!(window::Window, id::ID, inner::PixelRect, text::String, dropped::String, x::Float64)
     gui = window.gui
     if gui.caret_owner != id        # as when focus arrives, but without selecting everything
         gui.caret_owner = id
@@ -161,7 +161,7 @@ end
 # clipboard and, if it is `editable`, the editing. Returns the new text and
 # whether the line has focus at the end. `hovered` and `held` are from
 # `_interact!`, and `align` is how the text is aligned when it fits.
-function _line_input!(window::Window, widget::ID, inner::Rect, text::String, hovered::Bool,
+function _line_input!(window::Window, widget::ID, inner::PixelRect, text::String, hovered::Bool,
                       held::Bool; editable::Bool, align::Symbol = :left)
     gui = window.gui
     style = gui.style
@@ -290,7 +290,7 @@ end
 # Draw the line of text of `_line_input!` in `inner`: with its selection and
 # caret if it has focus, and in that case, if it is `editable`, telling the
 # operating system where the caret is for text input.
-function _draw_line!(window::Window, inner::Rect, text::String, focused::Bool; editable::Bool,
+function _draw_line!(window::Window, inner::PixelRect, text::String, focused::Bool; editable::Bool,
                      color::RGBA{Float32} = window.gui.style.text, align::Symbol = :left)
     gui = window.gui
     style = gui.style
@@ -321,7 +321,7 @@ function _draw_line!(window::Window, inner::Rect, text::String, focused::Bool; e
     right = _pen_at(stops, shown(max(gui.anchor, gui.caret)))
     if left != right
         push_clip!(window, inner)
-        draw_rect!(window, Rect(round(inner.x + left - offset), top,
+        draw_rect!(window, PixelRect(round(inner.x + left - offset), top,
                                 round(right - left), metrics.line_height), style.selection)
         pop_clip!(window)
     end
@@ -331,11 +331,11 @@ function _draw_line!(window::Window, inner::Rect, text::String, focused::Bool; e
         from = _pen_at(stops, gui.caret)
         thickness = max(1.0, round(_px(window, 1)))
         push_clip!(window, inner)
-        draw_rect!(window, Rect(round(inner.x + from - offset), top + metrics.line_height - thickness,
+        draw_rect!(window, PixelRect(round(inner.x + from - offset), top + metrics.line_height - thickness,
                                 round(caret_x - from), thickness), color)
         pop_clip!(window)
     end
-    caret = Rect(round(inner.x + caret_x - offset), top, max(1.0, _px(window, 1)),
+    caret = PixelRect(round(inner.x + caret_x - offset), top, max(1.0, _px(window, 1)),
                  metrics.line_height)
     draw_rect!(window, caret, color)
     if editable

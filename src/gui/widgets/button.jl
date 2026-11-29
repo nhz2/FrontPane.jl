@@ -3,8 +3,8 @@
 """
     button!(window, id::ID, rect, label) -> Bool
 
-A button filling `rect`, which is in fractions of the window's width and
-height. Returns `true` in the frame it is clicked, which
+A button filling `rect`, a [`Rect`](@ref): in fractions of the window's
+width and height. Returns `true` in the frame it is clicked, which
 means the mouse button was pressed and released on it, or Enter or Space was
 pressed while it has keyboard focus.
 

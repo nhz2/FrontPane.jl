@@ -311,14 +311,14 @@ end
         @test window.cursor === cursor
     end
 
-    caret = Rect(10, 12, 1, 16)
+    caret = PixelRect(10, 12, 1, 16)
     @test start_text_input!(window, caret) === window
     @test window.text_input === caret
     @test window.inbox.text_input && window.inbox.text_caret == (10, 12, 1, 16)
     @atomic window.inbox.requests_pending = false
     start_text_input!(window, caret)                  # unchanged
     @test !(@atomic window.inbox.requests_pending)
-    start_text_input!(window, Rect(18, 12, 1, 16))    # the caret moved
+    start_text_input!(window, PixelRect(18, 12, 1, 16))    # the caret moved
     @test (@atomic window.inbox.requests_pending) && window.inbox.text_caret[1] == 18
     @test stop_text_input!(window) === window
     @test window.text_input === nothing && !window.inbox.text_input

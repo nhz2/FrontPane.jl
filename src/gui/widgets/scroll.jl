@@ -6,7 +6,7 @@ _scroll_row_gap(window::Window) = _px(window, 2) / max(window.size[2], 1)
 
 # The thumb of a bar for content `content` high, `view` of which can be seen,
 # scrolled `offset` of at most `limit` down: its top and length, in pixels.
-function _scroll_thumb(bar::Rect, view::Float64, content::Float64, offset::Float64, limit::Float64)
+function _scroll_thumb(bar::PixelRect, view::Float64, content::Float64, offset::Float64, limit::Float64)
     shortest = min(bar.height, 2 * bar.width)
     length_ = clamp(bar.height * view / max(content, view), shortest, bar.height)
     travel = bar.height - length_
@@ -54,8 +54,8 @@ function begin_scroll!(window::Window, id::ID, area::Rect, offset::Real;
     window_height = max(window.size[2], 1)
     pixels = pixel_rect(window, area)
     width = min(pixels.width, max(1.0, _px(window, gui.style.scrollbar_width)))
-    bar = Rect(pixels.x + pixels.width - width, pixels.y, width, pixels.height)
-    inner = Rect(pixels.x, pixels.y, max(0.0, pixels.width - width - _px(window, 2)), pixels.height)
+    bar = PixelRect(pixels.x + pixels.width - width, pixels.y, width, pixels.height)
+    inner = PixelRect(pixels.x, pixels.y, max(0.0, pixels.width - width - _px(window, 2)), pixels.height)
     view = area.height
     # The content's height in the last frame; a new area's is not known yet.
     content = get(gui.scroll_heights, id, Inf)
@@ -158,7 +158,7 @@ function end_scroll!(window::Window)
     top, length_ = _scroll_thumb(bar, frame.view_height, content, min(frame.drawn, limit), limit)
     color = gui.active == frame.id ? style.accent : frame.hovered ? style.hover : style.widget
     margin = min(_px(window, 2), floor(bar.width / 4))
-    draw_rect!(window, inset(Rect(bar.x, top, bar.width, length_), margin), color)
+    draw_rect!(window, inset(PixelRect(bar.x, top, bar.width, length_), margin), color)
     return offset
 end
 

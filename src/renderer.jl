@@ -40,9 +40,38 @@ struct Vertex
 end
 
 """
+    PixelRect(x, y, width, height)
+
+An axis-aligned rectangle in pixels of the window's drawable area, with
+`(x, y)` its top-left corner. What the drawing functions take
+([`draw_rect!`](@ref), [`push_clip!`](@ref), [`draw_image!`](@ref),
+[`start_text_input!`](@ref)), and what [`append_texture!`](@ref) returns, in
+texels.
+
+Widgets take a [`Rect`](@ref) instead, relative to the window;
+[`pixel_rect`](@ref) converts one to a `PixelRect`, to draw exactly where a
+widget is, and [`relative_rect`](@ref) goes the other way. The layout
+functions, such as [`cut_top`](@ref), work on both.
+"""
+struct PixelRect
+    x::Float64
+    y::Float64
+    width::Float64
+    height::Float64
+end
+
+"""
     Rect(x, y, width, height)
 
-An axis-aligned rectangle in pixels, with `(x, y)` its top-left corner.
+An axis-aligned rectangle relative to the window, with `(x, y)` its top-left
+corner: `x` and `width` are fractions of the window's width, `y` and `height`
+fractions of its height. `Rect(0, 0, 1, 1)` is the whole window, whatever its
+size. What widgets take, so that an interface keeps its arrangement when the
+window is resized. The layout functions, such as [`cut_top`](@ref), work on
+both kinds.
+
+[`pixel_rect`](@ref) converts one to a [`PixelRect`](@ref), for the drawing
+functions, and [`relative_rect`](@ref) goes the other way.
 """
 struct Rect
     x::Float64
@@ -50,6 +79,9 @@ struct Rect
     width::Float64
     height::Float64
 end
+
+# Either kind, for what works on both: the layout functions.
+const _AnyRect = Union{Rect,PixelRect}
 
 # A run of vertices drawn with one scissor rectangle (x, y, width, height).
 struct Batch

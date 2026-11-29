@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- A rectangle in pixels is now a `PixelRect`, and `Rect` is one relative to
+  the window, in fractions of its width and height. They were both `Rect`.
+  The drawing functions (`draw_rect!`, `push_clip!`, `draw_image!`,
+  `start_text_input!`) take a `PixelRect`, and `append_texture!` returns one.
+  Widgets, `background!`, `block_mouse!`, `drop_target!` and scroll areas take
+  a `Rect`. The layout functions (`inset`, `cut_*`, `split_*`, `Rows`) take
+  either and give back the kind they were given; `Rows` is `Rows{R}`.
+  `pixel_rect` takes only a `Rect` and `relative_rect` only a `PixelRect`.
 - The package is now called FrontPane (it was OpenWindows). The environment
   variables are renamed to match: `FRONTPANE_BACKEND`, `FRONTPANE_TEST_DISPLAY`,
   `FRONTPANE_TEST_VALIDATION` and `FRONTPANE_TEST_MAIN_THREAD_DRIVER`. The

@@ -54,14 +54,15 @@ application that also draws with Vulkan ends the frame differently; see
 | | |
 |---|---|
 | `begin_drawing!(window)` | Start a frame; updates `window.size` (pixels) and `window.scale`, which then stay fixed for the frame. |
-| `append_texture!(window, image)` | Add a grayscale image to the window's texture; returns the `Rect` of texels it occupies. |
+| `append_texture!(window, image)` | Add a grayscale image to the window's texture; returns the `PixelRect` of texels it occupies. |
 | `draw_image!(window, image, x, y)` | Draw a color image, one element per pixel, at a pixel offset. Copied for this frame only. |
 | `draw_rect!(window, rect, color; radius)` | A filled rectangle with smooth rounded corners. |
-| `push_clip!(window, Rect(x, y, w, h))` / `pop_clip!(window)` | Nested clip rectangles. |
+| `push_clip!(window, PixelRect(x, y, w, h))` / `pop_clip!(window)` | Nested clip rectangles. |
 | `draw_tri!(window, a, b, c)` | A triangle of `Vertex(x, y, u, v, color)`. Also accepts a vector of vertices. |
 | `done_drawing!(window)` | Hand the frame to the GPU, without waiting for it to be drawn or displayed. Returns `false` if it was dropped (minimized, or resized mid-frame). |
 
-Positions are pixels from the top-left corner. Colors are any `Colors.jl` color
+Positions are pixels from the top-left corner, and rectangles are
+`PixelRect(x, y, width, height)`, `(x, y)` their top-left corner. Colors are any `Colors.jl` color
 and are blended in linear light. For shapes in a plain color, use texture
 coordinates `(0, 0)`.
 
@@ -267,9 +268,12 @@ and the rectangle it occupies, draws itself, reacts to the input of that frame,
 and returns what the user did. There is nothing to create or destroy, and the
 values stay in your own variables.
 
-Widget rectangles are **relative to the window**: `x` and `width` are fractions
-of its width, `y` and `height` fractions of its height. An interface laid out
-this way keeps its arrangement when the window is resized.
+Widget rectangles are **relative to the window**: a `Rect` has `x` and `width`
+in fractions of the window's width, `y` and `height` in fractions of its
+height. An interface laid out this way keeps its arrangement when the window is
+resized. `Rect` and `PixelRect` are different types, so one cannot be given
+where the other is meant by mistake: widgets take only a `Rect`, and the
+drawing functions only a `PixelRect`.
 
 ```julia
 const CONTROLS = 1                           # first number of these widgets' IDs
@@ -313,7 +317,8 @@ FrontPane does not support yet; naming widgets now makes an interface ready
 for when it does.
 
 **Layout is yours.** Nothing is placed automatically; these only compute
-rectangles: `inset(rect, amount)`, `cut_top` / `cut_bottom` / `cut_left` /
+rectangles, of either kind, and give back the kind they were given:
+`inset(rect, amount)`, `cut_top` / `cut_bottom` / `cut_left` /
 `cut_right(rect, size; gap)`, which return the piece and the rest,
 `split_columns` / `split_rows(rect, count; gap)`, and `Rows(area, height; gap)`,
 from which `row!(rows)` hands out rows from the top.
@@ -348,9 +353,16 @@ width, height = fit_text(window, "Reset view")            # a button the size of
 ```
 
 **Pixels when you want them.** `relative_rect(window, rect)` converts a
-rectangle in pixels to relative coordinates, for a widget with a fixed size,
-and `pixel_rect(window, rect)` goes the other way, for drawing something with
-`draw_rect!`, `draw_text!` or `push_clip!` exactly where a widget is.
+`PixelRect` to a `Rect`, for a widget with a fixed size (multiply by
+`window.scale` for the same physical size on every display), and
+`pixel_rect(window, rect)` goes the other way, for drawing something with
+`draw_rect!`, `draw_text!` or `push_clip!` exactly where a widget is:
+
+```julia
+s = window.scale
+button!(window, ID(TOOLS, 1), relative_rect(window, PixelRect(16s, 16s, 120s, 28s)), "Reset")
+draw_rect!(window, inset(pixel_rect(window, area), -2), colorant"gold")   # a frame around `area`
+```
 
 **Identity is yours too.** A widget is a function call, so something must say
 that the slider in this frame is the one that was being dragged in the last.
@@ -476,7 +488,7 @@ them moves `window.mouse`. Tests feed them with `feed_drag!` and
 `Cursors.resize_horizontal` and `Cursors.resize_vertical`. Calling it every frame
 is fine; nothing happens unless the shape changes.
 
-`start_text_input!(window, Rect(x, y, width, height))` tells the operating
+`start_text_input!(window, PixelRect(x, y, width, height))` tells the operating
 system that text is being entered and where the caret is, so that an input
 method can put its composition and candidate windows there;
 `stop_text_input!(window)` ends it. On X11 this reaches input methods that can be told where the caret is, and on
@@ -592,7 +604,7 @@ other: for a shader of a later pass, or for the interface, where
 view = GPUTexture(window, 512, 512)                 # once
 
 begin_drawing!(window)
-draw_image!(window, view, Rect(20, 20, 512, 512))   # where it goes in the interface
+draw_image!(window, view, PixelRect(20, 20, 512, 512))   # where it goes in the interface
 commands = begin_commands!(window)
 if commands !== nothing
     begin_pass!(commands, view)                     # the scene, to the texture

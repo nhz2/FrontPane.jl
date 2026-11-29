@@ -11,10 +11,10 @@
 # Nothing is laid out automatically. Where each widget goes is up to the
 # caller; `layout.jl` has functions for working rectangles out.
 #
-# Widgets are placed relative to the window: their rectangles are in fractions
-# of its width and height, so that an interface keeps its arrangement when the
-# window is resized. Inside, everything is worked out in pixels; the public
-# functions convert on the way in with `pixel_rect`.
+# Widgets are placed relative to the window: a `Rect` is in fractions of its
+# width and height, so that an interface keeps its arrangement when the window
+# is resized. Inside, everything is worked out in pixels, in `PixelRect`s; the
+# public functions convert on the way in with `pixel_rect`.
 #
 # This file has what the widgets share: the frame, mouse and keyboard
 # handling, overlays, popups, and what tests use to drive widgets. Each widget
@@ -352,7 +352,7 @@ end
 # Note that `rect` belongs to the widget `id` (NO_ID for none), in the layer
 # being drawn. The wheel over it goes to the scroll area `owner`: by default,
 # the one it is drawn in, if any.
-function _add_region!(gui::Gui, id::ID, rect::Rect; owner::ID = _scroll_owner(gui))
+function _add_region!(gui::Gui, id::ID, rect::PixelRect; owner::ID = _scroll_owner(gui))
     push!(gui.regions, (id, rect, owner))
     push!(gui.region_layers, last(gui.layer_stack))
     return
@@ -451,13 +451,12 @@ function _claim_id!(gui::Gui, id::ID)
 end
 
 """
-    pixel_rect(window, rect::Rect) -> Rect
+    pixel_rect(window, rect::Rect) -> PixelRect
 
-Convert `rect` from the relative coordinates widgets use, fractions of the
-window's width and height, to pixels: the rectangle to give to
-[`draw_rect!`](@ref), [`push_clip!`](@ref) and the other drawing functions in
-order to draw exactly where a widget with that rectangle is. The edges are on
-whole pixels, as those of widgets are.
+Convert `rect` from fractions of the window's width and height to pixels:
+the rectangle to give to [`draw_rect!`](@ref), [`push_clip!`](@ref) and the
+other drawing functions in order to draw exactly where a widget with that
+rectangle is. The edges are on whole pixels, as those of widgets are.
 
 ```julia
 area = Rect(0.02, 0.02, 0.3, 0.2)                 # for widgets
@@ -470,24 +469,24 @@ function pixel_rect(window::Window, rect::Rect)
     width, height = window.size
     x0, y0 = round(rect.x * width), round(rect.y * height)
     x1, y1 = round((rect.x + rect.width) * width), round((rect.y + rect.height) * height)
-    return Rect(x0, y0, max(0.0, x1 - x0), max(0.0, y1 - y0))
+    return PixelRect(x0, y0, max(0.0, x1 - x0), max(0.0, y1 - y0))
 end
 
 """
-    relative_rect(window, rect::Rect) -> Rect
+    relative_rect(window, rect::PixelRect) -> Rect
 
-Convert `rect` from pixels to the relative coordinates widgets use, fractions
-of the window's width and height. Use it for a widget that should have a size
-in pixels rather than follow the size of the window:
+Convert `rect` from pixels to fractions of the window's width and height. Use
+it for a widget that should have a size in pixels rather than follow the size
+of the window:
 
 ```julia
 s = window.scale
-button!(window, ID(1), relative_rect(window, Rect(16s, 16s, 120s, 28s)), "Reset")
+button!(window, ID(1), relative_rect(window, PixelRect(16s, 16s, 120s, 28s)), "Reset")
 ```
 
 See also [`pixel_rect`](@ref), which goes the other way.
 """
-function relative_rect(window::Window, rect::Rect)
+function relative_rect(window::Window, rect::PixelRect)
     width, height = max.(window.size, 1)        # a minimized window has no size
     return Rect(rect.x / width, rect.y / height, rect.width / width, rect.height / height)
 end
@@ -536,11 +535,11 @@ _word_held(buttons::ButtonSet) = Sys.isapple() ?
     _held(buttons, Buttons.key_left_control, Buttons.key_right_control)
 
 # The part of `rect` that the current clip lets through.
-function _visible(window::Window, rect::Rect)
+function _visible(window::Window, rect::PixelRect)
     x, y, width, height = _current_clip(window)
     x0, y0 = max(rect.x, x), max(rect.y, y)
     x1, y1 = min(rect.x + rect.width, x + width), min(rect.y + rect.height, y + height)
-    return Rect(x0, y0, max(0.0, x1 - x0), max(0.0, y1 - y0))
+    return PixelRect(x0, y0, max(0.0, x1 - x0), max(0.0, y1 - y0))
 end
 
 # Mouse handling common to all widgets. Returns whether the mouse is over the
@@ -551,7 +550,7 @@ end
 # select takes it from a click as well (`focus_on_click`): if clicking a button
 # left the focus on it, the next press of Space or Enter, which the application
 # may well use as a shortcut, would click it again.
-function _interact!(window::Window, id::ID, rect::Rect; focus_on_click::Bool = false)
+function _interact!(window::Window, id::ID, rect::PixelRect; focus_on_click::Bool = false)
     gui = window.gui
     gui.used = true
     _claim_id!(gui, id)
@@ -601,7 +600,7 @@ end
 
 # A widget's body: filled, with an outline in the accent color when it has
 # focus. Its corners are square, unless given a `radius` (in pixels).
-function _draw_box!(window::Window, rect::Rect, color::RGBA{Float32}; focused::Bool = false,
+function _draw_box!(window::Window, rect::PixelRect, color::RGBA{Float32}; focused::Bool = false,
                     outline::Union{Nothing,RGBA{Float32}} = nothing, radius::Real = 0)
     style = window.gui.style
     edge = focused ? style.accent : outline
@@ -617,7 +616,7 @@ end
 
 # Text in a rectangle, centered vertically and clipped to it. `align` is
 # :left, :center or :right; `offset` shifts left-aligned text to the left.
-function _draw_label!(window::Window, text::String, rect::Rect, color::RGBA{Float32};
+function _draw_label!(window::Window, text::String, rect::PixelRect, color::RGBA{Float32};
                       align::Symbol = :left, offset::Real = 0)
     size = _font_px(window)
     line = font_metrics(window.gui.font, size).line_height
@@ -638,7 +637,7 @@ end
 """
     block_mouse!(window, rect)
 
-Declare that `rect`, in coordinates relative to the window like those of
+Declare that `rect`, a [`Rect`](@ref) relative to the window like those of
 widgets, belongs to the interface, although no widget is there.
 The mouse over it then counts as over the interface (see [`over_gui`](@ref)),
 and widgets drawn *earlier* in the frame do not react to the mouse where
@@ -658,9 +657,8 @@ end
 """
     drop_target!(window, id::ID, rect; text = false, paths = false) -> (; hovering, drops)
 
-Let things that are dragged from other programs be dropped on `rect`, which
-is in fractions of the window's width and height like the rectangles of
-widgets: text (`text = true`), such as a selection or a link from a browser,
+Let things that are dragged from other programs be dropped on `rect`, a
+[`Rect`](@ref) relative to the window like the rectangles of widgets: text (`text = true`), such as a selection or a link from a browser,
 or files and folders (`paths = true`), such as from a file manager, or both.
 Returns:
 
@@ -746,7 +744,7 @@ function _seen(window::Window, id::ID, done::String)
     gui = window.gui
     regions = window.drawing ? gui.regions_before : gui.regions
     index = findlast(region -> region[1] == id, regions)
-    rect = index === nothing ? Rect(0, 0, 0, 0) : regions[index][2]
+    rect = index === nothing ? PixelRect(0, 0, 0, 0) : regions[index][2]
     (rect.width > 0 && rect.height > 0) || throw(ArgumentError(
         "no widget with $id could be seen in the last frame drawn, so it cannot be $done"))
     return rect
@@ -926,7 +924,7 @@ end
     background!(window, rect; color = window.gui.style.panel)
 
 A filled rectangle that belongs to the interface: what a group of widgets is
-drawn on. `rect` is relative to the window, like those of
+drawn on. `rect` is a [`Rect`](@ref) relative to the window, like those of
 widgets. Draw it before the widgets that go on it.
 
 The mouse over it counts as over the interface, so that clicks between the

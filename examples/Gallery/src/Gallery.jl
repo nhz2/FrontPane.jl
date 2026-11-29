@@ -92,7 +92,7 @@ mutable struct App
     const window::Window
     const scene::Scene                      # the cube
     const state::State
-    const texture::Rect                     # where the checkerboard is in the window's atlas
+    const texture::PixelRect                # where the checkerboard is in the window's atlas
     const plasma::Matrix{RGBA{N0f8}}        # an image that is made anew every frame
     const device_name::String
     other::Union{Nothing,Window}            # the second window, while it is open
@@ -236,8 +236,8 @@ function drawing_page!(app::App, at)
     draw_tri!(window, Vertex(x, y + unit, 0, 0, colorant"red"),
               Vertex(x + unit / 2, y, 0, 0, colorant"lime"), Vertex(x + unit, y + unit, 0, 0, colorant"blue"))
     # Rectangles with rounded corners; colors may be translucent.
-    draw_rect!(window, Rect(x + 1.2unit, y, unit, unit), RGBA(0.9, 0.6, 0.1, 1); radius = state.radius)
-    draw_rect!(window, Rect(x + 1.6unit, y + 0.3unit, unit, unit), RGBA(0.2, 0.6, 0.9, 0.6); radius = state.radius)
+    draw_rect!(window, PixelRect(x + 1.2unit, y, unit, unit), RGBA(0.9, 0.6, 0.1, 1); radius = state.radius)
+    draw_rect!(window, PixelRect(x + 1.6unit, y + 0.3unit, unit, unit), RGBA(0.2, 0.6, 0.9, 0.6); radius = state.radius)
     # The checkerboard from the atlas, tinted: two triangles with texture coordinates.
     t, tint = app.texture, RGBA(1, 0.8, 0.9, 1)
     left, top, right, bottom = x + 2.9unit, y, x + 3.9unit, y + unit
@@ -249,7 +249,7 @@ function drawing_page!(app::App, at)
     # Text at any size, and its measured size as a box behind it.
     y += 1.5unit
     width, height = measure_text(window.gui.font, "Text AVATAR ∫∂x"; size = state.text_size)
-    draw_rect!(window, Rect(x, y, width, height), RGBA(1, 1, 1, 0.12))
+    draw_rect!(window, PixelRect(x, y, width, height), RGBA(1, 1, 1, 0.12))
     draw_text!(window, "Text AVATAR ∫∂x", x, y; size = state.text_size, color = colorant"white")
 
     # A color image made anew every frame, drawn pixel for pixel.
@@ -266,12 +266,12 @@ function drawing_page!(app::App, at)
     draw_image!(window, plasma, area.x + 110, area.y + 8; opacity = state.opacity / 2)
 
     # Clipping: stripes that only show through a rectangle that moves.
-    stripes = Rect(area.x, area.y + 130, min(area.width, 360), 90)
-    hole = Rect(stripes.x + (0.5 + 0.5sin(time)) * (stripes.width - 120), stripes.y + 10, 120, 70)
+    stripes = PixelRect(area.x, area.y + 130, min(area.width, 360), 90)
+    hole = PixelRect(stripes.x + (0.5 + 0.5sin(time)) * (stripes.width - 120), stripes.y + 10, 120, 70)
     draw_rect!(window, stripes, RGBA(1, 1, 1, 0.08))
     push_clip!(window, hole)
     for index in 0:17
-        draw_rect!(window, Rect(stripes.x + 20index, stripes.y, 10, stripes.height), colorant"gold")
+        draw_rect!(window, PixelRect(stripes.x + 20index, stripes.y, 10, stripes.height), colorant"gold")
     end
     pop_clip!(window)
     return
@@ -398,8 +398,8 @@ function drop_page!(app::App, at)
     x, y = state.drop_at
     if state.time - state.drop_time < 1.5 && !isnan(x)
         arm, thick = 10 * window.scale, max(1.0, 2 * window.scale)
-        draw_rect!(window, Rect(x - arm, y - thick / 2, 2arm, thick), style.text)
-        draw_rect!(window, Rect(x - thick / 2, y - arm, thick, 2arm), style.text)
+        draw_rect!(window, PixelRect(x - arm, y - thick / 2, 2arm, thick), style.text)
+        draw_rect!(window, PixelRect(x - thick / 2, y - arm, thick, 2arm), style.text)
     end
 
     # What was dropped, and the clipboard's files.

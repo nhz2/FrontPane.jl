@@ -5,7 +5,7 @@
     @test_throws ArgumentError done_drawing!(window)
     @test_throws ArgumentError draw_tri!(window, Vertex(0, 0, 0, 0, WHITE),
                                          Vertex(1, 0, 0, 0, WHITE), Vertex(0, 1, 0, 0, WHITE))
-    @test_throws ArgumentError push_clip!(window, Rect(0, 0, 1, 1))
+    @test_throws ArgumentError push_clip!(window, PixelRect(0, 0, 1, 1))
 
     # An empty frame is the background.
     @test begin_drawing!(window) === window
@@ -58,11 +58,11 @@ end
 @testset "clipping" begin
     window = headless(size = (40, 20))
     begin_drawing!(window)
-    push_clip!(window, Rect(10, 5, 20, 10))
+    push_clip!(window, PixelRect(10, 5, 20, 10))
     rect!(window, 0, 0, 40, 20, WHITE)
-    push_clip!(window, Rect(0, 0, 15, 100))              # nested: intersects
+    push_clip!(window, PixelRect(0, 0, 15, 100))              # nested: intersects
     rect!(window, 0, 0, 40, 20, colorant"blue")
-    push_clip!(window, Rect(30, 0, 5, 5))                # empty intersection
+    push_clip!(window, PixelRect(30, 0, 5, 5))                # empty intersection
     rect!(window, 0, 0, 40, 20, colorant"red")
     pop_clip!(window)
     pop_clip!(window)
@@ -70,11 +70,11 @@ end
     @test_throws ArgumentError pop_clip!(window)         # ... and the frame is over
 
     begin_drawing!(window)
-    push_clip!(window, Rect(10, 5, 20, 10))
+    push_clip!(window, PixelRect(10, 5, 20, 10))
     rect!(window, 0, 0, 40, 20, WHITE)
-    push_clip!(window, Rect(0, 0, 15, 100))
+    push_clip!(window, PixelRect(0, 0, 15, 100))
     rect!(window, 0, 0, 40, 20, colorant"blue")
-    push_clip!(window, Rect(30, 0, 5, 5))
+    push_clip!(window, PixelRect(30, 0, 5, 5))
     rect!(window, 0, 0, 40, 20, colorant"red")
     pop_clip!(window)
     pop_clip!(window)
@@ -96,7 +96,7 @@ end
     # Column 1 is opaque, column 2 is transparent; row 2 is half.
     image = UInt8[0xff 0x00; 0x80 0x80]
     where = append_texture!(window, image)
-    @test where isa Rect && (where.width, where.height) == (2, 2)
+    @test where isa PixelRect && (where.width, where.height) == (2, 2)
     image .= 0x00                                         # the image was copied
     function draw()
         begin_drawing!(window)
@@ -221,10 +221,10 @@ end
 
     # Images are clipped, and one that is clipped away entirely costs nothing.
     begin_drawing!(window)
-    push_clip!(window, Rect(2, 2, 4, 4))
+    push_clip!(window, PixelRect(2, 2, 4, 4))
     draw_image!(window, fill(red, 20, 40), 0, 0)
     pop_clip!(window)
-    push_clip!(window, Rect(0, 0, 0, 0))
+    push_clip!(window, PixelRect(0, 0, 0, 0))
     draw_image!(window, fill(green, 20, 40), 0, 0)
     pop_clip!(window)
     @test length(window.frame_images) == 1
@@ -732,24 +732,24 @@ end
     # In the interface: stretched over a rectangle, in the order of the calls,
     # clipped, and with an opacity.
     begin_drawing!(window)
-    draw_image!(window, quarters, Rect(0, 0, 10, 10))
-    push_clip!(window, Rect(10, 0, 5, 10))
-    draw_image!(window, target, Rect(10, 0, 10, 10))
+    draw_image!(window, quarters, PixelRect(0, 0, 10, 10))
+    push_clip!(window, PixelRect(10, 0, 5, 10))
+    draw_image!(window, target, PixelRect(10, 0, 10, 10))
     pop_clip!(window)
-    draw_image!(window, target, Rect(0, 0, 0, 5))                        # nothing to it
+    draw_image!(window, target, PixelRect(0, 0, 0, 5))                        # nothing to it
     @test done_drawing!(window)
     image = screenshot(window)
     @test all(==(red), image[1:5, 1:5]) && all(==(green), image[1:5, 6:10])
     @test all(==(blue), image[6:10, 1:5]) && all(==(white), image[6:10, 6:10])
     @test all(==(red), image[:, 11:15]) && all(==(black), image[:, 16:20])
     begin_drawing!(window)
-    draw_image!(window, target, Rect(0, 0, 20, 10); opacity = 0.5)
+    draw_image!(window, target, PixelRect(0, 0, 20, 10); opacity = 0.5)
     done_drawing!(window)
     @test all(pixel -> close_to(pixel, RGBA(0.735, 0, 0, 1); tolerance = 3 / 255), screenshot(window))
 
     # Drawn to, and shown in the interface, in one frame.
     begin_drawing!(window)
-    draw_image!(window, target, Rect(0, 0, 20, 10))
+    draw_image!(window, target, PixelRect(0, 0, 20, 10))
     commands = begin_commands!(window)
     begin_pass!(commands, target)
     show!(commands, quarters)
@@ -773,7 +773,7 @@ end
 
     # What cannot be done.
     begin_drawing!(window)
-    @test_throws ArgumentError draw_image!(window, GPUTexture(headless(size = (4, 4)), 2, 2), Rect(0, 0, 1, 1))
+    @test_throws ArgumentError draw_image!(window, GPUTexture(headless(size = (4, 4)), 2, 2), PixelRect(0, 0, 1, 1))
     commands = begin_commands!(window)
     @test_throws ArgumentError begin_pass!(commands, quarters)          # made from an image
     close(bright)

@@ -171,7 +171,7 @@ end
     function frame(size = 18)
         begin_drawing!(window)
         draw_text!(window, "Sphinx of black quartz", 5, 5; size, color = black)
-        draw_rect!(window, Rect(250, 40, 30, 30), black; radius = 6)
+        draw_rect!(window, PixelRect(250, 40, 30, 30), black; radius = 6)
         done_drawing!(window)
         return screenshot(window)
     end

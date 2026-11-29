@@ -58,7 +58,7 @@ happens; a wait on it ends when enough time has been fed.
   `window.dt / 1e9` is in seconds. Updated together with `size`.
 - `background::RGBA{Float32}`: the color each frame is cleared to. Assignable.
 - `cursor::Cursor`: the mouse pointer shape, as last set by [`set_cursor!`](@ref).
-- `text_input::Union{Nothing,Rect}`: where text is being entered, as last set
+- `text_input::Union{Nothing,PixelRect}`: where text is being entered, as last set
   by [`start_text_input!`](@ref); `nothing` when no text is being entered.
 - `gui::Gui`: the user-interface state the window owns, including
   `window.gui.font`, the default [`Font`](@ref) for [`draw_text!`](@ref).
@@ -89,7 +89,7 @@ mutable struct Window
     dt::Int64
     background::RGBA{Float32}
     cursor::Cursor
-    text_input::Union{Nothing,Rect}
+    text_input::Union{Nothing,PixelRect}
     const gui::Gui
     const instance::VkInstance
     const physical_device::VkPhysicalDevice
@@ -1022,7 +1022,7 @@ function _apply_cursor!(window::Window, cursor::Cursor)
 end
 
 """
-    start_text_input!(window, caret::Rect)
+    start_text_input!(window, caret::PixelRect)
 
 Tell the operating system that the user is entering text in `window`, and
 that the caret (the text cursor) is at `caret`, in pixels. Call it when a text
@@ -1047,7 +1047,7 @@ as `EventTags.composition` events (see [`Event`](@ref)), which
     told, and it is only in use between this and [`stop_text_input!`](@ref):
     otherwise keys arrive as they are pressed.
 """
-function start_text_input!(window::Window, caret::Rect)
+function start_text_input!(window::Window, caret::PixelRect)
     _check_open(window)
     if window.text_input != caret
         window.text_input = caret
@@ -1209,10 +1209,10 @@ _texel(x::Real) = round(UInt8, 255 * clamp(Float64(x), 0.0, 1.0))
 _texel(x::Colorant) = _texel(gray(convert(Gray, x)))
 
 """
-    append_texture!(window, image::AbstractMatrix) -> Rect
+    append_texture!(window, image::AbstractMatrix) -> PixelRect
 
 Add `image` to the window's texture and return where it was put, as a
-[`Rect`](@ref) in texels. Use that rectangle for the texture coordinates of
+[`PixelRect`](@ref) in texels. Use that rectangle for the texture coordinates of
 the vertices that draw it: `rect.x`, `rect.y` is the top-left corner of
 `image[1, 1]` and `rect.x + rect.width`, `rect.y + rect.height` the
 bottom-right corner of the image.
@@ -1252,7 +1252,7 @@ function append_texture!(window::Window, image::AbstractMatrix)
             _texel(image[clamp(row, 1, height), clamp(column, 1, width)])
     end
     atlas.version += 1
-    return Rect(x0 + 1, y0 + 1, width, height)
+    return PixelRect(x0 + 1, y0 + 1, width, height)
 end
 
 """
@@ -1300,14 +1300,14 @@ function _current_clip(window::Window)
 end
 
 """
-    push_clip!(window, rect::Rect)
+    push_clip!(window, rect::PixelRect)
 
 Restrict drawing to `rect` until the matching [`pop_clip!`](@ref). Clips nest:
 the area drawn to is the intersection of every clip that is currently pushed,
 in the current overlay (see [`push_overlay!`](@ref)), which starts with none.
 The edges of `rect` are rounded to whole pixels.
 """
-function push_clip!(window::Window, rect::Rect)
+function push_clip!(window::Window, rect::PixelRect)
     _check_drawing(window)
     x, y, width, height = _current_clip(window)
     edge(value, low, high) = isnan(value) ? low : Int32(clamp(round(value), low, high))
@@ -1418,7 +1418,7 @@ end
 
 """
     draw_image!(window, image::AbstractMatrix{<:Colorant}, x, y; opacity = 1)
-    draw_image!(window, texture::GPUTexture, rect::Rect; opacity = 1)
+    draw_image!(window, texture::GPUTexture, rect::PixelRect; opacity = 1)
 
 Draw a color image with its top-left corner at `(x, y)`, in pixels. One
 element of `image` becomes exactly one pixel: `image[row, column]` lands at
@@ -1469,7 +1469,7 @@ function draw_image!(window::Window, image::AbstractMatrix{<:Colorant}, x::Real,
     return window
 end
 
-function draw_image!(window::Window, texture::GPUTexture, rect::Rect; opacity::Real = 1)
+function draw_image!(window::Window, texture::GPUTexture, rect::PixelRect; opacity::Real = 1)
     _check_drawing(window)
     texture.open || throw(ArgumentError("the texture is closed"))
     texture.graphics === window.graphics || throw(ArgumentError("the texture belongs to another window"))
@@ -1716,7 +1716,7 @@ interface:
 view = GPUTexture(window, 512, 512)                 # once
 
 begin_drawing!(window)
-draw_image!(window, view, Rect(20, 20, 512, 512))   # where it goes in the interface
+draw_image!(window, view, PixelRect(20, 20, 512, 512))   # where it goes in the interface
 commands = begin_commands!(window)
 if commands !== nothing
     begin_pass!(commands, view)                     # the scene, to the texture

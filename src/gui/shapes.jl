@@ -51,7 +51,7 @@ const ROUNDED_RECT_VERTICES = 42
 
 # Append the triangles of a rounded rectangle: always the same number of
 # vertices, so that one can be overwritten by another later.
-function _rounded_rect!(out::Vector{Vertex}, atlas::GlyphAtlas, rect::Rect, radius::Real,
+function _rounded_rect!(out::Vector{Vertex}, atlas::GlyphAtlas, rect::PixelRect, radius::Real,
                         color::RGBA{Float32})
     x0, y0 = round(rect.x), round(rect.y)
     x1, y1 = round(rect.x + rect.width), round(rect.y + rect.height)
@@ -79,12 +79,12 @@ function _rounded_rect!(out::Vector{Vertex}, atlas::GlyphAtlas, rect::Rect, radi
 end
 
 """
-    draw_rect!(window, rect::Rect, color; radius = 0)
+    draw_rect!(window, rect::PixelRect, color; radius = 0)
 
 Fill `rect` with `color`, with corners rounded to `radius` pixels. The edges
 of rounded corners are smooth. The rectangle is placed on whole pixels.
 """
-function draw_rect!(window::Window, rect::Rect, color::Colorant; radius::Real = 0)
+function draw_rect!(window::Window, rect::PixelRect, color::Colorant; radius::Real = 0)
     _check_drawing(window)
     shape = empty!(window.gui.shape)
     _rounded_rect!(shape, window.gui.atlas, rect, radius, convert(RGBA{Float32}, color))

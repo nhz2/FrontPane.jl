@@ -78,7 +78,7 @@ function slider!(window::Window, id::ID, rect::Rect, value,
     # The filled part is the whole bar in the accent color, seen through a
     # clip, so that its left corners stay rounded.
     edge = focused ? max(1.0, _px(window, 1.5)) : 0.0
-    push_clip!(window, Rect(rect.x, rect.y, round(rect.width * position), rect.height))
+    push_clip!(window, PixelRect(rect.x, rect.y, round(rect.width * position), rect.height))
     draw_rect!(window, inset(rect, edge), style.accent; radius = max(0, radius - edge))
     pop_clip!(window)
     _draw_label!(window, string(format(value)), rect, style.text; align = :center)

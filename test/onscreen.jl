@@ -61,7 +61,7 @@ end
         # Cursor shapes and the text-input state reach the window system.
         for cursor in instances(Cursor)
             set_cursor!(window, cursor)
-            start_text_input!(window, Rect(10, 10 + Int(cursor), 1, 16))
+            start_text_input!(window, PixelRect(10, 10 + Int(cursor), 1, 16))
             deadline = time_ns() + 2_000_000_000
             while (window.inbox.applied_cursor !== cursor || (@atomic window.inbox.requests_pending)) &&
                   time_ns() < deadline

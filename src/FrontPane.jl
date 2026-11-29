@@ -51,7 +51,7 @@ export open_window, begin_drawing!, done_drawing!, Commands, begin_commands!, be
        set_cursor!, start_text_input!, stop_text_input!, get_clipboard, set_clipboard!,
        get_clipboard_paths, set_clipboard_paths!,
        Cursor, Cursors, Gui,
-       Window, Event, EventTag, EventTags, Button, Buttons, ButtonSet, Vertex, Rect,
+       Window, Event, EventTag, EventTags, Button, Buttons, ButtonSet, Vertex, Rect, PixelRect,
        GPUBuffer, GPUPipeline, GPUTexture, write_buffer!, write_texture!, draw_pipeline!, @glsl_str, @glsl_file,
        Font, default_font, DEJAVU_SANS, font_metrics, draw_text!, measure_text, clear_atlas!, draw_rect!,
        ID, Style, label!, button!, checkbox!, slider!, choice!, text_field!, selectable_label!,

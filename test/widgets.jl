@@ -20,16 +20,16 @@ function key!(window, button; repeat = 0)
     feed_button!(window, button, false)
 end
 
-# Widget rectangles are relative to the window. The tests think in pixels,
-# which is easier to check against where the mouse is put.
-placed(window, x, y, width, height) = relative_rect(window, Rect(x, y, width, height))
+# Widgets are mostly given rectangles relative to the window. The tests think
+# in pixels, which is easier to check against where the mouse is put.
+placed(window, x, y, width, height) = relative_rect(window, PixelRect(x, y, width, height))
 placed(window, x, y, size::Tuple) = placed(window, x, y, size...)
 
 @testset "shapes" begin
     window = headless(size = (60, 40))
     begin_drawing!(window)
-    @test draw_rect!(window, Rect(10, 10, 40, 20), colorant"white"; radius = 8) === window
-    draw_rect!(window, Rect(2.4, 2.6, 4, 4), colorant"red")       # no radius, snapped to pixels
+    @test draw_rect!(window, PixelRect(10, 10, 40, 20), colorant"white"; radius = 8) === window
+    draw_rect!(window, PixelRect(2.4, 2.6, 4, 4), colorant"red")       # no radius, snapped to pixels
     done_drawing!(window)
     image = screenshot(window)
     black, white = RGBA{N0f8}(0, 0, 0, 1), RGBA{N0f8}(1, 1, 1, 1)
@@ -42,12 +42,12 @@ placed(window, x, y, size::Tuple) = placed(window, x, y, size...)
     @test all(==(RGBA{N0f8}(1, 0, 0, 1)), image[4:7, 3:6]) && image[3, 3] == black
     # A radius larger than fits is limited to a half circle.
     begin_drawing!(window)
-    draw_rect!(window, Rect(10, 10, 40, 20), colorant"white"; radius = 500)
+    draw_rect!(window, PixelRect(10, 10, 40, 20), colorant"white"; radius = 500)
     done_drawing!(window)
     image = screenshot(window)
     @test image[20, 11] != black && image[11, 11] == black && all(==(white), image[11:30, 21:40])
     close(window)
-    @test_throws ArgumentError draw_rect!(window, Rect(0, 0, 1, 1), colorant"white")
+    @test_throws ArgumentError draw_rect!(window, PixelRect(0, 0, 1, 1), colorant"white")
 end
 
 @testset "rectangles" begin
@@ -84,6 +84,18 @@ end
     @test [row!(rows).y for _ in 1:2] == [20, 40] && row!(rows, 10) == Rect(10, 60, 100, 10)
     @test rows.area == Rect(10, 75, 100, 5) && row!(rows) == Rect(10, 75, 100, 5)
     @test_throws ArgumentError split_rows(area, -1)
+
+    # The same works in pixels, and gives back the kind it was given. The two
+    # kinds are never equal.
+    pixels = PixelRect(10, 20, 100, 60)
+    @test pixels != area
+    @test inset(pixels, 5) == PixelRect(15, 25, 90, 50)
+    @test cut_top(pixels, 20; gap = 5) == (PixelRect(10, 20, 100, 20), PixelRect(10, 45, 100, 35))
+    @test all(piece -> piece isa PixelRect, (cut_bottom(pixels, 5)..., cut_left(pixels, 5)..., cut_right(pixels, 5)...))
+    @test eltype(split_columns(pixels, 3)) === PixelRect && eltype(split_rows(area, 3)) === Rect
+    rows = Rows(pixels, 15)
+    @test rows isa Rows{PixelRect} && row!(rows) == PixelRect(10, 20, 100, 15)
+    @test Rows(area, 15) isa Rows{Rect}
 end
 
 @testset "ID" begin
@@ -120,7 +132,7 @@ end
         draw()
         pixels = pixel_rect(window, spot)
         width, height = size
-        @test pixels == Rect(round(0.25 * width), round(0.5 * height),
+        @test pixels == PixelRect(round(0.25 * width), round(0.5 * height),
                              round(0.75 * width) - round(0.25 * width),
                              round(0.75 * height) - round(0.5 * height))
         image = screenshot(window)
@@ -132,10 +144,27 @@ end
         @test draw() === true
         click!(window, 0.5 * width, 0.4 * height)
         @test draw() === false
-        # The two conversions undo each other.
-        @test pixel_rect(window, relative_rect(window, Rect(7, 9, 30, 12))) == Rect(7, 9, 30, 12)
+        # The two conversions undo each other, and each takes only the other kind.
+        @test pixel_rect(window, relative_rect(window, PixelRect(7, 9, 30, 12))) == PixelRect(7, 9, 30, 12)
+        @test_throws MethodError pixel_rect(window, pixels)
+        @test_throws MethodError relative_rect(window, spot)
         close(window)
     end
+
+    # Widgets take only rectangles relative to the window; the drawing
+    # functions only pixels.
+    window = headless(size = (200, 100))
+    begin_drawing!(window)
+    fixed = PixelRect(10, 10, 80, 20)
+    @test_throws MethodError button!(window, ID(1), fixed, "Fixed")
+    @test_throws MethodError label!(window, fixed, "Fixed")
+    @test_throws MethodError background!(window, fixed)
+    @test_throws MethodError drop_target!(window, ID(2), fixed; text = true)
+    @test_throws MethodError begin_scroll!(window, ID(3), fixed, 0)
+    @test_throws MethodError draw_rect!(window, Rect(0, 0, 1, 1), colorant"white")
+    @test_throws MethodError push_clip!(window, Rect(0, 0, 1, 1))
+    done_drawing!(window)
+    close(window)
 
     # Neighbors share their edge whatever the window size: no gaps, no overlap.
     window = headless(size = (101, 37), background = colorant"white")
@@ -470,7 +499,7 @@ end
     click!(window, x, y)                       # focus, caret after the last character
     @test draw() == "abc" && wants_keyboard(window)
     caret = window.text_input
-    @test caret isa Rect && 20 < caret.x < x && 20 <= caret.y < 46
+    @test caret isa PixelRect && 20 < caret.x < x && 20 <= caret.y < 46
     feed_text!(window, "d")
     feed_text!(window, "é日")                   # more than one character, not ASCII
     @test draw() == "abcdé日"
@@ -1028,7 +1057,7 @@ end
 
     # Widgets are clipped like everything else: the hidden part does not react.
     clipped() = gui_frame(window) do
-        push_clip!(window, Rect(0, 0, 60, 240))
+        push_clip!(window, PixelRect(0, 0, 60, 240))
         clicked = button!(window, ID(1), placed(window, 20, 20, 100, 30), "Half hidden")
         pop_clip!(window)
         clicked
@@ -1196,7 +1225,7 @@ end
     # Begin and end go in pairs, with what is pushed between them popped.
     begin_drawing!(window)
     begin_scroll!(window, ID(1), area, 0)
-    push_clip!(window, Rect(0, 0, 10, 10))
+    push_clip!(window, PixelRect(0, 0, 10, 10))
     @test_throws "push_clip!" end_scroll!(window)
     begin_drawing!(window)
     begin_scroll!(window, ID(1), area, 0)
@@ -1227,9 +1256,9 @@ end
 
     # A frame without widgets leaves the cursor and text input alone.
     set_cursor!(window, Cursors.crosshair)
-    start_text_input!(window, Rect(1, 2, 3, 4))
+    start_text_input!(window, PixelRect(1, 2, 3, 4))
     gui_frame(() -> nothing, window)
-    @test window.cursor === Cursors.crosshair && window.text_input == Rect(1, 2, 3, 4)
+    @test window.cursor === Cursors.crosshair && window.text_input == PixelRect(1, 2, 3, 4)
 
     # Asked for during a frame, a pointer shape holds wherever no widget has a say.
     mixed() = gui_frame(window) do
@@ -1818,7 +1847,7 @@ end
 
 @testset "overlays" begin
     window = headless(size = (80, 40))
-    band!(x0, x1, color; y0 = 0, y1 = 20) = draw_rect!(window, Rect(x0, y0, x1 - x0, y1 - y0), color)
+    band!(x0, x1, color; y0 = 0, y1 = 20) = draw_rect!(window, PixelRect(x0, y0, x1 - x0, y1 - y0), color)
     red, green, blue, yellow, magenta = colorant"red", colorant"lime", colorant"blue", colorant"yellow", colorant"magenta"
 
     # The tree, drawn depth first: the frame, then A with its own drawing
@@ -1843,11 +1872,11 @@ end
 
     # An overlay starts with no clip, and the clips come back after it.
     begin_drawing!(window)
-    push_clip!(window, Rect(0, 0, 10, 40))
+    push_clip!(window, PixelRect(0, 0, 10, 40))
     push_overlay!(window)
     band!(0, 80, green)
     @test_throws ArgumentError pop_clip!(window)        # the frame's clip is not the overlay's
-    push_clip!(window, Rect(0, 0, 5, 5))
+    push_clip!(window, PixelRect(0, 0, 5, 5))
     @test_throws ArgumentError pop_overlay!(window)     # its own clip is still pushed
     pop_clip!(window)
     pop_overlay!(window)
