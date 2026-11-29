@@ -138,6 +138,35 @@ mutable struct X11Window
     lock_tried::UInt64                  # when grabbing it was last tried
 end
 
+# The atoms of the protocol for dragging and dropping, XDND (see "Dragging and dropping").
+struct X11DndAtoms
+    aware::XAtom
+    enter::XAtom
+    position::XAtom
+    status::XAtom
+    leave::XAtom
+    drop::XAtom
+    finished::XAtom
+    selection::XAtom
+    type_list::XAtom
+    action_copy::XAtom
+    uri_list::XAtom
+    netscape_url::XAtom                 # how Firefox offers a link
+    moz_url::XAtom                      # how programs built on Chromium offer what has a URL
+    text_utf8::XAtom                    # text/plain;charset=utf-8
+    text_plain::XAtom
+    gnome_files::XAtom                  # x-special/gnome-copied-files, for the clipboard
+end
+
+X11DndAtoms(display::Ptr{Cvoid}) = X11DndAtoms(
+    _x11_atom(display, "XdndAware"), _x11_atom(display, "XdndEnter"), _x11_atom(display, "XdndPosition"),
+    _x11_atom(display, "XdndStatus"), _x11_atom(display, "XdndLeave"), _x11_atom(display, "XdndDrop"),
+    _x11_atom(display, "XdndFinished"), _x11_atom(display, "XdndSelection"),
+    _x11_atom(display, "XdndTypeList"), _x11_atom(display, "XdndActionCopy"),
+    _x11_atom(display, "text/uri-list"), _x11_atom(display, NETSCAPE_URL), _x11_atom(display, MOZ_URL),
+    _x11_atom(display, "text/plain;charset=utf-8"),
+    _x11_atom(display, "text/plain"), _x11_atom(display, GNOME_COPIED_FILES))
+
 mutable struct X11Backend <: Backend
     const display::Ptr{Cvoid}
     const connection::Cint              # the file descriptor of the connection to the server
@@ -146,6 +175,7 @@ mutable struct X11Backend <: Backend
     const root::XID
     const helper::XID                   # an invisible window that owns the clipboard
     const scale::Float64
+    const vulkan_display::Ptr{Cvoid}    # a connection of Vulkan's own: see `_create_surface!`
     const input_method::Ptr{Cvoid}      # C_NULL if there is none
     const input_style::Culong           # the style its input contexts are made with
     const font_set::Ptr{Cvoid}          # needed by input contexts that position the preedit
@@ -158,9 +188,17 @@ mutable struct X11Backend <: Backend
     const scratch::Vector{UInt8}        # a second event: one peeked at, or one being sent
     const text::Vector{UInt8}
     clipboard::String                   # what we put on the clipboard, while we own it
+    clipboard_uris::String              # the files we put there, as a "text/uri-list"; empty for text
     owns_clipboard::Bool
     blank_cursor::XID                   # an invisible pointer; 0 until first used
     locked_window::XID                  # the window that has the mouse locked; 0 if none
+    # What is being dragged over one of our windows, see "Dragging and dropping".
+    drag_source::XID                    # the window it is dragged from; 0 while there is no drag
+    drag_version::Int                   # of XDND, that the source speaks
+    drag_files::Bool                    # it is on offer as a list of files
+    drag_uris::XAtom                    # ... as this kind: text/uri-list, _NETSCAPE_URL or text/x-moz-url
+    drag_text::XAtom                    # the kind of text it is on offer as; 0 for none
+    drag_position::Tuple{Float64,Float64}   # where it is, in pixels of our window
     # Atoms.
     const wm_protocols::XAtom
     const wm_delete_window::XAtom
@@ -175,6 +213,7 @@ mutable struct X11Backend <: Backend
     const targets::XAtom
     const incr::XAtom
     const transfer::XAtom               # the property clipboard contents arrive in
+    const xdnd::X11DndAtoms
 end
 
 # ---------------------------------------------------------------------------
@@ -201,7 +240,7 @@ end
 # Starting and stopping.
 
 function _start_backend(::Type{X11Backend}, platform::Platform)
-    # Two threads use the connection: this one, and the one Vulkan presents on.
+    # Vulkan uses its connection from threads of its own.
     ccall((:XInitThreads, libX11), Cint, ()) == 0 &&
         error("the X library cannot be used from more than one thread")
     display = ccall((:XOpenDisplay, libX11), Ptr{Cvoid}, (Ptr{Cvoid},), C_NULL)
@@ -240,28 +279,36 @@ function _start_backend(::Type{X11Backend}, platform::Platform)
           X_PropertyChangeMask)
 
     input_method, input_style, font_set = _x11_open_input_method(display)
+    vulkan_display = ccall((:XOpenDisplay, libX11), Ptr{Cvoid}, (Ptr{Cvoid},), C_NULL)
+    vulkan_display == C_NULL && error("could not connect to the X server a second time, for drawing")
 
     return X11Backend(display, ccall((:XConnectionNumber, libX11), Cint, (Ptr{Cvoid},), display),
-        pipe[1], pipe[2], root, helper, scale, input_method, input_style, font_set,
+        pipe[1], pipe[2], root, helper, scale, vulkan_display, input_method, input_style, font_set,
         Dict{XID,X11Window}(), zeros(XID, length(instances(Cursor))),
         _x11_find_xinput(display), -1, X11Scroller[],
-        zeros(UInt8, 192), zeros(UInt8, 192), zeros(UInt8, 256), "", false, XID(0), XID(0),
+        zeros(UInt8, 192), zeros(UInt8, 192), zeros(UInt8, 256), "", "", false, XID(0), XID(0),
+        XID(0), 0, false, XAtom(0), XAtom(0), (NaN, NaN),
         _x11_atom(display, "WM_PROTOCOLS"), _x11_atom(display, "WM_DELETE_WINDOW"),
         _x11_atom(display, "_NET_WM_NAME"), _x11_atom(display, "_NET_WM_STATE"),
         _x11_atom(display, "_NET_WM_STATE_HIDDEN"), _x11_atom(display, "_NET_WM_SYNC_REQUEST"),
         _x11_atom(display, "_NET_WM_SYNC_REQUEST_COUNTER"), _x11_has_sync(display),
         _x11_atom(display, "UTF8_STRING"),
         _x11_atom(display, "CLIPBOARD"), _x11_atom(display, "TARGETS"),
-        _x11_atom(display, "INCR"), _x11_atom(display, "FRONTPANE_TRANSFER"))
+        _x11_atom(display, "INCR"), _x11_atom(display, "FRONTPANE_TRANSFER"), X11DndAtoms(display))
 end
 
 _vulkan_extensions(::X11Backend) = ["VK_KHR_surface", "VK_KHR_xlib_surface"]
 _event_descriptor(backend::X11Backend) = Int(backend.connection)
+# Nothing but the server makes work here, except what is tried again until
+# it takes: see `_process_events!`.
+_x11_retrying(backend::X11Backend) = _x11_awaiting_frames(backend) || _x11_lock_pending(backend)
+_next_deadline(backend::X11Backend) = _x11_retrying(backend) ? time_ns() + 10_000_000 : typemax(UInt64)
 
 function _stop!(backend::X11Backend, platform::Platform)
     backend.input_method == C_NULL ||
         ccall((:XCloseIM, libX11), Cint, (Ptr{Cvoid},), backend.input_method)
     ccall((:XDestroyWindow, libX11), Cint, (Ptr{Cvoid}, XID), backend.display, backend.helper)
+    ccall((:XCloseDisplay, libX11), Cint, (Ptr{Cvoid},), backend.vulkan_display)
     ccall((:XCloseDisplay, libX11), Cint, (Ptr{Cvoid},), backend.display)
     ccall(:close, Cint, (Cint,), backend.wake_read)
     ccall(:close, Cint, (Cint,), backend.wake_write)
@@ -269,15 +316,6 @@ function _stop!(backend::X11Backend, platform::Platform)
 end
 
 # May be called from any thread. A full pipe means a wake is already on its way.
-# Drawing shares the connection to the server with this backend: Vulkan
-# presents frames over it, on the task that draws, and whenever it reads from
-# the connection it takes in everything that has arrived, input included. That
-# input then waits inside Xlib, where the platform thread, asleep until the
-# connection has something to read, does not see it: a key could go unnoticed
-# until something else happened, half a second later in measurements. So the
-# platform thread is woken after every frame to look at what is waiting.
-_after_frame(backend::X11Backend) = _wake(backend)
-
 function _wake(backend::X11Backend)
     byte = Ref{UInt8}(1)
     ccall(:write, Cssize_t, (Cint, Ptr{UInt8}, Csize_t), backend.wake_write, byte, 1)
@@ -438,6 +476,11 @@ function _create_window!(backend::X11Backend, platform::Platform, request::Reque
     ccall((:XChangeProperty, libX11), Cint,
           (Ptr{Cvoid}, XID, XAtom, XAtom, Cint, Cint, Ptr{UInt8}, Cint),
           display, id, backend.net_wm_name, backend.utf8_string, 8, 0, title, sizeof(title))
+    # Things can be dropped on it: the version of XDND it speaks, an ATOM (atom 4).
+    version = Ref(Culong(X11_XDND_VERSION))
+    ccall((:XChangeProperty, libX11), Cint,
+          (Ptr{Cvoid}, XID, XAtom, XAtom, Cint, Cint, Ptr{Culong}, Cint),
+          display, id, backend.xdnd.aware, 4, 32, 0, version, 1)
     # WM_CLASS (atom 67, a STRING, atom 31): what desktops group windows by.
     class = "frontpane\0FrontPane\0"
     ccall((:XChangeProperty, libX11), Cint,
@@ -475,8 +518,19 @@ function _destroy_window!(backend::X11Backend, platform::Platform, handle::Ptr{C
     return
 end
 
-_create_surface!(backend::X11Backend, request::Request) = _vk_create_surface!(request, vkCreateXlibSurfaceKHR,
-    @vkstruct VkXlibSurfaceCreateInfoKHR(dpy = backend.display, window = _window_id(request.handle)))
+# Vulkan gets a connection to the server of its own to draw into the window
+# over. Whoever reads from a connection takes in everything that has arrived
+# on it, and a graphics driver reads from its connection on threads of its own
+# while frames are shown: over ours it would take in input too, which would
+# then wait inside Xlib, where watching the connection does not find it. This
+# way nobody else reads from ours, and it is readable exactly when there is
+# something for us. A window is the server's, so any connection can draw into
+# it, once the server has heard of it: hence the XSync.
+function _create_surface!(backend::X11Backend, request::Request)
+    ccall((:XSync, libX11), Cint, (Ptr{Cvoid}, Cint), backend.display, 0)
+    return _vk_create_surface!(request, vkCreateXlibSurfaceKHR,
+        @vkstruct VkXlibSurfaceCreateInfoKHR(dpy = backend.vulkan_display, window = _window_id(request.handle)))
+end
 
 # A frame of the software renderer is put into the window as an image. Its
 # pixels are 32 bits, B G R and a byte the server does not look at, which is
@@ -638,13 +692,10 @@ function _x11_wait(backend::X11Backend, timeout_ms::Integer)
 end
 
 function _process_events!(backend::X11Backend, platform::Platform; block::Bool)
-    # Not for ever: anything else that reads from the connection (see
-    # `_after_frame`) can take in an event and leave it waiting inside Xlib,
-    # where sleeping on the connection does not find it. Looking ten times a
-    # second puts a bound on that, at next to no cost.
     # While a window manager is waiting for an answer, or the mouse is waiting
-    # to be locked (see `_x11_retry_locks!`), look often.
-    block && _x11_wait(backend, _x11_awaiting_frames(backend) || _x11_lock_pending(backend) ? 10 : 100)
+    # to be locked (see `_x11_retry_locks!`), look often; otherwise sleep
+    # until there is something.
+    block && _x11_wait(backend, _x11_retrying(backend) ? 10 : -1)
     display = backend.display
     event = backend.event
     while ccall((:XPending, libX11), Cint, (Ptr{Cvoid},), display) > 0
@@ -775,6 +826,8 @@ function _x11_handle!(backend::X11Backend, filtered::Bool)
                                 (_field(event, Clong, 72) % UInt32 % Int64)
             window.sync_size = 0
             window.sync_frame = 0
+        else
+            _x11_drag_message!(backend, window)
         end
     end
     return
@@ -1250,8 +1303,15 @@ end
 # So copying means becoming the owner and answering such requests for as long
 # as we are, and pasting means asking the owner and waiting for the answer.
 
-function _set_clipboard!(backend::X11Backend, text::String)
-    backend.clipboard = text
+_set_clipboard!(backend::X11Backend, text::String) = _x11_set_clipboard!(backend, text, "")
+
+_set_clipboard_paths!(backend::X11Backend, paths::Vector{String}, text::String) =
+    _x11_set_clipboard!(backend, text, _uri_list(paths))
+
+# Put `text` on the clipboard, or, if `uris` is not empty, files, as a
+# "text/uri-list", with `text` for programs that only take text, if any.
+function _x11_set_clipboard!(backend::X11Backend, text::String, uris::String)
+    backend.clipboard, backend.clipboard_uris = text, uris
     ccall((:XSetSelectionOwner, libX11), Cint, (Ptr{Cvoid}, XAtom, XID, Culong),
           backend.display, backend.clipboard_atom, backend.helper, 0)
     backend.owns_clipboard = ccall((:XGetSelectionOwner, libX11), XID, (Ptr{Cvoid}, XAtom),
@@ -1271,19 +1331,28 @@ function _x11_answer_selection_request!(backend::X11Backend)
     property == 0 && (property = target)        # what old programs mean by "none"
     answered = XAtom(0)
     if selection == backend.clipboard_atom && backend.owns_clipboard
-        text = backend.clipboard
+        uris = backend.clipboard_uris
+        files = !isempty(uris)
+        as_text = !files || !isempty(backend.clipboard)
+        xdnd = backend.xdnd
+        # What is asked for, if we have it: text, or files in one of two ways.
+        data = target == backend.utf8_string && as_text ? backend.clipboard :
+               target == xdnd.uri_list && files ? uris :
+               target == xdnd.gnome_files && files ? _gnome_copied_files(uris) : nothing
         if target == backend.targets
             # The formats on offer, as a list of atoms (type ATOM is atom 4).
-            formats = XAtom[backend.targets, backend.utf8_string]
+            formats = XAtom[backend.targets]
+            files && push!(formats, xdnd.uri_list, xdnd.gnome_files)
+            as_text && push!(formats, backend.utf8_string)
             ccall((:XChangeProperty, libX11), Cint,
                   (Ptr{Cvoid}, XID, XAtom, XAtom, Cint, Cint, Ptr{XAtom}, Cint),
                   display, requestor, property, 4, 32, 0, formats, length(formats))
             answered = property
-        elseif target == backend.utf8_string &&
-               sizeof(text) < 4 * ccall((:XMaxRequestSize, libX11), Clong, (Ptr{Cvoid},), display) - 128
+        elseif data !== nothing &&
+               sizeof(data) < 4 * ccall((:XMaxRequestSize, libX11), Clong, (Ptr{Cvoid},), display) - 128
             ccall((:XChangeProperty, libX11), Cint,
                   (Ptr{Cvoid}, XID, XAtom, XAtom, Cint, Cint, Ptr{UInt8}, Cint),
-                  display, requestor, property, backend.utf8_string, 8, 0, text, sizeof(text))
+                  display, requestor, property, target, 8, 0, data, sizeof(data))
             answered = property
         end
     end
@@ -1339,13 +1408,32 @@ function _get_clipboard(backend::X11Backend, platform::Platform)
     backend.owns_clipboard && return backend.clipboard
     ccall((:XGetSelectionOwner, libX11), XID, (Ptr{Cvoid}, XAtom), display, backend.clipboard_atom) == 0 &&
         return ""
-    # Ask the owner to put the text, as UTF-8, in a property of our helper window.
+    bytes = _x11_receive!(backend, backend.clipboard_atom, backend.utf8_string, Culong(0))
+    bytes === nothing && return ""       # refused: it is not text
+    text = String(bytes)
+    return isvalid(text) ? text : ""
+end
+
+function _get_clipboard_paths(backend::X11Backend, platform::Platform)
+    backend.owns_clipboard && return _paths_from_uri_list(backend.clipboard_uris)
+    ccall((:XGetSelectionOwner, libX11), XID, (Ptr{Cvoid}, XAtom), backend.display, backend.clipboard_atom) == 0 &&
+        return String[]
+    bytes = _x11_receive!(backend, backend.clipboard_atom, backend.xdnd.uri_list, Culong(0))
+    return bytes === nothing ? String[] : _paths_from_uri_list(String(bytes))
+end
+
+# Ask the owner of `selection` for its contents as `target`, in a property of
+# our helper window, and wait for them. `time` is that of the event that
+# asked, or 0 for "now". Returns the bytes, or `nothing` if the owner refused
+# or did not answer.
+function _x11_receive!(backend::X11Backend, selection::XAtom, target::XAtom, time::Culong)
+    display = backend.display
     ccall((:XDeleteProperty, libX11), Cint, (Ptr{Cvoid}, XID, XAtom), display, backend.helper, backend.transfer)
     ccall((:XConvertSelection, libX11), Cint, (Ptr{Cvoid}, XAtom, XAtom, XAtom, XID, Culong),
-          display, backend.clipboard_atom, backend.utf8_string, backend.transfer, backend.helper, 0)
+          display, selection, target, backend.transfer, backend.helper, time)
     ccall((:XFlush, libX11), Cint, (Ptr{Cvoid},), display)
-    _x11_await_helper_event!(backend, X_SelectionNotify) || return ""
-    _field(backend.scratch, XAtom, 56) == 0 && return ""       # refused: it is not text
+    _x11_await_helper_event!(backend, X_SelectionNotify) || return nothing
+    _field(backend.scratch, XAtom, 56) == 0 && return nothing
     bytes, type = _x11_take_property!(backend)
     if type == backend.incr
         # Too large for one piece: the owner sends a piece each time we take
@@ -1359,6 +1447,119 @@ function _get_clipboard(backend::X11Backend, platform::Platform)
             append!(bytes, piece)
         end
     end
-    text = String(bytes)
-    return isvalid(text) ? text : ""
+    return bytes
+end
+
+# ---------------------------------------------------------------------------
+# Dragging and dropping, through XDND
+# (https://www.freedesktop.org/wiki/Specifications/XDND/; see "Dragging and
+# dropping" in platform.jl for what is done with it).
+#
+# A window that takes drops says so with its XdndAware property. The program
+# that something is dragged from then sends it client messages: XdndEnter with
+# the kinds of data on offer, XdndPosition each time the pointer moves, which
+# it answers with XdndStatus to say whether it would take it, and finally
+# XdndLeave, or XdndDrop. On a drop, it asks for the data as it would for the
+# clipboard's (XdndSelection is the selection), and answers with XdndFinished.
+# Files come as a "text/uri-list". (The XDND code in GLFW's x11_window.c)
+
+const X11_XDND_VERSION = 5
+
+function _x11_drag_message!(backend::X11Backend, window::X11Window)
+    event = backend.event
+    xdnd = backend.xdnd
+    type = _field(event, XAtom, 40)
+    data(i::Int) = _field(event, Clong, 56 + 8 * i)     # data.l[i], from 0
+    source = data(0) % XID
+    if type == xdnd.enter
+        version = Int((data(1) >> 24) & 0xff)
+        backend.drag_source = version <= X11_XDND_VERSION ? source : XID(0)
+        backend.drag_version = version
+        backend.drag_position = (NaN, NaN)
+        # Up to three kinds are in the message; more are in a property of the source.
+        kinds = data(1) & 1 != 0 ? _x11_drag_kinds(backend, source) : XAtom[data(i) % XAtom for i in 2:4]
+        backend.drag_uris = xdnd.uri_list in kinds ? xdnd.uri_list :
+                            xdnd.netscape_url in kinds ? xdnd.netscape_url :
+                            xdnd.moz_url in kinds ? xdnd.moz_url : XAtom(0)
+        backend.drag_files = backend.drag_uris != 0
+        backend.drag_text = XAtom(0)
+        for kind in (backend.utf8_string, xdnd.text_utf8, xdnd.text_plain)
+            backend.drag_text == 0 && kind in kinds && (backend.drag_text = kind)
+        end
+    elseif source != backend.drag_source || source == 0
+        return
+    elseif type == xdnd.position
+        # Where the pointer is, on the screen: x in the high 16 bits, y in the low ones.
+        packed = data(2)
+        x, y = Ref{Cint}(0), Ref{Cint}(0)
+        child = Ref{XID}(0)
+        ccall((:XTranslateCoordinates, libX11), Cint,
+              (Ptr{Cvoid}, XID, XID, Cint, Cint, Ptr{Cint}, Ptr{Cint}, Ptr{XID}),
+              backend.display, backend.root, window.id, Cint((packed >> 16) & 0xffff),
+              Cint(packed & 0xffff), x, y, child)
+        backend.drag_position = (Float64(x[]), Float64(y[]))
+        taken = _drag_over!(window.inbox, x[], y[], backend.drag_files, backend.drag_text != 0)
+        # Taken or not, only as a copy, and with no rectangle to stay quiet in:
+        # ask again on every move.
+        _x11_send_drag_message!(backend, source, xdnd.status, window.id, Clong(taken),
+                                0, 0, taken && backend.drag_version >= 2 ? Clong(xdnd.action_copy) : 0)
+    elseif type == xdnd.leave
+        backend.drag_source = 0
+        _drag_end!(window.inbox)
+    elseif type == xdnd.drop
+        backend.drag_source = 0
+        time = backend.drag_version >= 1 ? data(2) % Culong : Culong(0)
+        text = backend.drag_text
+        x, y = backend.drag_position
+        dropped = !isnan(x) && _drop!(window.inbox, x, y, backend.drag_files, text != 0,
+            () -> (bytes = _x11_receive!(backend, xdnd.selection, backend.drag_uris, time);
+                   bytes === nothing ? nothing : _files_from_uris(
+                       backend.drag_uris == xdnd.netscape_url ? NETSCAPE_URL :
+                       backend.drag_uris == xdnd.moz_url ? MOZ_URL : "", String(bytes))),
+            () -> (bytes = _x11_receive!(backend, xdnd.selection, text, time);
+                   bytes === nothing ? nothing : (string = String(bytes); isvalid(string) ? string : nothing)))
+        isnan(x) && _drag_end!(window.inbox)
+        backend.drag_version >= 2 &&
+            _x11_send_drag_message!(backend, source, xdnd.finished, window.id, Clong(dropped),
+                                    dropped ? Clong(xdnd.action_copy) : 0, 0, 0)
+    end
+    return
+end
+
+# The kinds of data a drag offers, from the XdndTypeList property of its
+# source: atoms, which Xlib hands over as C longs.
+function _x11_drag_kinds(backend::X11Backend, source::XID)
+    type, format = Ref{XAtom}(0), Ref{Cint}(0)
+    count, remaining = Ref{Culong}(0), Ref{Culong}(0)
+    data = Ref{Ptr{UInt8}}(C_NULL)
+    ccall((:XGetWindowProperty, libX11), Cint,
+          (Ptr{Cvoid}, XID, XAtom, Clong, Clong, Cint, XAtom,
+           Ptr{XAtom}, Ptr{Cint}, Ptr{Culong}, Ptr{Culong}, Ptr{Ptr{UInt8}}),
+          backend.display, source, backend.xdnd.type_list, 0, 1024, 0, 4,
+          type, format, count, remaining, data)
+    kinds = data[] == C_NULL || format[] != 32 ? XAtom[] :
+            _copy_from_c!(Vector{XAtom}(undef, count[]), data[])
+    data[] == C_NULL || ccall((:XFree, libX11), Cint, (Ptr{Cvoid},), data[])
+    return kinds
+end
+
+# Send an XDND message to the window `to`: a ClientMessage with 32-bit data,
+# five C longs.
+function _x11_send_drag_message!(backend::X11Backend, to::XID, type::XAtom, l0::XID, l1::Clong,
+                                 l2::Clong, l3::Clong, l4::Clong)
+    message = fill!(backend.scratch, 0x00)
+    _set_field!(message, 0, X_ClientMessage)
+    _set_field!(message, 24, backend.display)
+    _set_field!(message, 32, to)
+    _set_field!(message, 40, type)
+    _set_field!(message, 48, Cint(32))
+    _set_field!(message, 56, l0 % Clong)
+    _set_field!(message, 64, l1)
+    _set_field!(message, 72, l2)
+    _set_field!(message, 80, l3)
+    _set_field!(message, 88, l4)
+    ccall((:XSendEvent, libX11), Cint, (Ptr{Cvoid}, XID, Cint, Clong, Ptr{UInt8}),
+          backend.display, to, 0, 0, message)
+    ccall((:XFlush, libX11), Cint, (Ptr{Cvoid},), backend.display)
+    return
 end

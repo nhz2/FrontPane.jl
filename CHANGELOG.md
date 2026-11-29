@@ -106,6 +106,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- `get_clipboard_paths(window)` and `set_clipboard_paths!(window, paths)`:
+  files and folders on the clipboard, as a file manager copies and pastes
+  them, on Windows, macOS, X11 and Wayland.
+- Drag and drop from other programs: text and files can be dropped on a
+  window, on Windows, macOS, X11 and Wayland. `drop_target!(window, id, rect;
+  text, paths)` says where each frame, and returns whether something it takes
+  is being dragged over it and the drops on it since the last frame.
+  `text_field!` takes dropped text. Underneath are the new event tags
+  `EventTags.drag`, `EventTags.drag_end`, `EventTags.drop_text` and
+  `EventTags.drop_paths`, and the new `Event` fields `paths`, `target` and
+  `position`. `feed_drag!` and `feed_drop!` feed them, as for tests.
 - `Font(fonts::Font...)` combines fonts into one whose faces are tried in turn
   for each character, so that later faces fill in what earlier ones lack.
   Spaces, punctuation, numbers, symbols and combining marks stay in the face of

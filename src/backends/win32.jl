@@ -14,6 +14,8 @@ const kernel32 = "kernel32"
 const imm32 = "imm32"
 const gdi32 = "gdi32"
 const dwmapi = "dwmapi"
+const shell32 = "shell32"
+const ole32 = "ole32"
 
 const HWND = Ptr{Cvoid}
 
@@ -107,6 +109,10 @@ mutable struct Win32Window
     locked::Bool                    # the lock is in effect: clipped, hidden, raw input on
     activating_click::Bool          # the window was activated by a click that is not over yet
     raw_last::Tuple{Float64,Float64}    # an absolute pointing device's last position; NaN for none
+    # Its IDropTarget, see "Dragging and dropping".
+    const drop_target::Vector{Ptr{Cvoid}}
+    drag_files::Bool                # what is dragged over it offers files
+    drag_text::Bool                 # ... and text
 end
 
 mutable struct Win32Backend <: Backend
@@ -121,6 +127,12 @@ mutable struct Win32Backend <: Backend
     woken::Bool
     modal::Int                              # how many of Windows's own loops we are inside
     blank::Ptr{Cvoid}                       # an invisible pointer shape, made when first needed
+    const drop_functions::Vector{Ptr{Cvoid}}    # the IDropTarget of every window shares these
+    # Every IDropTarget that Windows may still call, by its address, to keep
+    # its memory until the last reference to it is let go of.
+    const drop_targets::Dict{Ptr{Cvoid},Vector{Ptr{Cvoid}}}
+    const ole::Bool                         # OLE started, so things can be dropped
+    const link_format::UInt16               # a link from a browser, as UTF-16
 end
 
 # ---------------------------------------------------------------------------
@@ -183,9 +195,16 @@ function _start_backend(::Type{Win32Backend}, platform::Platform)
         (UInt32, Ptr{UInt16}, Ptr{UInt16}, UInt32, Cint, Cint, Cint, Cint, HWND, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
         0, class, _wide(""), 0, 0, 0, 0, 0, Ptr{Cvoid}(-3 % UInt), C_NULL, instance, C_NULL)
     helper == C_NULL && error(_win32_error("creating a window"))
+    # Dragging and dropping goes through OLE, which this thread has to start
+    # (S_OK, or S_FALSE if it already was). If it cannot, nothing can be
+    # dropped, but the rest works.
+    ole = ccall((:OleInitialize, ole32), Int32, (Ptr{Cvoid},), C_NULL) in (Int32(0), Int32(1))
+    link_format = ccall((:RegisterClipboardFormatW, user32), UInt32, (Ptr{UInt16},),
+                        _wide("UniformResourceLocatorW")) % UInt16
     return Win32Backend(instance, class, helper, Dict{HWND,Win32Window}(),
                         fill(C_NULL, length(instances(Cursor))), zeros(UInt8, 48),
-                        zeros(UInt8, RAWINPUT_BUFFER), Ref(UInt32(0)), false, 0, C_NULL)
+                        zeros(UInt8, RAWINPUT_BUFFER), Ref(UInt32(0)), false, 0, C_NULL,
+                        _win32_drop_functions(), Dict{Ptr{Cvoid},Vector{Ptr{Cvoid}}}(), ole, link_format)
 end
 
 _vulkan_extensions(::Win32Backend) = ["VK_KHR_surface", "VK_KHR_win32_surface"]
@@ -194,6 +213,7 @@ function _stop!(backend::Win32Backend, platform::Platform)
     backend.blank == C_NULL || ccall((:DestroyCursor, user32), Cint, (Ptr{Cvoid},), backend.blank)
     ccall((:DestroyWindow, user32), Cint, (HWND,), backend.helper)
     ccall((:UnregisterClassW, user32), Cint, (Ptr{UInt16}, Ptr{Cvoid}), backend.class, backend.instance)
+    backend.ole && ccall((:OleUninitialize, ole32), Cvoid, ())
     return
 end
 
@@ -519,8 +539,12 @@ function _create_window!(backend::Win32Backend, platform::Platform, request::Req
     hwnd == C_NULL && error(_win32_error("creating a window"))
     inbox = request.inbox::Inbox
     window = Win32Window(hwnd, inbox, _win32_cursor(backend, Cursors.arrow), false, 0, 0,
-                         false, false, false, false, (NaN, NaN))
+                         false, false, false, false, (NaN, NaN),
+                         _win32_drop_target(backend, hwnd), false, false)
     backend.windows[hwnd] = window
+
+    # Things can be dragged to it.
+    backend.ole && ccall((:RegisterDragDrop, ole32), Int32, (HWND, Ptr{Cvoid}), hwnd, window.drop_target)
 
     # The scale of the monitor it actually landed on, and its real size.
     window_dpi = ccall((:GetDpiForWindow, user32), UInt32, (HWND,), hwnd)
@@ -543,6 +567,7 @@ function _destroy_window!(backend::Win32Backend, platform::Platform, handle::Ptr
     # The window gets no more messages, so let go of the mouse now: the clip
     # and the raw input belong to the process, not to the window.
     _win32_unlock!(backend, window; warp = false)
+    _win32_retire_drop_target!(backend, window.drop_target, handle)
     ccall((:DestroyWindow, user32), Cint, (HWND,), handle)
     return
 end
@@ -841,3 +866,299 @@ function _set_clipboard!(backend::Win32Backend, text::String)
     ccall((:CloseClipboard, user32), Cint, ())
     return
 end
+
+# Files on the clipboard are a list of paths (format 15, CF_HDROP), the same
+# as dropped ones.
+function _get_clipboard_paths(backend::Win32Backend, platform::Platform)
+    ccall((:OpenClipboard, user32), Cint, (HWND,), backend.helper) == 0 && return String[]
+    try
+        drop = ccall((:GetClipboardData, user32), Ptr{Cvoid}, (UInt32,), 15)
+        return drop == C_NULL ? String[] : _win32_dropped_files(drop).paths
+    finally
+        ccall((:CloseClipboard, user32), Cint, ())
+    end
+end
+
+function _set_clipboard_paths!(backend::Win32Backend, paths::Vector{String}, text::String)
+    # A DROPFILES: where the list starts (after these 20 bytes), a point and
+    # whether it is in the frame, which mean nothing here, and that the paths
+    # are UTF-16. Then the paths, each ending with a zero, and one more zero.
+    list = UInt16[]
+    for path in paths
+        append!(list, transcode(UInt16, path))
+        push!(list, 0x0000)
+    end
+    push!(list, 0x0000)
+    header = UInt32[20, 0, 0, 0, 1]
+    files = _win32_global(vcat(reinterpret(UInt8, header), reinterpret(UInt8, list)))
+    files == C_NULL && return
+    wide = _wide(text)
+    words = isempty(text) ? C_NULL : _win32_global(collect(reinterpret(UInt8, wide)))
+    if ccall((:OpenClipboard, user32), Cint, (HWND,), backend.helper) == 0
+        ccall((:GlobalFree, kernel32), Ptr{Cvoid}, (Ptr{Cvoid},), files)
+        words == C_NULL || ccall((:GlobalFree, kernel32), Ptr{Cvoid}, (Ptr{Cvoid},), words)
+        return
+    end
+    ccall((:EmptyClipboard, user32), Cint, ())
+    # On success the memory belongs to Windows.
+    ccall((:SetClipboardData, user32), Ptr{Cvoid}, (UInt32, Ptr{Cvoid}), 15, files) == C_NULL &&
+        ccall((:GlobalFree, kernel32), Ptr{Cvoid}, (Ptr{Cvoid},), files)
+    words == C_NULL ||
+        ccall((:SetClipboardData, user32), Ptr{Cvoid}, (UInt32, Ptr{Cvoid}), 13, words) != C_NULL ||
+        ccall((:GlobalFree, kernel32), Ptr{Cvoid}, (Ptr{Cvoid},), words)
+    ccall((:CloseClipboard, user32), Cint, ())
+    return
+end
+
+# The bytes in memory of the kind the clipboard takes (2 is GMEM_MOVEABLE),
+# or null if there is none to be had.
+function _win32_global(bytes::Vector{UInt8})
+    memory = ccall((:GlobalAlloc, kernel32), Ptr{Cvoid}, (UInt32, Csize_t), 2, length(bytes))
+    memory == C_NULL && return C_NULL
+    data = ccall((:GlobalLock, kernel32), Ptr{UInt8}, (Ptr{Cvoid},), memory)
+    if data == C_NULL
+        ccall((:GlobalFree, kernel32), Ptr{Cvoid}, (Ptr{Cvoid},), memory)
+        return C_NULL
+    end
+    GC.@preserve bytes unsafe_copyto!(data, pointer(bytes), length(bytes))
+    ccall((:GlobalUnlock, kernel32), Cint, (Ptr{Cvoid},), memory)
+    return memory
+end
+
+# ---------------------------------------------------------------------------
+# Dragging and dropping, through OLE (see "Dragging and dropping" in
+# platform.jl for what is done with it).
+#
+# Each window has an IDropTarget, a COM object that Windows calls on this
+# thread, while it waits for messages, as things are dragged over the window
+# and dropped. Ours is three words: a pointer to a table of the functions
+# below, which all share; the window's handle, null once the window is gone;
+# and the count of references to it. Windows holds references to it from
+# `RegisterDragDrop` until `RevokeDragDrop`, and a drag under way may hold
+# one for longer, so its memory is kept in `backend.drop_targets` until the
+# window is gone and the count is down to nothing.
+#
+# What is dragged comes as an IDataObject, which is asked for files
+# (CF_HDROP, a list of paths, as WM_DROPFILES gives them), a link
+# ("UniformResourceLocatorW", which browsers give, taken as files are; see
+# "Dragging and dropping" in platform.jl) and text (CF_UNICODETEXT, UTF-16).
+# (IDropTarget and IDataObject in Microsoft's documentation; GLFW only takes
+# files, through WM_DROPFILES.)
+
+struct FORMATETC
+    format::UInt16
+    device::Ptr{Cvoid}
+    aspect::UInt32
+    index::Int32
+    tymed::UInt32
+end
+
+struct STGMEDIUM
+    tymed::UInt32
+    handle::Ptr{Cvoid}
+    release::Ptr{Cvoid}
+end
+
+const CF_UNICODETEXT, CF_HDROP = UInt16(13), UInt16(15)
+const DROPEFFECT_NONE, DROPEFFECT_COPY = UInt32(0), UInt32(1)
+const S_OK, E_NOINTERFACE = Int32(0), reinterpret(Int32, 0x80004002)
+const IDATAOBJECT_GETDATA, IDATAOBJECT_QUERYGETDATA = 3, 5
+
+# The whole of what is dragged (DVASPECT_CONTENT, every index), in memory (TYMED_HGLOBAL).
+_win32_format(format::UInt16) = FORMATETC(format, C_NULL, 1, -1, 1)
+
+# The function at `index` in the table of the COM object `object`.
+_win32_method(object::Ptr{Cvoid}, index::Int) =
+    unsafe_load(unsafe_load(Ptr{Ptr{Ptr{Cvoid}}}(object)), index + 1)
+
+_win32_offers(data::Ptr{Cvoid}, format::UInt16) =
+    ccall(_win32_method(data, IDATAOBJECT_QUERYGETDATA), Int32, (Ptr{Cvoid}, Ref{FORMATETC}),
+          data, _win32_format(format)) == S_OK
+
+# What `read` makes of what `data` holds as `format`, which it is given as a
+# handle to memory; `nothing` if `data` will not give it.
+function _win32_get_data(read::F, data::Ptr{Cvoid}, format::UInt16) where {F}
+    medium = Ref(STGMEDIUM(0, C_NULL, C_NULL))
+    ccall(_win32_method(data, IDATAOBJECT_GETDATA), Int32, (Ptr{Cvoid}, Ref{FORMATETC}, Ptr{STGMEDIUM}),
+          data, _win32_format(format), medium) == S_OK || return nothing
+    try
+        return medium[].tymed == 1 && medium[].handle != C_NULL ? read(medium[].handle) : nothing
+    finally
+        ccall((:ReleaseStgMedium, ole32), Cvoid, (Ptr{STGMEDIUM},), medium)
+    end
+end
+
+# The paths in a list of files (an HDROP).
+function _win32_dropped_files(drop::Ptr{Cvoid})
+    paths = String[]
+    # An index of all ones asks how many there are; no buffer asks how long
+    # one is, in UTF-16 units and without the zero at its end.
+    count = ccall((:DragQueryFileW, shell32), UInt32, (Ptr{Cvoid}, UInt32, Ptr{UInt16}, UInt32),
+                  drop, 0xffffffff, C_NULL, 0)
+    for index in 0:Int(count)-1
+        units = ccall((:DragQueryFileW, shell32), UInt32, (Ptr{Cvoid}, UInt32, Ptr{UInt16}, UInt32),
+                      drop, index, C_NULL, 0)
+        buffer = zeros(UInt16, units + 1)
+        copied = ccall((:DragQueryFileW, shell32), UInt32, (Ptr{Cvoid}, UInt32, Ptr{UInt16}, UInt32),
+                       drop, index, buffer, units + 1)
+        copied > 0 && push!(paths, transcode(String, buffer[1:copied]))
+    end
+    return _dropped_files(paths)
+end
+
+# What is dropped as files: the files, or else a link, which is no local file.
+function _win32_dropped_items(data::Ptr{Cvoid})
+    files = _win32_get_data(_win32_dropped_files, data, CF_HDROP)
+    files === nothing || return files
+    backend = _win32_backend()
+    (backend isa Win32Backend && backend.link_format != 0) || return nothing
+    link = _win32_get_data(_win32_dropped_text, data, backend.link_format)
+    return link === nothing ? nothing : _dropped_files(String[], [link])
+end
+
+# UTF-16 text that ends with a zero, or with the memory.
+function _win32_dropped_text(memory::Ptr{Cvoid})
+    data = ccall((:GlobalLock, kernel32), Ptr{UInt16}, (Ptr{Cvoid},), memory)
+    data == C_NULL && return nothing
+    units = 0
+    try
+        limit = Int(ccall((:GlobalSize, kernel32), Csize_t, (Ptr{Cvoid},), memory)) ÷ 2
+        while units < limit && unsafe_load(data, units + 1) != 0
+            units += 1
+        end
+        text = transcode(String, _copy_from_c!(Vector{UInt16}(undef, units), data))
+        return isvalid(text) ? text : nothing
+    finally
+        ccall((:GlobalUnlock, kernel32), Cint, (Ptr{Cvoid},), memory)
+    end
+end
+
+function _win32_drop_target(backend::Win32Backend, hwnd::HWND)
+    target = Ptr{Cvoid}[pointer(backend.drop_functions), hwnd, C_NULL]
+    backend.drop_targets[Ptr{Cvoid}(pointer(target))] = target
+    return target
+end
+
+# The window is going: Windows is to call its IDropTarget no more, and any
+# call that still comes finds no window.
+function _win32_retire_drop_target!(backend::Win32Backend, target::Vector{Ptr{Cvoid}}, hwnd::HWND)
+    target[2] = C_NULL
+    backend.ole && ccall((:RevokeDragDrop, ole32), Int32, (HWND,), hwnd)
+    target[3] == C_NULL && delete!(backend.drop_targets, Ptr{Cvoid}(pointer(target)))
+    return
+end
+
+function _win32_drop_window(this::Ptr{Cvoid})
+    backend = _win32_backend()
+    backend isa Win32Backend || return nothing
+    hwnd = unsafe_load(Ptr{HWND}(this), 2)
+    return hwnd == C_NULL ? nothing : get(backend.windows, hwnd, nothing)
+end
+
+# A POINTL, which comes in one register, on the screen, in pixels of the window.
+function _win32_client_point(window::Win32Window, point::UInt64)
+    client = Ref((reinterpret(Int32, point % UInt32), reinterpret(Int32, (point >> 32) % UInt32)))
+    ccall((:ScreenToClient, user32), Cint, (HWND, Ptr{NTuple{2,Int32}}), window.hwnd, client)
+    return Float64(client[][1]), Float64(client[][2])
+end
+
+# IUnknown: the object is an IUnknown and an IDropTarget, whose GUIDs are
+# {00000000-0000-0000-C000-000000000046} and {00000122-...}.
+function _win32_drop_query(this::Ptr{Cvoid}, interface::Ptr{Cvoid}, out::Ptr{Ptr{Cvoid}})::Int32
+    words = unsafe_load(Ptr{NTuple{2,UInt64}}(interface))
+    known = words[2] == 0x46000000000000c0 && (words[1] == 0 || words[1] == 0x122)
+    unsafe_store!(out, known ? this : C_NULL)
+    known && _win32_drop_add_ref(this)      # the caller releases what it is given
+    return known ? S_OK : E_NOINTERFACE
+end
+
+function _win32_drop_add_ref(this::Ptr{Cvoid})::UInt32
+    count = unsafe_load(Ptr{UInt}(this), 3) + 1
+    unsafe_store!(Ptr{UInt}(this), count, 3)
+    return count % UInt32
+end
+
+function _win32_drop_release(this::Ptr{Cvoid})::UInt32
+    count = unsafe_load(Ptr{UInt}(this), 3)
+    count == 0 && return UInt32(0)
+    count -= 1
+    unsafe_store!(Ptr{UInt}(this), count, 3)
+    # The last reference to the target of a window that is gone: its memory
+    # can go too. Nothing of it is touched after this.
+    if count == 0 && unsafe_load(Ptr{HWND}(this), 2) == C_NULL
+        backend = _win32_backend()
+        backend isa Win32Backend && delete!(backend.drop_targets, this)
+    end
+    return count % UInt32
+end
+
+function _win32_drag_enter(this::Ptr{Cvoid}, data::Ptr{Cvoid}, keys::UInt32, point::UInt64,
+                           effect::Ptr{UInt32})::Int32
+    try
+        window = _win32_drop_window(this)
+        backend = _win32_backend()
+        if window !== nothing && backend isa Win32Backend
+            window.drag_files = _win32_offers(data, CF_HDROP) ||
+                                (backend.link_format != 0 && _win32_offers(data, backend.link_format))
+            window.drag_text = _win32_offers(data, CF_UNICODETEXT)
+        end
+    catch
+    end
+    return _win32_drag_over(this, keys, point, effect)
+end
+
+# Asked again and again while the drag is over the window, moving or not:
+# whether it would be taken here, and how. Only ever as a copy, so that the
+# program it comes from never takes the drop as a move and deletes the files.
+function _win32_drag_over(this::Ptr{Cvoid}, keys::UInt32, point::UInt64, effect::Ptr{UInt32})::Int32
+    answer = DROPEFFECT_NONE
+    try
+        window = _win32_drop_window(this)
+        if window !== nothing
+            x, y = _win32_client_point(window, point)
+            _drag_over!(window.inbox, x, y, window.drag_files, window.drag_text) &&
+                unsafe_load(effect) & DROPEFFECT_COPY != 0 && (answer = DROPEFFECT_COPY)
+        end
+    catch
+    end
+    unsafe_store!(effect, answer)
+    return S_OK
+end
+
+function _win32_drag_leave(this::Ptr{Cvoid})::Int32
+    try
+        window = _win32_drop_window(this)
+        window === nothing || _drag_end!(window.inbox)
+    catch
+    end
+    return S_OK
+end
+
+function _win32_drop(this::Ptr{Cvoid}, data::Ptr{Cvoid}, keys::UInt32, point::UInt64,
+                     effect::Ptr{UInt32})::Int32
+    answer = DROPEFFECT_NONE
+    try
+        window = _win32_drop_window(this)
+        if window !== nothing
+            x, y = _win32_client_point(window, point)
+            dropped = _drop!(window.inbox, x, y, window.drag_files, window.drag_text,
+                             () -> _win32_dropped_items(data),
+                             () -> _win32_get_data(_win32_dropped_text, data, CF_UNICODETEXT))
+            dropped && unsafe_load(effect) & DROPEFFECT_COPY != 0 && (answer = DROPEFFECT_COPY)
+        end
+    catch
+    end
+    unsafe_store!(effect, answer)
+    return S_OK
+end
+
+# The table of an IDropTarget: IUnknown's three functions, then its own four.
+_win32_drop_functions() = Ptr{Cvoid}[
+    @cfunction(_win32_drop_query, Int32, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}})),
+    @cfunction(_win32_drop_add_ref, UInt32, (Ptr{Cvoid},)),
+    @cfunction(_win32_drop_release, UInt32, (Ptr{Cvoid},)),
+    @cfunction(_win32_drag_enter, Int32, (Ptr{Cvoid}, Ptr{Cvoid}, UInt32, UInt64, Ptr{UInt32})),
+    @cfunction(_win32_drag_over, Int32, (Ptr{Cvoid}, UInt32, UInt64, Ptr{UInt32})),
+    @cfunction(_win32_drag_leave, Int32, (Ptr{Cvoid},)),
+    @cfunction(_win32_drop, Int32, (Ptr{Cvoid}, Ptr{Cvoid}, UInt32, UInt64, Ptr{UInt32})),
+]

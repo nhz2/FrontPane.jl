@@ -9,8 +9,8 @@ A window is not thread-safe: use it from one task at a time. It does not
 matter which thread that task runs on. The only functions that may be called
 from other tasks while the window is in use are [`should_close`](@ref),
 [`should_close!`](@ref), [`feed_button!`](@ref), [`feed_text!`](@ref),
-[`feed_composition!`](@ref), [`feed_motion!`](@ref), [`feed_scroll!`](@ref), [`feed_close!`](@ref) and
-[`feed_time!`](@ref).
+[`feed_composition!`](@ref), [`feed_motion!`](@ref), [`feed_scroll!`](@ref), [`feed_drag!`](@ref),
+[`feed_drop!`](@ref), [`feed_close!`](@ref) and [`feed_time!`](@ref).
 
 # The clock
 Every window has a clock: nanoseconds since it was opened, as an `Int64`. All
@@ -215,7 +215,8 @@ closes it for you.
 - `headless = false`: do not create an on-screen window. Everything is drawn to an image that [`screenshot`](@ref)
   can read back, and the only events are the ones fed in with
   [`feed_button!`](@ref), [`feed_text!`](@ref), [`feed_motion!`](@ref),
-  [`feed_scroll!`](@ref) and [`feed_close!`](@ref). It needs no display.
+  [`feed_scroll!`](@ref), [`feed_drag!`](@ref), [`feed_drop!`](@ref) and [`feed_close!`](@ref).
+  It needs no display.
 - `software = false`: render on the CPU with Lavapipe (it comes with
   FrontPane) instead of on a GPU, so no graphics hardware or driver is
   needed. An on-screen window drawn this way has each frame copied to it by
@@ -578,7 +579,7 @@ and should not empty it: the widgets only see the events that
 """
 function poll_events!(window::Window)
     if window.open
-        window.handle == C_NULL || _pump_inline()
+        window.handle == C_NULL || _pump_inline(window.inbox)
         _take_events!(window)
     end
     return window.events
@@ -619,7 +620,7 @@ while before taking in what has arrived, call [`sleep_until`](@ref) first.
 """
 function wait_events!(window::Window, deadline::Integer = typemax(Int64))
     while window.open
-        window.handle == C_NULL || _pump_inline()
+        window.handle == C_NULL || _pump_inline(window.inbox)
         _take_events!(window)
         isempty(window.events) || break
         _wait_once(window, Int64(deadline)) || break
@@ -645,7 +646,7 @@ once if the window is closed or [`should_close`](@ref) is `true`.
 """
 function sleep_until(window::Window, deadline::Integer)
     while window.open
-        window.handle == C_NULL || _pump_inline()
+        window.handle == C_NULL || _pump_inline(window.inbox)
         _wait_once(window, Int64(deadline)) || break
     end
     return window
@@ -787,6 +788,56 @@ thread. See also [`feed_button!`](@ref).
 """
 function feed_scroll!(window::Window, scroll_x::Real, scroll_y::Real)
     _post!(window.inbox, EventTags.scroll; x = scroll_x, y = scroll_y)
+    return nothing
+end
+
+"""
+    feed_drag!(window, x, y; text = false, paths = false)
+    feed_drag!(window)
+
+Deliver what a drag from another program over `window` would: something that
+offers `text`, files and folders (`paths`), or both, is at `(x, y)` in
+pixels. The window gets an `EventTags.drag` event whose `target` is the drop
+target there that would take it (see [`drop_target!`](@ref)), unless the drag
+was there already. Without a place, the drag ends, as when it leaves the
+window: an `EventTags.drag_end` event, if there was a drag. May be called
+from any task or thread.
+"""
+function feed_drag!(window::Window, x::Real, y::Real; text::Bool = false, paths::Bool = false)
+    _drag_over!(window.inbox, x, y, paths, text)
+    return nothing
+end
+
+feed_drag!(window::Window) = _drag_end!(window.inbox)
+
+"""
+    feed_drop!(window, paths::Vector{String}, x, y)
+    feed_drop!(window, text::String, x, y)
+
+Deliver what a drop would: the user drags the files or folders `paths`, or
+`text`, from another program to `(x, y)` in pixels and lets go. As with a
+real drop, the drop target there (see [`drop_target!`](@ref)) decides what
+the window gets: an `EventTags.drop_paths` or `EventTags.drop_text` event,
+with files as text for a target that takes only text, or nothing, if no
+target there takes it or `paths` is empty. Before it comes an
+`EventTags.drag` event, unless the drag was there already, and after it the
+`EventTags.drag_end` event. The drop target gets it in the next frame. May
+be called from any task or thread.
+
+```julia
+feed_drop!(window, ["/home/me/notes.txt"], 40, 60)
+begin_drawing!(window)
+target = drop_target!(window, ID(FILES, 1), area; paths = true)
+target.drops[1].paths == ["/home/me/notes.txt"]     # if (40, 60) was in `area` in the last frame
+```
+"""
+function feed_drop!(window::Window, paths::Vector{String}, x::Real, y::Real)
+    _drop!(window.inbox, x, y, true, false, () -> _dropped_files(copy(paths)), () -> nothing)
+    return nothing
+end
+
+function feed_drop!(window::Window, text::String, x::Real, y::Real)
+    _drop!(window.inbox, x, y, false, true, () -> nothing, () -> text)
     return nothing
 end
 
@@ -1023,13 +1074,16 @@ end
 # A headless window has no operating system to share a clipboard with; these
 # windows share one among themselves, so that tests can copy and paste.
 const HEADLESS_CLIPBOARD = Ref("")
+const HEADLESS_CLIPBOARD_PATHS = Ref(String[])      # guarded by `HEADLESS_CLIPBOARD_LOCK` too
 const HEADLESS_CLIPBOARD_LOCK = ReentrantLock()
 
 """
     get_clipboard(window) -> String
 
 The text on the operating system's clipboard, or `""` if the clipboard is
-empty or holds something that is not text.
+empty or holds something that is not text. Files on the clipboard, as a file
+manager puts them there, usually come with their paths as text; for the files
+themselves see [`get_clipboard_paths`](@ref).
 
 Headless windows do not touch the real clipboard: they share a separate one
 of their own.
@@ -1051,9 +1105,54 @@ function set_clipboard!(window::Window, text::String)
     # The clipboard takes C strings, which end at the first NUL character.
     text = replace(String(text), '\0' => "")
     if window.handle == C_NULL
-        @lock HEADLESS_CLIPBOARD_LOCK HEADLESS_CLIPBOARD[] = text
+        @lock HEADLESS_CLIPBOARD_LOCK (HEADLESS_CLIPBOARD[] = text; HEADLESS_CLIPBOARD_PATHS[] = String[])
     else
         _request(_platform(), :set_clipboard; title = text)
+    end
+    return window
+end
+
+"""
+    get_clipboard_paths(window) -> Vector{String}
+
+The absolute paths of the files and folders on the operating system's
+clipboard, as when they were copied in a file manager; empty if the clipboard
+holds none. Only local files are listed. The vector is yours to change.
+
+Headless windows do not touch the real clipboard: they share a separate one
+of their own. See also [`set_clipboard_paths!`](@ref) and, for dropped files,
+[`drop_target!`](@ref).
+"""
+function get_clipboard_paths(window::Window)
+    _check_open(window)
+    window.handle == C_NULL && return @lock HEADLESS_CLIPBOARD_LOCK copy(HEADLESS_CLIPBOARD_PATHS[])
+    return copy(_request(_platform(), :get_clipboard_paths).paths)
+end
+
+"""
+    set_clipboard_paths!(window, paths)
+
+Put the files and folders `paths` on the operating system's clipboard,
+replacing what was there, as copying them in a file manager does: pasting in
+one then copies them there. Relative paths are taken from the current
+directory. The files are not looked at, and need not exist.
+
+The paths also go on the clipboard as text, one per line, for programs that
+only take text, so [`get_clipboard`](@ref) then returns that. With no paths,
+the clipboard is left empty. A path with a NUL character in it is an
+`ArgumentError`.
+"""
+function set_clipboard_paths!(window::Window, paths::AbstractVector{<:AbstractString})
+    _check_open(window)
+    absolute = String[abspath(path) for path in paths]
+    any(path -> '\0' in path, absolute) && throw(ArgumentError("a path cannot have a NUL character in it"))
+    isempty(absolute) && return set_clipboard!(window, "")
+    # Not as text if that would not be text: a path need not be UTF-8.
+    text = something(_lines_as_text(absolute), "")
+    if window.handle == C_NULL
+        @lock HEADLESS_CLIPBOARD_LOCK (HEADLESS_CLIPBOARD[] = text; HEADLESS_CLIPBOARD_PATHS[] = absolute)
+    else
+        _request(_platform(), :set_clipboard_paths; title = text, paths = absolute)
     end
     return window
 end
@@ -1081,7 +1180,7 @@ earlier frames.
 function begin_drawing!(window::Window)
     _check_open(window)
     window.pending == 0 || _abandon_frame!(window)
-    window.handle == C_NULL || _pump_inline()
+    window.handle == C_NULL || _pump_inline(window.inbox)
     _take_events!(window)
     frame = window.frame_events
     isempty(frame) || (window.frame_start_mouse = last(frame).mouse)

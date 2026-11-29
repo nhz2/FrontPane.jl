@@ -95,6 +95,11 @@ all of its text. Then:
   paste through the clipboard (Cmd on macOS).
 - Enter or Escape, or a click elsewhere, ends the editing.
 
+Text dragged from another program can be dropped on the field, which then
+has focus, with the text inserted where it was dropped. So can files, whose
+paths go in, one per line (see [`drop_target!`](@ref)). While either is over
+the field, it is outlined as it is with focus.
+
 Keys repeat while they are held. Text that is longer than the field scrolls to
 keep the caret in view. While a text field has focus,
 [`wants_keyboard`](@ref) is `true`, and the operating system is told where the
@@ -107,14 +112,40 @@ function text_field!(window::Window, id::ID, rect::Rect, text::String; name::Str
     field = pixel_rect(window, rect)
     gui = window.gui
     style = gui.style
-    hovered, held, _ = _interact!(window, id, field; focus_on_click = true)
     inner = inset(field, _px(window, style.padding), 0)
+    # Before `_interact!`, so that the focus a drop gives counts in this frame.
+    target = drop_target!(window, id, rect; text = true)
+    for drop in target.drops
+        text = _drop_text!(window, id, inner, text, drop.text, drop.position[1])
+    end
+    hovered, held, _ = _interact!(window, id, field; focus_on_click = true)
     use = _take_use!(gui, id, :text_field)
     use === nothing || (text = use.text)
     result, focused = _line_input!(window, id, inner, text, hovered, held; editable = true)
-    _draw_box!(window, field, style.field; focused, outline = hovered ? style.hover : style.border)
+    # Something that would go in is being dragged over it: outlined as with
+    # focus, which a drop gives it.
+    _draw_box!(window, field, style.field; focused = focused || target.hovering,
+               outline = hovered ? style.hover : style.border)
     _draw_line!(window, inner, result, focused; editable = true)
     return result
+end
+
+# Text dropped on the field `id` at `x` goes in at the nearest character
+# boundary, and the field gets focus with the caret after it. Returns the new text.
+function _drop_text!(window::Window, id::ID, inner::Rect, text::String, dropped::String, x::Float64)
+    gui = window.gui
+    if gui.caret_owner != id        # as when focus arrives, but without selecting everything
+        gui.caret_owner = id
+        gui.text_offset = 0
+        gui.dragging_text = false
+        gui.composing = ""
+    end
+    _set_focus!(gui, id)
+    stops = text_pens!(gui.positions, gui.font, text, font_size_key(_font_px(window)))
+    gui.anchor = gui.caret = _nearest_boundary(stops, x - inner.x + gui.text_offset)
+    characters = collect(text)
+    _insert_text!(gui, characters, dropped)
+    return String(characters)
 end
 
 # How far text `width` wide is moved to the right to align it in `room`; 0 if

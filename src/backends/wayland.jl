@@ -166,7 +166,9 @@ const WL_SEAT_GET_POINTER, WL_SEAT_GET_KEYBOARD = 0, 1
 const WL_POINTER_SET_CURSOR, WL_POINTER_RELEASE, WL_KEYBOARD_RELEASE = 0, 1, 0
 const WL_DATA_DEVICE_MANAGER_CREATE_DATA_SOURCE, WL_DATA_DEVICE_MANAGER_GET_DATA_DEVICE = 0, 1
 const WL_DATA_DEVICE_SET_SELECTION = 1
-const WL_DATA_OFFER_RECEIVE, WL_DATA_OFFER_DESTROY = 1, 2
+const WL_DATA_OFFER_ACCEPT, WL_DATA_OFFER_RECEIVE, WL_DATA_OFFER_DESTROY = 0, 1, 2
+const WL_DATA_OFFER_FINISH, WL_DATA_OFFER_SET_ACTIONS = 3, 4
+const WL_DND_ACTION_COPY = UInt32(1)
 const WL_DATA_SOURCE_OFFER, WL_DATA_SOURCE_DESTROY = 0, 1
 const XDG_WM_BASE_GET_XDG_SURFACE, XDG_WM_BASE_PONG = 2, 3
 const XDG_SURFACE_DESTROY, XDG_SURFACE_GET_TOPLEVEL, XDG_SURFACE_ACK_CONFIGURE = 0, 1, 4
@@ -299,6 +301,17 @@ mutable struct WaylandBackend <: Backend
     selection::Ptr{Cvoid}               # the offer that is the clipboard now, or null
     source::Ptr{Cvoid}                  # what we put on the clipboard, while it is there
     clipboard::String
+    clipboard_uris::String              # the files we put there, as a "text/uri-list"; empty for text
+    # What is being dragged over one of our windows, see "Dragging and dropping".
+    drag_offer::Ptr{Cvoid}              # null while there is no drag
+    drag_window::Union{Nothing,WaylandWindow}
+    drag_position::Tuple{Float64,Float64}   # in pixels
+    drag_serial::UInt32                 # of its `enter`, for `accept`
+    drag_files::Bool                    # it is on offer as a list of files
+    drag_uris::String                   # ... as this kind: WAYLAND_URI_LIST, NETSCAPE_URL or MOZ_URL
+    drag_text::String                   # the kind of text it is on offer as; "" for none
+    drag_accepted::String               # what we last told it we would take; "" for nothing
+    drag_action::UInt32                 # what the compositor chose to do with it; 0 for nothing
     const text::Vector{UInt8}
     # The input method.
     text_input_manager::Ptr{Cvoid}
@@ -429,10 +442,12 @@ function _wl_event!(backend::WaylandBackend, kind::Int, proxy::Ptr{Cvoid}, opcod
             offer = _arg_object(arguments, 1)
             backend.offers[offer] = String[]
             _wl_listen(offer, WL_DATA_OFFER)
+        elseif 1 <= opcode <= 4 # enter, leave, motion, drop: see "Dragging and dropping"
+            _wl_drag_event!(backend, opcode, arguments)
         elseif opcode == 5      # selection: this offer, or nothing, is the clipboard now
             offer = _arg_object(arguments, 1)
             for other in collect(keys(backend.offers))
-                other == offer && continue
+                (other == offer || other == backend.drag_offer) && continue
                 _wl_destroy(other, WL_DATA_OFFER_DESTROY)
                 delete!(backend.offers, other)
             end
@@ -441,10 +456,15 @@ function _wl_event!(backend::WaylandBackend, kind::Int, proxy::Ptr{Cvoid}, opcod
     elseif kind == WL_DATA_OFFER
         kinds = get(backend.offers, proxy, nothing)
         opcode == 0 && kinds !== nothing && push!(kinds, _arg_string(arguments, 1))
+        # action: what the compositor chose to do with what is dragged, from
+        # what we would and the program it comes from allows.
+        opcode == 2 && proxy == backend.drag_offer && (backend.drag_action = _arg_uint(arguments, 1))
     elseif kind == WL_DATA_SOURCE
         if opcode == 1          # send: another program wants what we put on the clipboard
             descriptor = _arg_int(arguments, 2)
-            text = backend.clipboard
+            wanted = _arg_string(arguments, 1)
+            text = wanted == WAYLAND_URI_LIST ? backend.clipboard_uris :
+                   wanted == GNOME_COPIED_FILES ? _gnome_copied_files(backend.clipboard_uris) : backend.clipboard
             converted = Base.cconvert(Ptr{UInt8}, text)
             GC.@preserve converted begin
                 start = Base.unsafe_convert(Ptr{UInt8}, converted)
@@ -459,7 +479,8 @@ function _wl_event!(backend::WaylandBackend, kind::Int, proxy::Ptr{Cvoid}, opcod
             ccall(:close, Cint, (Cint,), descriptor)
         elseif opcode == 2      # cancelled: something else is on the clipboard now
             _wl_destroy(proxy, WL_DATA_SOURCE_DESTROY)
-            proxy == backend.source && ((backend.source, backend.clipboard) = (C_NULL, ""))
+            proxy == backend.source &&
+                ((backend.source, backend.clipboard, backend.clipboard_uris) = (C_NULL, "", ""))
         end
     end
     return
@@ -988,7 +1009,8 @@ function _start_backend(::Type{WaylandBackend}, platform::Platform)
         C_NULL, C_NULL, nothing, 0, C_NULL, false,
         C_NULL, nothing, ccall((:xkb_context_new, libxkbcommon), Ptr{Cvoid}, (Cint,), 0), C_NULL, C_NULL,
         C_NULL, C_NULL, 0, 0, 0, "", 0, 0,
-        C_NULL, Dict{Ptr{Cvoid},Vector{String}}(), C_NULL, C_NULL, "", zeros(UInt8, 256),
+        C_NULL, Dict{Ptr{Cvoid},Vector{String}}(), C_NULL, C_NULL, "", "", C_NULL, nothing, (NaN, NaN), UInt32(0), false, "", "", "", UInt32(0),
+        zeros(UInt8, 256),
         C_NULL, C_NULL, nothing, false, (Int32(0), Int32(0), Int32(0), Int32(0)), "", "", "")
     WAYLAND[] = backend
     try
@@ -1127,6 +1149,7 @@ function _destroy_window!(backend::WaylandBackend, platform::Platform, handle::P
     window = pop!(backend.windows, handle, nothing)
     window === nothing && return
     backend.pointer_window === window && (backend.pointer_window = nothing)
+    backend.drag_window === window && _wl_drag_end!(backend)
     backend.keyboard_window === window && ((backend.keyboard_window, backend.repeat_key) = (nothing, 0))
     if backend.text_window === window
         _wl_text_stop!(backend)
@@ -1291,6 +1314,7 @@ function _set_text_input!(backend::WaylandBackend, handle::Ptr{Cvoid}, inbox::In
     return
 end
 
+const WAYLAND_URI_LIST = "text/uri-list"
 const WAYLAND_TEXT_KINDS = ("text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING")
 
 # The clipboard is handed over through a pipe: the program that owns it writes
@@ -1305,13 +1329,19 @@ function _get_clipboard(backend::WaylandBackend, platform::Platform)
         isempty(kind) && wanted in kinds && (kind = wanted)
     end
     isempty(kind) && return ""
+    text = String(_wl_receive(backend, offer, kind))
+    return isvalid(text) ? text : ""
+end
+
+# Ask for what `offer` holds as `kind`, and wait for it.
+function _wl_receive(backend::WaylandBackend, offer::Ptr{Cvoid}, kind::String)
+    bytes = UInt8[]
     pipe = Ref((Cint(-1), Cint(-1)))
-    ccall(:pipe2, Cint, (Ptr{Cvoid}, Cint), pipe, 0o2000000) == 0 || return ""
+    ccall(:pipe2, Cint, (Ptr{Cvoid}, Cint), pipe, 0o2000000) == 0 || return bytes
     reading, writing = pipe[]
     _wl_send(offer, WL_DATA_OFFER_RECEIVE, kind, _wl_int(writing))
     ccall(:close, Cint, (Cint,), writing)
     ccall((:wl_display_flush, libwayland), Cint, (Ptr{Cvoid},), backend.display)
-    bytes = UInt8[]
     buffer = zeros(UInt8, 4096)
     deadline = time_ns() + 1_000_000_000         # a program that does not answer is not waited for
     while length(bytes) < 64_000_000
@@ -1323,21 +1353,124 @@ function _get_clipboard(backend::WaylandBackend, platform::Platform)
         append!(bytes, view(buffer, 1:count))
     end
     ccall(:close, Cint, (Cint,), reading)
-    text = String(bytes)
-    return isvalid(text) ? text : ""
+    return bytes
 end
 
-function _set_clipboard!(backend::WaylandBackend, text::String)
+_set_clipboard!(backend::WaylandBackend, text::String) = _wl_set_clipboard!(backend, text, "")
+
+function _get_clipboard_paths(backend::WaylandBackend, platform::Platform)
+    backend.source != C_NULL && return _paths_from_uri_list(backend.clipboard_uris)     # it is ours
+    offer = backend.selection
+    kinds = get(backend.offers, offer, nothing)
+    (offer == C_NULL || kinds === nothing || !(WAYLAND_URI_LIST in kinds)) && return String[]
+    return _paths_from_uri_list(String(_wl_receive(backend, offer, WAYLAND_URI_LIST)))
+end
+
+_set_clipboard_paths!(backend::WaylandBackend, paths::Vector{String}, text::String) =
+    _wl_set_clipboard!(backend, text, _uri_list(paths))
+
+# Put `text` on the clipboard, or, if `uris` is not empty, files, as a
+# "text/uri-list", with `text` for programs that only take text, if any.
+function _wl_set_clipboard!(backend::WaylandBackend, text::String, uris::String)
     (backend.data_device_manager == C_NULL || backend.data_device == C_NULL) && return
     source = _wl_listen(_wl_send(backend.data_device_manager, WL_DATA_DEVICE_MANAGER_CREATE_DATA_SOURCE, WL_NEW;
         interface = _wl_core_interface(:wl_data_source_interface)), WL_DATA_SOURCE)
-    for kind in WAYLAND_TEXT_KINDS
-        _wl_send(source, WL_DATA_SOURCE_OFFER, kind)
+    if !isempty(uris)
+        _wl_send(source, WL_DATA_SOURCE_OFFER, WAYLAND_URI_LIST)
+        _wl_send(source, WL_DATA_SOURCE_OFFER, GNOME_COPIED_FILES)
     end
-    backend.source, backend.clipboard = source, text
+    for kind in WAYLAND_TEXT_KINDS
+        (isempty(uris) || !isempty(text)) && _wl_send(source, WL_DATA_SOURCE_OFFER, kind)
+    end
+    backend.source, backend.clipboard, backend.clipboard_uris = source, text, uris
     # The compositor only accepts this from the program the user last typed or clicked in.
     _wl_send(backend.data_device, WL_DATA_DEVICE_SET_SELECTION, _wl_object(source), _wl_uint(backend.serial))
     ccall((:wl_display_flush, libwayland), Cint, (Ptr{Cvoid},), backend.display)
+    return
+end
+
+# ---------------------------------------------------------------------------
+# Dragging and dropping (see "Dragging and dropping" in platform.jl for what
+# is done with it).
+#
+# A drag over one of our windows comes to the data device as an offer, like
+# the clipboard's, followed by `enter`, `motion` as it moves, and `leave`, or
+# `drop` and then `leave`. As it moves, the window says which kind of data it
+# would take, if any, and how: only as a copy, so that a file manager never
+# takes a drop here as a move and deletes the files. On a drop it reads what
+# it takes through a pipe and says it is finished. (The drag and drop code in
+# GLFW's wl_window.c, which takes files only)
+
+function _wl_drag_event!(backend::WaylandBackend, opcode::Int, arguments::Ptr{WlArgument})
+    if opcode == 1              # enter: serial, surface, x, y, offer
+        _wl_drag_end!(backend)                      # a drag whose `leave` never came
+        offer = _arg_object(arguments, 5)
+        kinds = get(backend.offers, offer, nothing)
+        kinds === nothing && return
+        backend.drag_offer = offer
+        window = get(backend.windows, _arg_object(arguments, 2), nothing)
+        window === nothing && return _wl_drag_end!(backend)
+        backend.drag_window = window
+        backend.drag_serial = _arg_uint(arguments, 1)
+        backend.drag_uris = WAYLAND_URI_LIST in kinds ? WAYLAND_URI_LIST : NETSCAPE_URL in kinds ? NETSCAPE_URL :
+                            MOZ_URL in kinds ? MOZ_URL : ""
+        backend.drag_files = !isempty(backend.drag_uris)
+        backend.drag_text = ""
+        for kind in WAYLAND_TEXT_KINDS
+            isempty(backend.drag_text) && kind in kinds && (backend.drag_text = kind)
+        end
+        backend.drag_accepted = "?"                 # not told anything yet
+        backend.drag_action = 0
+        _wl_drag_moved!(backend, window, _arg_fixed(arguments, 3), _arg_fixed(arguments, 4))
+    elseif opcode == 2          # leave
+        _wl_drag_end!(backend)
+    elseif opcode == 3          # motion: time, x, y
+        window = backend.drag_window
+        window === nothing || _wl_drag_moved!(backend, window, _arg_fixed(arguments, 2), _arg_fixed(arguments, 3))
+    elseif opcode == 4          # drop; `leave` follows
+        window, offer = backend.drag_window, backend.drag_offer
+        window === nothing && return
+        x, y = backend.drag_position
+        text = backend.drag_text
+        dropped = _drop!(window.inbox, x, y, backend.drag_files, !isempty(text),
+               () -> _files_from_uris(backend.drag_uris, String(_wl_receive(backend, offer, backend.drag_uris))),
+               () -> (string = String(_wl_receive(backend, offer, text)); isvalid(string) ? string : nothing))
+        # Finishing is only allowed for a drop that was accepted, and for which
+        # the compositor chose an action; anything else ends the connection.
+        # A drop that gave nothing is not finished: the offer goes with the
+        # `leave` that follows, which tells where it came from as much.
+        dropped && _wl_version(offer) >= 3 && !isempty(backend.drag_accepted) && backend.drag_action != 0 &&
+            _wl_send(offer, WL_DATA_OFFER_FINISH)
+        ccall((:wl_display_flush, libwayland), Cint, (Ptr{Cvoid},), backend.display)
+    end
+    return
+end
+
+# The drag is at (x, y), in the window's own units: tell the program it comes
+# from whether we would take it, if that changed.
+function _wl_drag_moved!(backend::WaylandBackend, window::WaylandWindow, x::Float64, y::Float64)
+    backend.drag_position = (_wl_pixels(window, x), _wl_pixels(window, y))
+    taken = _drag_over!(window.inbox, backend.drag_position..., backend.drag_files, !isempty(backend.drag_text))
+    accepted = !taken ? "" : backend.drag_files ? backend.drag_uris : backend.drag_text
+    accepted == backend.drag_accepted && return
+    backend.drag_accepted = accepted
+    offer = backend.drag_offer
+    _wl_send(offer, WL_DATA_OFFER_ACCEPT, _wl_uint(backend.drag_serial), taken ? accepted : WlArgument(0))
+    action = taken ? WL_DND_ACTION_COPY : UInt32(0)
+    _wl_version(offer) >= 3 && _wl_send(offer, WL_DATA_OFFER_SET_ACTIONS, _wl_uint(action), _wl_uint(action))
+    return
+end
+
+# Forget the drag, and the offer it came with.
+function _wl_drag_end!(backend::WaylandBackend)
+    offer = backend.drag_offer
+    if offer != C_NULL && offer != backend.selection
+        _wl_destroy(offer, WL_DATA_OFFER_DESTROY)
+        delete!(backend.offers, offer)
+    end
+    window = backend.drag_window
+    window === nothing || _drag_end!(window.inbox)
+    backend.drag_offer, backend.drag_window, backend.drag_files = C_NULL, nothing, false
     return
 end
 

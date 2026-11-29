@@ -691,6 +691,23 @@ end
     set_clipboard!(window, "two\nlines\tand\0more\e")
     other = headless(size = (32, 32))
     @test get_clipboard(other) == "two\nlines\tandmore\e"   # shared between headless windows
+    # Files on the clipboard: absolute paths, and as text for those who only take text.
+    @test isempty(get_clipboard_paths(window))
+    copied = [abspath("a file.txt"), abspath("dir")]
+    @test set_clipboard_paths!(window, ["a file.txt", SubString("dir/", 1, 3)]) === window
+    @test get_clipboard_paths(other) == copied && get_clipboard(other) == join(copied, '\n')
+    push!(get_clipboard_paths(window), "mine")              # a copy: not the clipboard's own
+    @test get_clipboard_paths(window) == copied
+    set_clipboard!(window, "text again")                    # text replaces the files
+    @test isempty(get_clipboard_paths(window)) && get_clipboard(window) == "text again"
+    set_clipboard_paths!(window, copied)
+    set_clipboard_paths!(window, String[])                  # no files: an empty clipboard
+    @test isempty(get_clipboard_paths(window)) && get_clipboard(window) == ""
+    @test_throws ArgumentError set_clipboard_paths!(window, ["nul\0here"])
+    if Sys.isunix()
+        set_clipboard_paths!(window, ["/not\xffutf8"])      # a path need not be text
+        @test get_clipboard_paths(window) == ["/not\xffutf8"] && get_clipboard(window) == ""
+    end
     close(other)
 
     # The mouse: a drag selects, Shift with a click extends.
@@ -760,6 +777,8 @@ end
     close(window)
     @test_throws ArgumentError get_clipboard(window)
     @test_throws ArgumentError set_clipboard!(window, "x")
+    @test_throws ArgumentError get_clipboard_paths(window)
+    @test_throws ArgumentError set_clipboard_paths!(window, ["/x"])
 end
 
 @testset "selectable label" begin
@@ -1389,6 +1408,173 @@ end
     feed_key!(window, Buttons.key_escape)
     frame()
     @test !wants_keyboard(window)
+    close(window)
+end
+
+@testset "drop targets" begin
+    window = headless(size = (200, 100))
+    FILES, TEXT, BOTH, FIELD, OVER = ID(1), ID(2), ID(3), ID(4), ID(5)
+    name = "ab"
+    cover = overlay = false
+    files_at = (0, 0)
+    function frame()
+        begin_drawing!(window)
+        if overlay      # an overlay drawn first is still over the rest
+            push_overlay!(window)
+            drop_target!(window, OVER, placed(window, 100, 0, 100, 100); paths = true)
+            pop_overlay!(window)
+        end
+        files = drop_target!(window, FILES, placed(window, files_at..., 100, 100); paths = true)
+        text = drop_target!(window, TEXT, placed(window, 100, 0, 100, 50); text = true)
+        # Covers a corner of FILES, and a button is drawn over all of it.
+        both = drop_target!(window, BOTH, placed(window, 50, 50, 100, 50); text = true, paths = true)
+        button!(window, ID(9), placed(window, 50, 50, 100, 50), "Over")
+        name = text_field!(window, FIELD, placed(window, 0, 60, 40, 20), name)    # in FILES
+        cover && drop_target!(window, ID(6), placed(window, 0, 0, 200, 100))
+        done_drawing!(window)
+        return (; files, text, both)
+    end
+    untouched(target) = !target.hovering && isempty(target.drops)
+    paths_of(target) = [drop.paths for drop in target.drops]
+    texts_of(target) = [drop.text for drop in target.drops]
+    @test all(untouched, frame())
+    # Not widgets: a drop target can have a widget's ID, but not another's.
+    begin_drawing!(window)
+    button!(window, ID(7), Rect(0, 0, 1, 1), "")
+    drop_target!(window, ID(7), Rect(0, 0, 1, 1))
+    @test_throws "two drop targets" drop_target!(window, ID(7), Rect(0, 0, 1, 1))
+    done_drawing!(window)
+    frame()
+
+    # While something is dragged over the window, the target under it that
+    # would take it says so. The mouse is not where the drag is.
+    feed_motion!(window, 150, 90)
+    frame()
+    feed_drag!(window, 20, 20; paths = true)
+    result = frame()
+    @test result.files.hovering && !result.text.hovering && !result.both.hovering
+    @test window.mouse == (150, 90)
+    feed_drag!(window)
+    @test !frame().files.hovering
+    feed_drag!(window, 20, 20; text = true)          # FILES does not take text
+    @test !frame().files.hovering
+    feed_drag!(window, 120, 20; paths = true)        # TEXT takes files, as text
+    @test frame().text.hovering
+    feed_drag!(window, 100, 75; paths = true)        # the button does not keep it from BOTH
+    @test frame().both.hovering
+    feed_drag!(window)
+    @test !frame().both.hovering
+    frame()
+
+    # Drops: what each takes, in the frame after, and only then.
+    feed_drop!(window, ["/a b", "/c"], 20, 20)
+    result = frame()
+    @test paths_of(result.files) == [["/a b", "/c"]] && result.files.drops[1].tag === EventTags.drop_paths
+    @test result.files.drops[1].position == (20, 20) && !result.files.hovering
+    @test window.mouse == (150, 90)
+    @test untouched(frame().files)
+    feed_drop!(window, ["/a b", "/c"], 120, 20)
+    @test texts_of(frame().text) == ["/a b\n/c"]
+    feed_drop!(window, "", 120, 20)                  # empty text is something
+    @test texts_of(frame().text) == [""]
+    feed_drop!(window, "hi", 20, 20)                 # FILES does not take text: nothing
+    @test untouched(frame().files)
+    feed_drop!(window, String[], 20, 20)             # no files: nothing
+    @test untouched(frame().files)
+    feed_drop!(window, ["/x"], 75, 75)               # where they overlap, the one given last
+    result = frame()
+    @test paths_of(result.both) == [["/x"]] && untouched(result.files)
+    feed_drop!(window, "t", 20, 70)                  # the field in FILES takes text; FILES under it gets none
+    @test untouched(frame().files) && length(name) == 3 && occursin("t", name)
+    name = "ab"
+
+    # Every drop since the last frame comes in the next, each to its target.
+    feed_drop!(window, ["/1"], 20, 20)
+    feed_drop!(window, ["/2"], 20, 20)
+    feed_drop!(window, ["/3"], 20, 20)
+    feed_drop!(window, "t", 120, 20)
+    result = frame()
+    @test paths_of(result.files) == [["/1"], ["/2"], ["/3"]] && texts_of(result.text) == ["t"]
+    @test all(untouched, frame())
+
+    # The target is found when the drag gets somewhere, and not again while it
+    # stays there. A drop there goes to that target, wherever it is by then.
+    feed_drag!(window, 20, 20; paths = true)
+    @test frame().files.hovering
+    files_at = (0, 300)                              # out of the window
+    @test frame().files.hovering
+    feed_drag!(window, 20, 20; paths = true)         # asked again, as Windows and macOS do
+    @test frame().files.hovering
+    feed_drop!(window, ["/kept"], 20, 20)
+    result = frame()
+    @test paths_of(result.files) == [["/kept"]] && !result.files.hovering
+    feed_drag!(window, 20, 20; paths = true)         # another drag finds it gone
+    @test !frame().files.hovering
+    feed_drag!(window, 21, 20; paths = true)
+    files_at = (0, 0)
+    @test !frame().files.hovering                    # not until it moves
+    feed_drag!(window, 22, 20; paths = true)
+    @test frame().files.hovering
+    feed_drag!(window)
+    # Motion of the mouse says a drag is over, should nothing else.
+    feed_drag!(window, 20, 20; paths = true)
+    @test frame().files.hovering
+    feed_motion!(window, 5, 5)
+    @test !frame().files.hovering
+    feed_drag!(window)
+
+    # While the mouse is locked, nothing is dropped.
+    begin_drawing!(window); lock_mouse!(window, true); done_drawing!(window)
+    frame()
+    feed_drag!(window, 30, 30; paths = true)
+    @test !frame().files.hovering
+    feed_drop!(window, ["/x"], 20, 20)
+    @test untouched(frame().files)
+    begin_drawing!(window); lock_mouse!(window, false); done_drawing!(window)
+    frame()
+    feed_drop!(window, ["/y"], 20, 20)
+    @test paths_of(frame().files) == [["/y"]]
+
+    # A drag that offers files and text of its own, as some file managers do
+    # (their URIs): a target that takes text gets the paths; with no files, the text.
+    offer(x, y, files) = FrontPane._drop!(window.inbox, x, y, true, true,
+        () -> files === nothing ? nothing : FrontPane._dropped_files(files), () -> "file:///f")
+    offer(120, 20, ["/f"])
+    @test texts_of(frame().text) == ["/f"]
+    offer(120, 20, nothing)
+    @test texts_of(frame().text) == ["file:///f"]
+
+    # A text field takes dropped text where it was dropped, and the focus.
+    feed_drop!(window, "XY", 1, 70)
+    frame()
+    @test name == "XYab" && wants_keyboard(window)
+    feed_drop!(window, ["/p"], 20, 70)
+    frame()
+    @test length(name) == 6 && occursin("/p", name)
+    feed_drop!(window, "1", 1, 70)                   # two in a frame both go in
+    feed_drop!(window, "2", 1, 70)
+    frame()
+    @test length(name) == 8 && occursin("1", name) && occursin("2", name)
+
+    # A target in an overlay is over those given after it, and takes text from them.
+    overlay = true
+    frame()
+    feed_drag!(window, 120, 20; text = true)
+    @test !frame().text.hovering
+    feed_drag!(window)
+    feed_drop!(window, ["/o"], 120, 20)
+    @test untouched(frame().text)
+    @test any(event -> event.tag === EventTags.drop_paths && event.target == OVER, window.frame_events)
+    overlay = false
+    frame()
+
+    # A target given last covers the others, also if it takes nothing.
+    cover = true
+    frame()
+    feed_drag!(window, 20, 20; paths = true)
+    @test !frame().files.hovering
+    feed_drop!(window, ["/x"], 20, 20)
+    @test untouched(frame().files)
     close(window)
 end
 

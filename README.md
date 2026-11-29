@@ -185,6 +185,9 @@ Every event is the same concrete `Event` type with a `tag`, an `EventTag`:
   is not entered yet; empty when the composing ends. On Wayland the
   application shows this at the caret itself (`text_field!` does); other
   systems show it in a window of their own and do not send these.
+- `EventTags.drag`, `EventTags.drag_end`, `EventTags.drop_text`,
+  `EventTags.drop_paths` — something is being dragged over the window from
+  another program, or was dropped on it: see [Drag and drop](#drag-and-drop).
 
 Every event also carries `event.mouse`, the `(x, y)` of the mouse in pixels
 after that event, so a button press says where it happened. Both are `NaN`
@@ -413,6 +416,58 @@ a display with scale 2 gives a `window.size` of `(1600, 1200)`.
 (`""` if there is none) and `set_clipboard!(window, text)` replaces it. Headless
 windows never touch the real clipboard: they share a private one, so tests can
 copy and paste.
+
+Files and folders, as a file manager copies them, are on the clipboard as
+their paths. `get_clipboard_paths(window)` returns the absolute paths of the
+local ones (empty if there are none), and `set_clipboard_paths!(window, paths)`
+puts files there, so that pasting in a file manager copies them. They also go
+on the clipboard as text, one path per line, for programs that only take text.
+
+## Drag and drop
+
+Text, such as a selection or a link from a browser, and files and folders,
+such as from a file manager, can be dragged from other programs and dropped on
+a window. Say where, and what each place takes, with `drop_target!` in every
+frame; the targets of the last frame drawn are where the window takes drops:
+
+```julia
+target = drop_target!(window, ID(FILES, 1), area; paths = true)     # or text = true, or both
+draw_rect!(window, pixel_rect(window, area), target.hovering ? style.hover : style.panel)
+for drop in target.drops
+    append!(files, drop.paths)                                      # absolute paths, never empty
+end
+```
+
+`target.hovering` says that something it takes is being dragged over it.
+`target.drops` is what was dropped on it since the last frame, nearly always
+nothing or one drop, each with `drop.paths` or `drop.text` and the
+`drop.position` it was dropped at: files go to a target that takes paths as
+paths, and to one that takes only text as their paths, one per line. A drop
+target is not a widget: it draws nothing, does not take the mouse, and can
+have the ID of the widget it belongs to. Where targets overlap, the one given
+last counts, and if it does not take what is dragged, nothing can be dropped
+there. `text_field!` is one: text dropped on it goes in where it was dropped.
+Things are only ever taken as a copy, so a file manager never takes a drop as
+a move and deletes the files.
+
+A link from a browser comes as files do, on every system: what is dragged is
+only known once it is dropped. So a target that takes paths shows `hovering`
+for a link too, and gets nothing for it unless it is a local file, or the
+target also takes text, when it gets the URL. While the mouse is locked,
+nothing can be dropped.
+
+The window system is told at once whether a drop would be taken, from the
+drop targets of the last frame drawn, when what is dragged gets somewhere,
+and not again until it moves. A drop comes in the frame after, to the target
+with the ID it was dropped on, wherever that is by then.
+
+Underneath, the window gets an `EventTags.drag` event when a drag enters and
+each time it moves, with `event.position` and `event.target`, the ID of the
+target that would take it, and an `EventTags.drag_end` event when it leaves,
+is given up or is dropped. A drop is an `EventTags.drop_text` event with
+`event.text`, or an `EventTags.drop_paths` event with `event.paths`. None of
+them moves `window.mouse`. Tests feed them with `feed_drag!` and
+`feed_drop!(window, paths_or_text, x, y)`.
 
 ## Cursor and text input
 
@@ -827,7 +882,8 @@ step!(app)                                      # the application's frame
 ```
 
 `feed_click!(window, id)` and `feed_key!(window, key)` go through the mouse and
-keyboard instead.
+keyboard instead, and `feed_drop!(window, paths_or_text, x, y)` drops something
+at a place in the window.
 
 A few defaults of `open_window` can be set without passing a keyword through
 the application, with a scoped value. A keyword wins over a scoped value:

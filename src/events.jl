@@ -208,12 +208,54 @@ The shape of the mouse pointer over a window, for [`set_cursor!`](@ref):
 end
 
 """
+    ID(a, b = 0, c = 0, d = 0)
+
+The identity of a widget: three integers that you choose, `a`, `b` and `c`.
+
+A widget is a function call, not an object, so something has to say that the
+slider drawn in this frame is the same one that was being dragged in the last
+frame. That something is its `ID`. Every widget that reacts to input takes
+one, and no two widgets drawn in the same frame may have the same.
+
+How the three numbers are used is up to you. One workable scheme is a number
+for the part of the interface, one for the widget in it, and the third for an
+index when widgets are made in a loop:
+
+```julia
+const SETTINGS = 1
+button!(window, ID(SETTINGS, 1), rect, "Reset")
+for (i, layer) in enumerate(layers)
+    layer.visible = checkbox!(window, ID(SETTINGS, 2, i), rows[i], layer.name, layer.visible)
+end
+```
+
+The fourth number, `d`, is FrontPane's own: leave it 0. IDs whose `d` is not
+0 are reserved for FrontPane, which uses them for the parts of widgets, such
+as the inside of a color picker's popup, and for "no widget".
+"""
+struct ID
+    a::Int64
+    b::Int64
+    c::Int64
+    d::Int64
+    ID(a::Integer, b::Integer = 0, c::Integer = 0, d::Integer = 0) = new(a, b, c, d)
+end
+
+# FrontPane's own IDs have a fourth number that is not 0: 1 for "no widget",
+# and others in `gui.jl`.
+const NO_ID = ID(0, 0, 0, 1)
+
+Base.show(io::IO, id::ID) = print(io, "ID(", id.a, ", ", id.b, ", ", id.c, ", ", id.d, ")")
+
+"""
     EventTag
 
 The kind of an [`Event`](@ref): `EventTags.button`, `EventTags.text`,
 `EventTags.motion`, `EventTags.scroll`, `EventTags.resize`, `EventTags.close`,
-`EventTags.visibility`, `EventTags.focus` or `EventTags.composition`. See [`Event`](@ref) for
-what each one means.
+`EventTags.visibility`, `EventTags.focus`, `EventTags.composition`,
+`EventTags.drag`, `EventTags.drag_end`, `EventTags.drop_text` or
+`EventTags.drop_paths`. See
+[`Event`](@ref) for what each one means.
 
 More tags will be added over time, so code that handles events should ignore
 tags it does not know.
@@ -228,6 +270,10 @@ tags it does not know.
     visibility
     focus
     composition
+    drag
+    drag_end
+    drop_text
+    drop_paths
 end
 
 """
@@ -276,7 +322,8 @@ type; `tag` says which kind it is and which other fields are meaningful.
   `x` is toward the right. The direction already includes the user's system
   setting for "natural" scrolling.
 - `text::String`: for `EventTags.text` events, the text the user entered; for
-  `EventTags.composition` events, the text being composed; empty otherwise.
+  `EventTags.composition` events, the text being composed; for
+  `EventTags.drop_text` events, the text that was dropped; empty otherwise.
 - `visible::Bool`: whether any of the window can be seen after this event,
   see `EventTags.visibility`.
 - `focused::Bool`: whether the window has the keyboard after this event, see
@@ -284,6 +331,19 @@ type; `tag` says which kind it is and which other fields are meaningful.
 - `locked::Bool`: whether the mouse was locked when this event happened (see
   [`lock_mouse!`](@ref)). A motion event that is locked is an amount
   (`motion`); one that is not is a position (`mouse`).
+- `paths::Vector{String}`: for `EventTags.drop_paths` events, the absolute
+  path of each file or folder that was dropped, in the order the window system
+  gives them; never empty for those, and empty otherwise. The empty vector is
+  shared by every event, so copy it before changing it.
+- `target::ID`: for `EventTags.drag` events, the drop target (see
+  [`drop_target!`](@ref)) that what is dragged would be dropped on; for
+  `EventTags.drop_text` and `EventTags.drop_paths` events, the one it was
+  dropped on. `FrontPane.NO_ID`, which no widget has, for none and otherwise.
+- `position::Tuple{Float64,Float64}`: for `EventTags.drag`, `EventTags.drop_text`
+  and `EventTags.drop_paths` events, where in the window what is dragged is,
+  or was dropped, in pixels like `mouse`; `NaN`s otherwise. It is not the
+  mouse's position: `mouse` stays what it was while something is dragged over
+  the window from another program.
 
 # Tags
 - `EventTags.button`: a keyboard key or mouse button was pressed or released,
@@ -321,6 +381,25 @@ type; `tag` says which kind it is and which other fields are meaningful.
   come while text is being entered (see [`start_text_input!`](@ref)), and only
   where the application has to show the text being composed itself, which is
   on Wayland; elsewhere the input method shows it in a window of its own.
+- `EventTags.drag`: something is being dragged over the window from another
+  program: files from a file manager, say, or text or a link from a browser.
+  One comes when it enters the window and one each time it moves. `position`
+  is where it is, and `target` the drop target there that would take it, or
+  `FrontPane.NO_ID` if none would; letting go then does nothing, and the
+  pointer shows as much. The window takes drops on the drop targets of the
+  last frame drawn (see [`drop_target!`](@ref)), as they were when the drag
+  got to where it is: the last one given that has the pointer in it, if it
+  takes what is dragged, and none while the mouse is locked (see
+  [`lock_mouse!`](@ref)). A link is on offer as files are, since what is
+  dragged is only known once dropped.
+- `EventTags.drag_end`: what was dragged over the window has left it, was
+  given up, or was dropped; a drop's event comes first.
+- `EventTags.drop_paths`: files or folders were dropped on `target`, at
+  `position`; `paths` lists them. Only local files are listed: a target that
+  takes only paths gets nothing for a link to anything else.
+- `EventTags.drop_text`: text was dropped on `target`, at `position`; it is
+  `text`, which may be empty. A target that takes text but not paths gets
+  dropped files as text too, their paths one per line, and a link as its URL.
 - `EventTags.close`: the user asked for the window to be closed. This also makes
   [`should_close`](@ref) return `true`. Nothing else happens unless the application
   responds, typically by leaving its loop and calling `close(window)`.
@@ -342,7 +421,13 @@ struct Event
     visible::Bool
     focused::Bool
     locked::Bool
+    paths::Vector{String}
+    target::ID
+    position::Tuple{Float64,Float64}
 end
+
+# The `paths` of every event that is not a drop.
+const _NO_PATHS = String[]
 
 function Base.show(io::IO, event::Event)
     print(io, "Event(", event.tag)
@@ -360,6 +445,12 @@ function Base.show(io::IO, event::Event)
         print(io, event.visible ? ", visible" : ", hidden")
     elseif event.tag === EventTags.focus
         print(io, event.focused ? ", focused" : ", unfocused")
+    elseif event.tag === EventTags.drag
+        print(io, ", ", event.position[1], ", ", event.position[2], ", ", event.target)
+    elseif event.tag === EventTags.drop_text
+        print(io, ", ", repr(event.text), ", ", event.target)
+    elseif event.tag === EventTags.drop_paths
+        print(io, ", ", event.paths, ", ", event.target)
     end
     print(io, ")")
 end
@@ -434,6 +525,17 @@ function _wait!(waker::Waker)
     end
 end
 
+# A place in a window where things dragged from other programs can be dropped
+# (see `drop_target!`): which kinds of thing, and where, in pixels.
+struct DropTarget
+    id::ID
+    rect::NTuple{4,Float64}     # x, y, width, height
+    text::Bool
+    paths::Bool
+end
+
+const _NO_TARGET = DropTarget(NO_ID, (0.0, 0.0, 0.0, 0.0), false, false)
+
 # Events are produced on the platform thread and by `feed_*!` calls, possibly
 # concurrently, and consumed by the single task that owns the window. The
 # inbox is the only state those parties share.
@@ -458,6 +560,13 @@ mutable struct Inbox
     lock_at::Tuple{Float64,Float64}     # guarded by `lock`: where the mouse stays, in pixels
     locked::Bool                # guarded by `lock`
     swallowed::ButtonSet        # guarded by `lock`
+    # Dragging from other programs: where in the window things can be
+    # dropped, as of the last frame drawn, in the order given; and the drag
+    # last reported, with the drop target that was found for it there.
+    const drop_targets::Vector{DropTarget}  # guarded by `lock`
+    dragging::Bool                          # guarded by `lock`
+    drag_at::Tuple{Float64,Float64}         # guarded by `lock`; in pixels
+    drag_target::DropTarget                 # guarded by `lock`
     # What the application has asked of the OS window. Written under `lock`
     # by the owner, which then raises `requests_pending`; the platform thread
     # applies it the next time it runs.
@@ -492,7 +601,7 @@ function Inbox(width::Integer, height::Integer, headless::Bool)
     # A headless window has nothing to share the keyboard with.
     return Inbox(Threads.SpinLock(), Event[], Waker(), ButtonSet(), (NaN, NaN),
                  true, headless, false, false, (NaN, NaN), false, ButtonSet(),
-                 Cursors.arrow, false, (0.0, 0.0, 0.0, 0.0), false,
+                 DropTarget[], false, (NaN, NaN), _NO_TARGET, Cursors.arrow, false, (0.0, 0.0, 0.0, 0.0), false,
                  width, height, Cursors.arrow, false, _pack_size(width, height), 1.0, false,
                  UInt64(0), UInt64(0), time_ns(), headless, Int64(0))
 end
@@ -509,7 +618,10 @@ _unpack_size(packed::UInt64) = (Int(packed >> 32), Int(packed % UInt32))
 # motion event, the amount moved for one that is `relative`, and the amount
 # scrolled for a scroll event; `text` is the text of a text or composition event; `state` is
 # the new state for a visibility or focus event, which is only posted if that
-# is a change.
+# is a change. Drag and drop events are at `x`, `y`, which is not the mouse's
+# position, and have a `target`; a drop has `text` or `paths`. The end of a
+# drag is only posted if a drag was. (See "Dragging and dropping" in
+# platform.jl, which is what posts these.)
 #
 # While the mouse is locked, positions are not posted, and while it is not,
 # amounts are not: a backend may report both and leave the choice to this. While
@@ -518,7 +630,8 @@ _unpack_size(packed::UInt64) = (Int(packed >> 32), Int(packed % UInt32))
 # the keyboard, after which the lock takes effect again.
 function _post!(inbox::Inbox, tag::EventTag; button::Int = 0, pressed::Bool = false,
                 repeat::Bool = false, x::Real = NaN, y::Real = NaN,
-                text::String = "", state::Bool = false, relative::Bool = false)
+                text::String = "", state::Bool = false, relative::Bool = false,
+                paths::Vector{String} = _NO_PATHS, target::DropTarget = _NO_TARGET)
     button_index = button
     posted = false
     lock(inbox.lock)
@@ -526,6 +639,7 @@ function _post!(inbox::Inbox, tag::EventTag; button::Int = 0, pressed::Bool = fa
         unchanged = (tag === EventTags.visibility && inbox.visible == state) ||
                     (tag === EventTags.focus && inbox.focused == state) ||
                     (tag === EventTags.motion && relative != inbox.locked) ||
+                    (tag === EventTags.drag_end && !inbox.dragging) ||
                     _swallow!(inbox, tag, button_index, pressed)
         if !inbox.closed && !unchanged
             tag === EventTags.visibility && (inbox.visible = state)
@@ -539,15 +653,23 @@ function _post!(inbox::Inbox, tag::EventTag; button::Int = 0, pressed::Bool = fa
                 which = Button(button_index)
             end
             scroll = motion = (0.0, 0.0)
+            position = (NaN, NaN)
             amount = (Float64(x), Float64(y))
             if tag === EventTags.motion
                 relative ? (motion = amount) : (inbox.mouse = amount)
+            elseif tag === EventTags.drag
+                position = amount
+                inbox.dragging, inbox.drag_at, inbox.drag_target = true, amount, target
+            elseif tag === EventTags.drag_end
+                inbox.dragging, inbox.drag_at, inbox.drag_target = false, (NaN, NaN), _NO_TARGET
+            elseif tag === EventTags.drop_text || tag === EventTags.drop_paths
+                position = amount
             elseif tag === EventTags.scroll
                 scroll = amount
             end
             push!(inbox.pending, Event(tag, _clock(inbox), which, pressed, repeat, inbox.buttons,
                                        inbox.mouse, motion, scroll, text, inbox.visible,
-                                       inbox.focused, inbox.locked))
+                                       inbox.focused, inbox.locked, paths, target.id, position))
             posted = true
         end
     finally
@@ -614,7 +736,7 @@ function _start_events!(inbox::Inbox)
         now = _clock(inbox)
         start(tag::EventTag, visible::Bool) = Event(tag, now, Buttons.none, false, false,
             inbox.buttons, inbox.mouse, (0.0, 0.0), (0.0, 0.0), "", visible,
-            inbox.focused, inbox.locked)
+            inbox.focused, inbox.locked, _NO_PATHS, NO_ID, (NaN, NaN))
         push!(pending, start(EventTags.resize, true))
         inbox.visible || push!(pending, start(EventTags.visibility, false))
     finally
@@ -625,6 +747,16 @@ function _start_events!(inbox::Inbox)
 end
 
 # Move everything that is pending into `events`. Only called by the owner.
+# Whether events wait to be taken.
+function _has_pending(inbox::Inbox)
+    lock(inbox.lock)
+    try
+        return !isempty(inbox.pending)
+    finally
+        unlock(inbox.lock)
+    end
+end
+
 function _drain!(events::Vector{Event}, inbox::Inbox)
     lock(inbox.lock)
     try

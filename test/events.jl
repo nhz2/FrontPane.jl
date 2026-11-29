@@ -20,7 +20,8 @@
     @test isbitstype(Button) && isbitstype(ButtonSet) && sizeof(Button) == 1
     @test instances(EventTag) === (EventTags.button, EventTags.resize, EventTags.close, EventTags.motion,
                                    EventTags.scroll, EventTags.text, EventTags.visibility, EventTags.focus,
-                                   EventTags.composition)
+                                   EventTags.composition, EventTags.drag, EventTags.drag_end,
+                                   EventTags.drop_text, EventTags.drop_paths)
     @test sizeof(ButtonSet) == 32                    # a bit for every UInt8 value
     @test sprint(show, ButtonSet([Buttons.key_a])) == "ButtonSet([Buttons.key_a])"
     # Every key has a window-system code, and no two share one.
@@ -163,6 +164,60 @@ end
     @test [event.tag for event in events] == [EventTags.composition, EventTags.composition, EventTags.text]
     @test [event.text for event in events] == ["にほ", "", "日本"]
     @test sprint(show, events[1]) == "Event(composition, \"にほ\")"
+
+    # Dragging and dropping, with no drop targets: nothing is taken, and the
+    # mouse is not where the drag is.
+    empty!(window.events)
+    at = window.mouse
+    feed_drag!(window, 5, 5; paths = true)
+    feed_drag!(window, 5, 5; paths = true)           # there already: nothing new
+    feed_drop!(window, ["/home/me/a.txt"], 5, 5)
+    events = poll_events!(window)
+    @test [(event.tag, event.target) for event in events] ==
+          [(EventTags.drag, FrontPane.NO_ID), (EventTags.drag_end, FrontPane.NO_ID)]
+    @test events[1].position == (5.0, 5.0) && all(isnan, events[2].position)
+    @test isequal(events[1].mouse, at) && isequal(window.mouse, at)
+    @test sprint(show, events[1]) == "Event(drag, 5.0, 5.0, ID(0, 0, 0, 1))"
+    @test sprint(show, events[2]) == "Event(drag_end)"
+    feed_drag!(window)                               # no drag to end: nothing
+    @test length(poll_events!(window)) == 2
+    feed_drop!(window, "words", 7, 8)                # a drop where no drag was: both events
+    @test [event.tag for event in poll_events!(window)[3:end]] == [EventTags.drag, EventTags.drag_end]
+    @test fieldtype(Event, :paths) === Vector{String} && fieldtype(Event, :target) === ID
+    # The list of files X11 and Wayland hand over (RFC 2483, RFC 8089).
+    list = "# a comment\r\nfile:///home/me/a%20b.txt\r\nfile://localhost/tmp/x\r\n" *
+           "https://example.com/page\r\nfile://elsewhere.example/c\r\n" *
+           "file:/short/form\r\nfile:///caf%C3%A9\nfile:///nul%00byte\r\n\r\nfile:///last"
+    @test FrontPane._paths_from_uri_list(list) ==
+          ["/home/me/a b.txt", "/tmp/x", "/short/form", "/café", "/last"]
+    @test FrontPane._paths_from_uri_list("file://$(gethostname())/mine") == ["/mine"]
+    @test FrontPane._paths_from_uri_list("FILE:///upper\0") == ["/upper"]
+    @test FrontPane._paths_from_uri_list("file:///bad%zzpercent") == ["/bad%zzpercent"]
+    @test isempty(FrontPane._paths_from_uri_list("")) && isempty(FrontPane._paths_from_uri_list("file://"))
+    # And the other way, for the clipboard.
+    hard = ["/plain/a-b_c.d~e", "/with space/ü%#?\n", "/not\xffutf8"]
+    @test FrontPane._uri_list(["/a b/ü.txt", "/c"]) == "file:///a%20b/%C3%BC.txt\r\nfile:///c\r\n"
+    @test FrontPane._paths_from_uri_list(FrontPane._uri_list(hard)) == hard
+    @test FrontPane._gnome_copied_files(FrontPane._uri_list(["/a b", "/c"])) == "copy\nfile:///a%20b\nfile:///c"
+    # As text: paths for local files, URIs for the rest; nothing for an empty list.
+    @test FrontPane._files_from_uri_list("file:///a%20b\r\nhttps://example.com/\r\n").text ==
+          "/a b\nhttps://example.com/"
+    @test FrontPane._files_from_uri_list("# only a comment\r\n") == (paths = String[], text = nothing)
+    # A link as Firefox offers it on X11 and Wayland: the URL, then its title.
+    # Chromium's kind, in UTF-16 or not: URLs and titles by turns.
+    moz = "file:///a%20b\nb\nhttps://example.com/x\nA title"
+    for data in (moz, String(collect(reinterpret(UInt8, transcode(UInt16, moz)))))
+        @test FrontPane._files_from_uris(FrontPane.MOZ_URL, data) ==
+              (paths = ["/a b"], text = "/a b\nhttps://example.com/x")
+    end
+    @test FrontPane._files_from_uris(FrontPane.NETSCAPE_URL, "file:///a%20b\nThe title") ==
+          (paths = ["/a b"], text = "/a b")
+    @test FrontPane._files_from_uris(FrontPane.NETSCAPE_URL, "https://example.com/x\r\nTitle") ==
+          (paths = String[], text = "https://example.com/x")
+    @test FrontPane._files_from_uris("text/uri-list", "file:///c\r\n").paths == ["/c"]
+    # A link that is no file, as Windows and macOS hand it over.
+    @test FrontPane._dropped_files(String[], ["https://example.com/"]) ==
+          (paths = String[], text = "https://example.com/")
 
     # Waiting returns at once when events are queued.
     @test wait_events!(window) === window.events && !isempty(window.events)

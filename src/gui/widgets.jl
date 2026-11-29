@@ -96,6 +96,23 @@ end
 
 function _begin_gui_frame!(window::Window)
     gui = window.gui
+    # Drags from other programs, as the platform reported them. Nothing moves
+    # the mouse while one is over the window, so motion means it is over,
+    # should its end not have been told.
+    empty!(gui.drops)
+    for event in window.frame_events
+        tag = event.tag
+        if tag === EventTags.drag
+            gui.drop_hovered = event.target
+        elseif tag === EventTags.drag_end || tag === EventTags.motion
+            gui.drop_hovered = NO_ID
+        elseif tag === EventTags.drop_text || tag === EventTags.drop_paths
+            push!(gui.drops, event)
+        end
+    end
+    empty!(gui.drop_targets)
+    empty!(gui.drop_layers)
+
     # A locked mouse is the application's: to the widgets it is not there.
     locked = window.mouse_locked
     gui.mouse = locked ? (NaN, NaN) : window.mouse
@@ -194,6 +211,15 @@ function _end_gui_frame!(window::Window)
         gui.popup_state = NoPopup()
     end
     _order_layers!(window)
+    # Where things can be dropped, for the platform, until the next frame: in
+    # one list, those on top last.
+    inbox = window.inbox
+    lock(inbox.lock)
+    try
+        copy!(inbox.drop_targets, gui.drop_targets)
+    finally
+        unlock(inbox.lock)
+    end
     if gui.started_text_input && !gui.text_field_active
         stop_text_input!(window)
         gui.started_text_input = false
@@ -393,6 +419,16 @@ function _order_layers!(window::Window)
         push!(sorted_regions, regions[index])
     end
     copyto!(regions, sorted_regions)
+
+    # Drop targets likewise: within a layer they stay in the order given, so
+    # the platform only has to take the last one at the pointer.
+    targets, layers = gui.drop_targets, gui.drop_layers
+    order = sortperm!(resize!(gui.order, length(targets)), layers; by = layer -> ranks[layer])
+    sorted_targets = empty!(gui.sorted_drop_targets)
+    for index in order
+        push!(sorted_targets, targets[index])
+    end
+    copyto!(targets, sorted_targets)
     return
 end
 
@@ -618,6 +654,72 @@ function block_mouse!(window::Window, rect::Rect)
     _add_region!(window.gui, NO_ID, _visible(window, rect))
     return window
 end
+
+"""
+    drop_target!(window, id::ID, rect; text = false, paths = false) -> (; hovering, drops)
+
+Let things that are dragged from other programs be dropped on `rect`, which
+is in fractions of the window's width and height like the rectangles of
+widgets: text (`text = true`), such as a selection or a link from a browser,
+or files and folders (`paths = true`), such as from a file manager, or both.
+Returns:
+
+- `hovering::Bool`: something it takes is being dragged over it, which is
+  worth showing.
+- `drops::Vector{Event}`: what was dropped on it since the last frame, in
+  order; nearly always nothing, or one drop. Each is an `EventTags.drop_paths`
+  event, whose `paths` are the absolute paths of the files or folders dropped,
+  never empty, or an `EventTags.drop_text` event, whose `text` was dropped and
+  may be empty. Its `position` is where, in pixels like `window.mouse`. The
+  vector is not yours to change.
+
+```julia
+target = drop_target!(window, ID(FILES, 1), area; paths = true)
+draw_rect!(window, pixel_rect(window, area), target.hovering ? style.hover : style.panel)
+for drop in target.drops
+    append!(files, drop.paths)
+end
+```
+
+Files go to a target that takes paths as paths; to one that takes only text,
+as their paths, one per line. A link, from a browser say, comes as files do,
+since what is dragged cannot be looked at until it is dropped: a target that
+takes paths shows `hovering` for one too, and gets nothing for it if it is
+not a local file, unless it takes text, when it gets the link's URL. While
+the mouse is locked (see [`lock_mouse!`](@ref)), nothing can be dropped.
+
+A drop target is not a widget: nothing is drawn, it does not take the mouse,
+and widgets drawn over it do not keep drops from it. It can have the `ID` of
+the widget it belongs to, which is how [`text_field!`](@ref) takes dropped
+text, but no two drop targets in a frame may have the same `ID`. Where drop
+targets overlap, the topmost counts, and it alone: the one given last, or in
+the overlay drawn last (see [`push_overlay!`](@ref)). If it does not take
+what is dragged, nothing can be dropped there. So one that takes nothing
+keeps drops from what it covers, as the popup of a [`color_picker!`](@ref)
+does for the whole window.
+
+The window system is told at once whether a drop would be taken, from the
+drop targets of the last frame drawn: a window with none takes nothing. It
+is told when what is dragged gets somewhere, and not again until it moves, so
+a drop target that only appears under a drag that is standing still takes it
+once it moves. A drop comes in the frame after, to the drop target with the
+`ID` it was dropped on, wherever that is by then; if there is none by then,
+it is only among the window's events. To test one, see [`feed_drop!`](@ref).
+"""
+function drop_target!(window::Window, id::ID, rect::Rect; text::Bool = false, paths::Bool = false)
+    _check_drawing(window)
+    gui = window.gui
+    any(target -> target.id == id, gui.drop_targets) && throw(ArgumentError(
+        "two drop targets were given $id in the same frame; each needs an ID of its own"))
+    visible = _visible(window, pixel_rect(window, rect))
+    push!(gui.drop_targets, DropTarget(id, (visible.x, visible.y, visible.width, visible.height), text, paths))
+    push!(gui.drop_layers, last(gui.layer_stack))
+    drops = any(drop -> drop.target == id, gui.drops) ? filter(drop -> drop.target == id, gui.drops) : _NO_DROPS
+    return (hovering = gui.drop_hovered == id, drops = drops)
+end
+
+# The `drops` of every drop target that nothing was dropped on.
+const _NO_DROPS = Event[]
 
 # Ask the widget `id` to act in the next frame as `use` says, for a `use_*!`
 # function. The widget must have been seen in the last frame.

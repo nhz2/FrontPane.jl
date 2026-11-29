@@ -77,6 +77,10 @@ A window system. Each subtype has methods for:
 - `_set_text_input!(backend, handle, inbox, active, caret)`: tell the input
   method whether text is being entered, and where.
 - `_get_clipboard(backend, platform) -> String`, `_set_clipboard!(backend, text)`.
+- `_get_clipboard_paths(backend, platform) -> Vector{String}`: the files and
+  folders on the clipboard. `_set_clipboard_paths!(backend, paths, text)`:
+  put `paths`, which are absolute and not empty, on the clipboard, and `text`
+  for programs that only take text, unless it is empty.
 - `_set_mouse_lock!(backend, handle, inbox, locked, at)`: the application
   wants the mouse locked to the window, or no longer (see "Locking the mouse"
   below). `at` is where the pointer is to be put back on release, in pixels.
@@ -96,8 +100,10 @@ const PUMP_INTERVAL = 0.004
 
 mutable struct Request
     const op::Symbol                # :init, :create, :surface, :show, :destroy, :stop,
-                                    # :get_clipboard or :set_clipboard
+                                    # :get_clipboard, :set_clipboard,
+                                    # :get_clipboard_paths or :set_clipboard_paths
     const title::String             # in for :create; the text, in for :set_clipboard
+                                    # and :set_clipboard_paths
     const width::Cint
     const height::Cint
     const inbox::Union{Nothing,Inbox}
@@ -107,6 +113,7 @@ mutable struct Request
     handle::Ptr{Cvoid}              # in for :surface and :destroy, out for :create
     surface::VkSurfaceKHR           # out for :surface
     text::String                    # out for :get_clipboard
+    paths::Vector{String}           # in for :set_clipboard_paths, out for :get_clipboard_paths
     error::Union{Nothing,String}
     cause::Any                      # the exception behind `error`, if it was unexpected
     const done::Waker
@@ -146,9 +153,12 @@ mutable struct Platform
     const main_thread::Bool                     # which driver is in use
     # With the second driver: whether the window system may be used from any
     # thread, one at a time, rather than from the main thread only. `turn` is
-    # held by whoever is using it.
+    # held by whoever is using it. It is a lock that waits without spinning:
+    # a round can take a while, as when it reads what was dropped, and a task
+    # that waits for it sleeps, letting the others of its thread run. Nobody
+    # yields while holding it, so tasks of one thread never wait for each other.
     const any_thread::Bool
-    const turn::Threads.SpinLock
+    const turn::ReentrantLock
     const lock::Threads.SpinLock
     const requests::Vector{Request}             # guarded by `lock`
     pumping::Bool                               # guarded by `lock`: the main thread has been asked for a round
@@ -235,6 +245,10 @@ function _execute!(platform::Platform, request::Request)
                 request.text = _get_clipboard(backend, platform)
             elseif op === :set_clipboard
                 _set_clipboard!(backend, request.title)
+            elseif op === :get_clipboard_paths
+                request.paths = _get_clipboard_paths(backend, platform)
+            elseif op === :set_clipboard_paths
+                _set_clipboard_paths!(backend, request.paths, request.title)
             elseif op === :stop
                 for handle in collect(keys(platform.inboxes))
                     delete!(platform.inboxes, handle)
@@ -522,11 +536,25 @@ end
 # now, on the task that is about to draw. This is what keeps a window's
 # events and its frames in one order. Where only the main thread may and this
 # is another, that thread is asked to; the events are there by the next call.
-function _pump_inline()
+#
+# Many produce events and one takes them, the task of `inbox`'s window. If
+# somebody else has the turn, which can take a while, as when it reads what
+# was dropped, that task does not wait for it while it has events to take:
+# whoever has the turn posts what it finds. With none, it waits for the
+# turn, asleep, and looks itself: it may have been woken to take in what has
+# arrived, and is about to sleep otherwise.
+function _pump_inline(inbox::Inbox)
     platform = PLATFORM[]
     platform === nothing && return
     if _may_pump(platform)
-        _try_pump!(platform)
+        _try_pump!(platform) && return
+        _has_pending(inbox) && return
+        lock(platform.turn)
+        try
+            _pump!(platform)
+        finally
+            unlock(platform.turn)
+        end
     elseif platform.main_thread
         _pump_on_main_thread(platform)
     end
@@ -550,29 +578,33 @@ _next_deadline(::Backend) = typemax(UInt64)
 
 const WATCH_LOCK = ReentrantLock()
 
-function _wake_waiters(platform::Platform)
-    # If somebody is at work on the window system right now, they will wake
-    # whoever their events are for.
-    trylock(platform.turn) || return
-    try
-        for inbox in values(platform.inboxes)
-            _wake(inbox)
-        end
+# Wake every task that waits for events, and return the number of rounds of
+# platform work done before that. The number is read with `platform.turn`
+# held, when no round is under way, so whoever is woken does one that starts
+# after this and takes in what there is. They are woken once the turn is free
+# again, so that they do not find it taken by this.
+function _wake_waiters(platform::Platform, inboxes::Vector{Inbox})
+    lock(platform.turn)
+    rounds = try
+        append!(empty!(inboxes), values(platform.inboxes))
+        @atomic platform.rounds
     finally
         unlock(platform.turn)
     end
-    return
+    foreach(_wake, inboxes)
+    empty!(inboxes)
+    return rounds
 end
 
 # The watching task only ever wakes others. It never looks at the window
 # system itself: an application that does not get around to its events is
 # stuck, and should look it.
 function _watch_task(platform::Platform, watcher::FileWatching.FDWatcher)
+    inboxes = Inbox[]
     try
         while true
             wait(watcher)                       # throws once the watcher is closed
-            rounds = @atomic platform.rounds
-            _wake_waiters(platform)
+            rounds = _wake_waiters(platform, inboxes)
             # What arrived stays readable until somebody takes it in, so
             # watching again before that would only find the same thing.
             while (@atomic platform.rounds) == rounds
@@ -670,7 +702,7 @@ function _platform()
             # it is used by the task that draws.
             linux = X11_OR_WAYLAND
             platform = Platform(MAIN_THREAD_DRIVER[] || linux, linux,
-                                Threads.SpinLock(), Threads.SpinLock(), Request[], false,
+                                ReentrantLock(), Threads.SpinLock(), Request[], false,
                                 UInt64(0), Waker(), nothing,
                                 Waker(), :starting, "", nothing, String[], nothing,
                                 Dict{Ptr{Cvoid},Inbox}(), Request[])
@@ -723,15 +755,16 @@ end
 Request(op::Symbol; title::String = "", width::Integer = 0, height::Integer = 0,
         inbox::Union{Nothing,Inbox} = nothing, instance::VkInstance = VkInstance(C_NULL),
         vk::Union{Nothing,VulkanFunctions} = nothing, pixels::Ptr{Cvoid} = C_NULL,
-        handle::Ptr{Cvoid} = C_NULL) =
+        handle::Ptr{Cvoid} = C_NULL, paths::Vector{String} = _NO_PATHS) =
     Request(op, title, width, height, inbox, instance, vk, pixels, handle, VkSurfaceKHR(C_NULL), "",
-            nothing, nothing, Waker())
+            paths, nothing, nothing, Waker())
 
 function _request(platform::Platform, op::Symbol; title::String = "", width::Integer = 0,
                   height::Integer = 0, inbox::Union{Nothing,Inbox} = nothing,
                   instance::VkInstance = VkInstance(C_NULL), vk::Union{Nothing,VulkanFunctions} = nothing,
-                  pixels::Ptr{Cvoid} = C_NULL, handle::Ptr{Cvoid} = C_NULL)
-    request = Request(op; title, width, height, inbox, instance, vk, pixels, handle)
+                  pixels::Ptr{Cvoid} = C_NULL, handle::Ptr{Cvoid} = C_NULL,
+                  paths::Vector{String} = _NO_PATHS)
+    request = Request(op; title, width, height, inbox, instance, vk, pixels, handle, paths)
     _dispatch!(platform, request) || _wait!(request.done)
     # With a window more or less, there may be something to watch, or no longer.
     (op === :create || op === :destroy) && _update_watch(platform)
@@ -847,4 +880,213 @@ memory is reached as `ccall` reaches it, with `Base.cconvert(Ptr{T}, data)`.
 function copy_from_mapped!(data::AbstractArray{T}, mapped::Ptr; offset::Integer = 0) where {T}
     isbitstype(T) || throw(ArgumentError("only arrays of plain data can be copied from C's memory, not of `$T`"))
     return _copy_from_c!(data, mapped + offset)
+end
+
+# ---------------------------------------------------------------------------
+# Dragging and dropping.
+#
+# Every backend reports a drag from another program through these three,
+# which do what the application asked for: they find the drop target under
+# the pointer (`inbox.drop_targets`, from `drop_target!`) and decide what of
+# what is on offer it gets. `files` and `text` say what the drag offers.
+#
+# - `_drag_over!` when the drag comes over a window and as it moves, or
+#   whenever the window system asks. Returns whether the window would take
+#   it, for the program it comes from to show.
+# - `_drop!` when it is let go of. It asks for what the target there takes
+#   with `fetch_files()` and `fetch_text()`, which are only called for what is
+#   on offer, posts it, and ends the drag. `fetch_files` returns what
+#   `_dropped_files` or `_files_from_uri_list` make, or `nothing`;
+#   `fetch_text` a valid `String`, or `nothing`.
+# - `_drag_end!` when the drag leaves, or is given up.
+#
+# The drop target is looked for when the drag gets to a place, among the drop
+# targets as they are then, and not again while it stays there, whatever the
+# application draws meanwhile and however often the window system asks:
+# Windows and macOS keep asking about a drag that does not move, X11 and
+# Wayland do not, and this way all of them behave as the latter. A drop where
+# the drag was last goes to the target found for it then, which is the one
+# the user was shown.
+#
+# The target is the last one in the list that has the pointer in it: the
+# frame puts them in order, those on top last. If it does not take what is
+# on offer, nothing does: it covers the ones before it.
+#
+# A target that takes paths gets files as paths. One that takes text gets
+# files as text: their paths, one per line, with the URI of anything that is
+# not a local file; or, with no files, text as it is. Files come first because
+# file managers offer them as text too, but some as their URIs, and a path is
+# what the application expects on every system.
+#
+# "Files" is whatever comes as a list of URIs: what X11 and Wayland call a
+# "text/uri-list", which a link from a browser is too. What is in the list is
+# only known once it is dropped, so a link is on offer as files everywhere,
+# and a target that takes only paths gets nothing for one that is not a
+# local file. Windows and macOS keep links apart from files; they are put
+# with them here, so that every system behaves the same.
+
+_takes(target::DropTarget, files::Bool, text::Bool) =
+    (target.paths && files) || (target.text && (text || files))
+
+# The drop target for a drag at (x, y), or `_NO_TARGET`; always that while
+# the mouse is locked: the mouse is then the application's, and the pointer
+# is not where it seems to be. Posts a drag event if the drag was not there
+# already.
+function _drag_target!(inbox::Inbox, x::Float64, y::Float64, files::Bool, text::Bool)
+    target = _NO_TARGET
+    lock(inbox.lock)
+    try
+        inbox.dragging && inbox.drag_at == (x, y) && return inbox.drag_target
+        if !inbox.locked
+            for candidate in Iterators.reverse(inbox.drop_targets)
+                left, top, width, height = candidate.rect
+                if left <= x < left + width && top <= y < top + height
+                    _takes(candidate, files, text) && (target = candidate)
+                    break
+                end
+            end
+        end
+    finally
+        unlock(inbox.lock)
+    end
+    _post!(inbox, EventTags.drag; x, y, target)
+    return target
+end
+
+_drag_over!(inbox::Inbox, x::Real, y::Real, files::Bool, text::Bool) =
+    _drag_target!(inbox, Float64(x), Float64(y), files, text).id != NO_ID
+
+_drag_end!(inbox::Inbox) = (_post!(inbox, EventTags.drag_end); nothing)
+
+# Returns whether anything was dropped.
+function _drop!(inbox::Inbox, x::Real, y::Real, files::Bool, text::Bool, fetch_files::F,
+                fetch_text::G) where {F,G}
+    target = _drag_target!(inbox, Float64(x), Float64(y), files, text)
+    dropped = false
+    if target.id != NO_ID
+        items = files ? fetch_files() : nothing
+        if target.paths && items !== nothing && !isempty(items.paths)
+            dropped = _post!(inbox, EventTags.drop_paths; x, y, paths = items.paths, target)
+        elseif target.text
+            string = items === nothing ? nothing : items.text
+            string === nothing && text && (string = fetch_text())
+            string === nothing || (dropped = _post!(inbox, EventTags.drop_text; x, y, text = string, target))
+        end
+    end
+    _drag_end!(inbox)
+    return dropped
+end
+
+# What a drag offers as files, for `_drop!`: the paths of the local files, and
+# the whole list as text, or `nothing` if it is empty: `lines`, a path for
+# each local file and the URI of anything else.
+_dropped_files(paths::Vector{String}, lines::Vector{String} = paths) =
+    (paths = paths, text = _lines_as_text(lines))
+
+_lines_as_text(lines::Vector{String}) = isempty(lines) ? nothing : (text = join(lines, '\n'); isvalid(text) ? text : nothing)
+
+# X11 and Wayland hand over dropped files as a "text/uri-list": one URI per
+# line, lines ending in CR LF, and lines that start with # are comments
+# (RFC 2483). A local file is `file:///path` or `file://host/path`, with
+# bytes that are not plain letters written as %XX (RFC 8089). Paths are bytes
+# on these systems, so a path is kept as it is even if it is not UTF-8.
+function _files_from_uri_list(list::String)
+    paths, lines = String[], String[]
+    for line in eachsplit(list, '\n')
+        uri = rstrip(line, ('\r', ' ', '\t', '\0'))
+        (isempty(uri) || startswith(uri, '#')) && continue
+        path = _path_from_file_uri(uri)
+        path === nothing || push!(paths, path)
+        push!(lines, path === nothing ? String(uri) : path)
+    end
+    return (paths = paths, text = _lines_as_text(lines))
+end
+
+_paths_from_uri_list(list::String) = _files_from_uri_list(list).paths
+
+# Firefox offers a link it drags on X11 and Wayland not as a "text/uri-list"
+# but as "_NETSCAPE_URL": the URL, then its title, on lines of their own.
+# Taken as a list of that one URI.
+const NETSCAPE_URL = "_NETSCAPE_URL"
+_files_from_netscape_url(data::String) = _files_from_uri_list(String(first(eachsplit(data, '\n'))))
+
+# Programs built on Chromium, VS Code among them, offer what they drag that
+# has a URL, a file from VS Code's list of files as much as a link, as
+# "text/x-moz-url" and not as a "text/uri-list": URLs and their titles on
+# lines by turns, in UTF-16 (Firefox started it). The bytes come in a `String`.
+# Chromium only ever puts one URL in it: of several files dragged, the first.
+# The others are only in the text on offer, a path per line, which cannot be
+# told from one path with a line break in it, so the first is all there is.
+const MOZ_URL = "text/x-moz-url"
+function _files_from_moz_url(data::String)
+    bytes = codeunits(data)
+    text = data
+    if iseven(length(bytes)) && any(iszero, bytes)      # UTF-16, low byte first
+        units = UInt16[UInt16(bytes[i]) | UInt16(bytes[i+1]) << 8 for i in 1:2:length(bytes)]
+        !isempty(units) && units[1] == 0xfeff && popfirst!(units)
+        text = transcode(String, units)
+    end
+    lines = collect(eachsplit(text, '\n'))
+    return _files_from_uri_list(join(lines[1:2:end], '\n'))
+end
+
+# What a drag offers as files, from the list of URIs it holds as `kind`.
+_files_from_uris(kind::AbstractString, data::String) =
+    kind == NETSCAPE_URL ? _files_from_netscape_url(data) :
+    kind == MOZ_URL ? _files_from_moz_url(data) : _files_from_uri_list(data)
+
+# The other way, for the clipboard: absolute paths as a "text/uri-list". Every
+# byte that is not a plain letter, a digit or one of `-._~/` is written as %XX.
+function _uri_list(paths::Vector{String})
+    list = IOBuffer()
+    for path in paths
+        write(list, "file://")
+        for byte in codeunits(path)
+            plain = UInt8('a') <= byte <= UInt8('z') || UInt8('A') <= byte <= UInt8('Z') ||
+                    UInt8('0') <= byte <= UInt8('9') || byte in codeunits("-._~/")
+            plain ? write(list, byte) : write(list, '%', uppercase(string(byte; base = 16, pad = 2)))
+        end
+        write(list, "\r\n")
+    end
+    return String(take!(list))
+end
+
+# What GNOME's file manager puts on the clipboard, and takes from it, for
+# copied files: the word "copy" and the URIs, one per line.
+const GNOME_COPIED_FILES = "x-special/gnome-copied-files"
+_gnome_copied_files(uris::String) = "copy\n" * join(eachsplit(uris, "\r\n"; keepempty = false), '\n')
+
+function _path_from_file_uri(uri::AbstractString)
+    bytes = codeunits(uri)
+    prefix = codeunits("file:")
+    (length(bytes) > length(prefix) && lowercase(String(bytes[1:length(prefix)])) == "file:") || return nothing
+    rest = bytes[length(prefix)+1:end]
+    if length(rest) >= 2 && rest[1] == UInt8('/') && rest[2] == UInt8('/')
+        # An authority: empty or "localhost" for this machine. Another host's
+        # name may also be this machine's; anything else is not a local file.
+        slash = findnext(==(UInt8('/')), rest, 3)
+        slash === nothing && return nothing
+        host = lowercase(String(rest[3:slash-1]))
+        isempty(host) || host == "localhost" || host == lowercase(gethostname()) || return nothing
+        rest = rest[slash:end]
+    end
+    (!isempty(rest) && rest[1] == UInt8('/')) || return nothing
+    path = UInt8[]
+    i = 1
+    while i <= length(rest)
+        byte = rest[i]
+        # Two hex digits and nothing else: `tryparse` alone would take a sign too.
+        if byte == UInt8('%') && i + 2 <= length(rest) && all(isxdigit ∘ Char, view(rest, i+1:i+2))
+            push!(path, parse(UInt8, String(rest[i+1:i+2]); base = 16))
+            i += 3
+            continue
+        end
+        # A query or a fragment is not part of a file's path.
+        (byte == UInt8('?') || byte == UInt8('#')) && break
+        push!(path, byte)
+        i += 1
+    end
+    # A path cannot hold a zero byte, which would end it early for C.
+    (isempty(path) || 0x00 in path) && return nothing
+    return String(path)
 end

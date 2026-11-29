@@ -32,47 +32,10 @@ Base.@kwdef mutable struct Style
     dim_text::RGBA{Float32} = RGBA{Float32}(0.62, 0.65, 0.71, 1)
 end
 
-"""
-    ID(a, b = 0, c = 0, d = 0)
-
-The identity of a widget: three integers that you choose, `a`, `b` and `c`.
-
-A widget is a function call, not an object, so something has to say that the
-slider drawn in this frame is the same one that was being dragged in the last
-frame. That something is its `ID`. Every widget that reacts to input takes
-one, and no two widgets drawn in the same frame may have the same.
-
-How the three numbers are used is up to you. One workable scheme is a number
-for the part of the interface, one for the widget in it, and the third for an
-index when widgets are made in a loop:
-
-```julia
-const SETTINGS = 1
-button!(window, ID(SETTINGS, 1), rect, "Reset")
-for (i, layer) in enumerate(layers)
-    layer.visible = checkbox!(window, ID(SETTINGS, 2, i), rows[i], layer.name, layer.visible)
-end
-```
-
-The fourth number, `d`, is FrontPane's own: leave it 0. IDs whose `d` is not
-0 are reserved for FrontPane, which uses them for the parts of widgets, such
-as the inside of a color picker's popup, and for "no widget".
-"""
-struct ID
-    a::Int64
-    b::Int64
-    c::Int64
-    d::Int64
-    ID(a::Integer, b::Integer = 0, c::Integer = 0, d::Integer = 0) = new(a, b, c, d)
-end
-
-# FrontPane's own IDs have a fourth number that is not 0 (see `ID`): 1 for
-# "no widget", 2 for the parts of popups.
-const NO_ID = ID(0, 0, 0, 1)
+# FrontPane's own IDs (see `ID`, in `events.jl`) have a fourth number that is
+# not 0: 1 for "no widget", 2 for the parts of popups.
 const _POPUP = 2
 _in_popup(id::ID) = id.d == _POPUP
-
-Base.show(io::IO, id::ID) = print(io, "ID(", id.a, ", ", id.b, ", ", id.c, ", ", id.d, ")")
 
 # What a `use_*!` function asks of a widget in the next frame: the kind of
 # widget it is for (`:slider` for `use_slider!`), and the value, in the field
@@ -202,6 +165,16 @@ Base.@kwdef mutable struct Gui
     const sorted_vertices::Vector{Vertex} = Vertex[]
     const sorted_batches::Vector{Batch} = Batch[]
     const sorted_regions::Vector{Tuple{ID,Rect,ID}} = Tuple{ID,Rect,ID}[]
+
+    # Drags from other programs (see `drop_target!`): the drop targets of
+    # this frame, in the order given, with their layers, like `regions`; the
+    # one that what is being dragged over the window would be dropped on; and
+    # the drops of this frame.
+    const drop_targets::Vector{DropTarget} = DropTarget[]
+    const drop_layers::Vector{Int32} = Int32[]
+    const sorted_drop_targets::Vector{DropTarget} = DropTarget[]
+    drop_hovered::ID = NO_ID
+    const drops::Vector{Event} = Event[]
 
     # The open popup: one at a time, of any widget (see `_open_popup!`).
     popup::ID = NO_ID                   # the widget whose popup is open, or NO_ID

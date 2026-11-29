@@ -96,6 +96,53 @@ using Base.ScopedValues: @with
         @test state.clipboard == "from the gallery"
     end
 
+    @testset "drag and drop" begin
+        show!(:drop)
+        files, text, both, on_top = (zone[1] for zone in Gallery.DROP_ZONES)
+        # A place in the drop target `id` of the last frame, in pixels: its
+        # middle, or near its lower left corner, which nothing covers.
+        function place(id; corner = false)
+            target = only(filter(target -> target.id == id, window.inbox.drop_targets))
+            x, y, width, height = target.rect
+            return corner ? (x + 2, y + height - 2) : (x + width / 2, y + height / 2)
+        end
+        # Files dropped where files are taken arrive as paths, and are listed.
+        feed_drop!(window, [@__FILE__, "/no/such/file"], place(files)...); step!(app)
+        @test state.drop_kind === :paths && state.drop_paths == [@__FILE__, "/no/such/file"]
+        @test state.drop_on == "Files only" && state.drops >= 1
+        @test occursin("file,", Gallery.describe_path(@__FILE__)) &&
+              endswith(Gallery.describe_path("/no/such/file"), "(does not exist)")
+        # Where only text is taken, files come as their paths, one per line.
+        feed_drop!(window, ["/a", "/b"], place(text)...); step!(app)
+        @test state.drop_kind === :text && state.drop_text == "/a\n/b"
+        dropped = state.drops
+        feed_drop!(window, "words", place(files)...); step!(app)       # not taken
+        @test state.drops == dropped
+        # The place on top gets what is dropped where it is.
+        feed_drop!(window, "words", place(on_top)...); step!(app)
+        @test state.drop_on == "Text, on top" && state.drop_text == "words"
+        feed_drop!(window, ["/c"], place(both; corner = true)...); step!(app)
+        @test state.drop_on == "Files or text" && state.drop_paths == ["/c"]
+        # The text field takes text.
+        use_text_field!(window, Gallery.DROP_FIELD, ""); step!(app)
+        feed_drop!(window, "dropped", place(Gallery.DROP_FIELD)...); step!(app)
+        @test state.drop_field == "dropped"
+        feed_key!(window, Buttons.key_escape); step!(app)
+        # A drag says where it is, and the log says what took it.
+        feed_drag!(window, place(both; corner = true)...; paths = true); step!(app)
+        @test occursin("Files or text", state.drag_status)
+        feed_drag!(window); step!(app)
+        @test state.drag_status == "" && last(state.drag_log) == "drag over"
+        # Copy and paste the files through the clipboard.
+        feed_drop!(window, ["/x/y", "/z"], place(files)...); step!(app)
+        use_button!(window, ID(5, 10)); step!(app)      # Copy files
+        @test get_clipboard_paths(window) == ["/x/y", "/z"]
+        use_button!(window, ID(5, 12)); step!(app)      # Clear
+        @test isempty(state.drop_paths)
+        use_button!(window, ID(5, 11)); step!(app)      # Paste files
+        @test state.drop_kind === :clipboard && state.drop_paths == ["/x/y", "/z"]
+    end
+
     @testset "the window" begin
         show!(:window)
         use_slider!(window, ID(4, 1), 0.2); use_slider!(window, ID(4, 2), 0.4); use_slider!(window, ID(4, 3), 0.6)

@@ -6,6 +6,7 @@ const _PICKER_SV = ID(1, 0, 0, _POPUP)          # the square of saturation and v
 const _PICKER_HUE = ID(2, 0, 0, _POPUP)         # the ring of hues around it
 const _PICKER_HEX = ID(3, 0, 0, _POPUP)         # the field for the hex code
 const _PICKER_ORIGINAL = ID(4, 0, 0, _POPUP)    # the color it had when opened, to go back to
+const _PICKER_COVER = ID(5, 0, 0, _POPUP)       # the drop target that keeps drops from what is under it
 
 # Six digits, as `hex` writes an opaque color. Written out rather than with
 # `Colors.hex`, whose formats are chosen by types passed as values, and whose
@@ -218,6 +219,8 @@ function _color_popup!(window::Window, id::ID, anchor::Rect, current::RGB{Float3
         # Nothing under the popup takes the mouse while it is open: a click
         # anywhere else only closes it.
         _add_region!(gui, NO_ID, Rect(0, 0, window_width, window_height))
+        # Nor does it take what is dragged from other programs.
+        drop_target!(window, _PICKER_COVER, Rect(0, 0, 1, 1))
 
         # A soft shadow, the border, and the panel.
         for i in 1:4

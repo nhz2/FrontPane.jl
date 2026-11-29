@@ -174,6 +174,7 @@ const NSApplicationActivationPolicyRegular = Clong(0)
 const NSApplicationActivationPolicyAccessory = Clong(1)
 const NSTerminateCancel = Culong(0)
 const NSWindowOcclusionStateVisible = Culong(1 << 1)
+const NSDragOperationNone, NSDragOperationCopy, NSDragOperationGeneric = Culong(0), Culong(1), Culong(4)
 
 const NSEventModifierFlagCapsLock = Culong(1 << 16)
 const NSEventModifierFlagShift = Culong(1 << 17)
@@ -370,13 +371,16 @@ end
 # Mouse positions arrive in points, measured from the bottom-left corner of
 # the window. Events carry pixels from the top-left corner.
 function _cocoa_motion!(w::CocoaWindow, event::id)
+    x, y = _cocoa_pixels(w, @msg NSPoint event "locationInWindow")
+    _post!(w.inbox, EventTags.motion; x, y)
+    return
+end
+
+function _cocoa_pixels(w::CocoaWindow, position::NSPoint)
     content = @msg NSRect w.view "frame"
-    position = @msg NSPoint event "locationInWindow"
     scale_x = content.width > 0 ? w.framebuffer_width / content.width : 1.0
     scale_y = content.height > 0 ? w.framebuffer_height / content.height : 1.0
-    _post!(w.inbox, EventTags.motion; x = position.x * scale_x,
-           y = (content.height - position.y) * scale_y)
-    return
+    return position.x * scale_x, (content.height - position.y) * scale_y
 end
 
 # Whether the mouse is over the part of the window we draw. (cursorInContentArea)
@@ -802,6 +806,106 @@ end
 # already been reported as a key press.
 _view_do_command(self::id, selector::id, command::id)::Cvoid = nothing
 
+# Dragging and dropping (NSDraggingDestination; see "Dragging and dropping"
+# in platform.jl for what is done with it). What is dragged is on a
+# pasteboard of its own: files as file URLs, text as a string. A link, a URL
+# that is not a file, is taken as files are (see "Dragging and dropping" in
+# platform.jl): a target that takes text gets its URL. Whatever the
+# view says it would take, it takes as a copy, so that the program it comes
+# from never takes the drop as a move and deletes the files; GLFW says
+# "generic", which here is only the fallback. (GLFW's cocoa_window.m, which
+# takes files only)
+
+# The constants of AppKit that dragging uses, looked up once: it asks many
+# times a second. Only the main thread drags.
+const COCOA_DRAG_CONSTANTS = Dict{Symbol,id}()
+_cocoa_drag_constant(name::Symbol) = get!(() -> _objc_constant(APPKIT, name), COCOA_DRAG_CONSTANTS, name)
+
+# Whether the drag offers files (or a link), and text.
+function _cocoa_drag_offer(sender::id)
+    pasteboard = @msg id sender "draggingPasteboard"
+    types = @msg id pasteboard "types"
+    offers(name::Symbol) = (type = _cocoa_drag_constant(name);
+        type != nil && types != nil && (@msg BOOL types "containsObject:" id => type) != NO)
+    return offers(:NSPasteboardTypeFileURL) || offers(:NSPasteboardTypeURL), offers(:NSPasteboardTypeString)
+end
+
+# Entered, and moved: whether it would be taken here, and how.
+function _view_dragging_updated(self::id, selector::id, sender::id)::Culong
+    try
+        w = _cocoa_window(:view, self)
+        w === nothing && return NSDragOperationNone
+        files, text = _cocoa_drag_offer(sender)
+        x, y = _cocoa_pixels(w, @msg NSPoint sender "draggingLocation")
+        _drag_over!(w.inbox, x, y, files, text) || return NSDragOperationNone
+        allowed = @msg Culong sender "draggingSourceOperationMask"
+        return allowed & NSDragOperationCopy != 0 ? NSDragOperationCopy :
+               allowed & NSDragOperationGeneric != 0 ? NSDragOperationGeneric : NSDragOperationNone
+    catch
+    end
+    return NSDragOperationNone
+end
+
+function _view_dragging_exited(self::id, selector::id, sender::id)::Cvoid
+    try
+        w = _cocoa_window(:view, self)
+        w === nothing || _drag_end!(w.inbox)
+    catch
+    end
+    return
+end
+
+# Dropped. (performDragOperation:)
+function _view_perform_drag(self::id, selector::id, sender::id)::BOOL
+    try
+        w = _cocoa_window(:view, self)
+        w === nothing && return NO
+        @autoreleasepool begin
+            pasteboard = @msg id sender "draggingPasteboard"
+            files, text = _cocoa_drag_offer(sender)
+            x, y = _cocoa_pixels(w, @msg NSPoint sender "draggingLocation")
+            dropped = _drop!(w.inbox, x, y, files, text,
+                             () -> _cocoa_dropped_files(pasteboard), () -> _cocoa_dropped_text(pasteboard))
+            return dropped ? YES : NO
+        end
+    catch
+    end
+    return NO
+end
+
+# The URLs on `pasteboard`: the paths of the files, and as text, a path for
+# each file and the URL of anything else.
+function _cocoa_dropped_files(pasteboard::id)
+    classes = @msg id _objc_class("NSArray") "arrayWithObject:" id => _objc_class("NSURL")
+    urls = @msg id pasteboard "readObjectsForClasses:options:" id => classes id => nil
+    paths, lines = String[], String[]
+    for index in 0:(urls == nil ? -1 : Int(@msg Culong urls "count") - 1)
+        url = @msg id urls "objectAtIndex:" Culong => index
+        if (@msg BOOL url "isFileURL") != NO
+            path = @msg Ptr{UInt8} url "fileSystemRepresentation"
+            path == C_NULL && continue
+            push!(paths, unsafe_string(path))
+            push!(lines, last(paths))
+        else
+            string = @msg id url "absoluteString"
+            characters = string == nil ? Ptr{UInt8}(C_NULL) : @msg Ptr{UInt8} string "UTF8String"
+            characters == C_NULL || push!(lines, unsafe_string(characters))
+        end
+    end
+    return _dropped_files(paths, lines)
+end
+
+function _cocoa_dropped_text(pasteboard::id)
+    type = _cocoa_drag_constant(:NSPasteboardTypeString)
+    type == nil && return nothing
+    string = @msg id pasteboard "stringForType:" id => type
+    string == nil && return nothing
+    characters = @msg Ptr{UInt8} string "UTF8String"
+    characters == C_NULL && return nothing
+    text = unsafe_string(characters)
+    return isvalid(text) ? text : nothing
+end
+
 function _cocoa_view_class()
     class, new = _objc_new_class("FrontPaneView", "NSView")
     new || return class
@@ -865,6 +969,15 @@ function _cocoa_view_class()
         @cfunction(_view_insert_text, Cvoid, (id, id, id, NSRange)), "v@:@" * RANGE_CODE)
     _objc_add_method(class, "doCommandBySelector:",
         @cfunction(_view_do_command, Cvoid, (id, id, id)), "v@::")
+    # NSDraggingDestination.
+    _objc_add_method(class, "draggingEntered:",
+        @cfunction(_view_dragging_updated, Culong, (id, id, id)), "Q@:@")
+    _objc_add_method(class, "draggingUpdated:",
+        @cfunction(_view_dragging_updated, Culong, (id, id, id)), "Q@:@")
+    _objc_add_method(class, "draggingExited:",
+        @cfunction(_view_dragging_exited, Cvoid, (id, id, id)), "v@:@")
+    _objc_add_method(class, "performDragOperation:",
+        @cfunction(_view_perform_drag, BOOL, (id, id, id)), BOOL_CODE * "@:@")
     # AppKit only sets up text input for a view that says it follows the protocol.
     protocol = ccall((:objc_getProtocol, libobjc), id, (Cstring,), "NSTextInputClient")
     protocol == nil && error("the window system does not know the text input protocol")
@@ -1297,6 +1410,13 @@ function _create_window!(backend::CocoaBackend, platform::Platform, request::Req
         @msg Cvoid view "updateTrackingAreas"
 
         @msg Cvoid window "setContentView:" id => view
+        # Files and text can be dropped on it. (registerForDraggedTypes: in _glfwCreateWindowCocoa)
+        dragged = @msg id _objc_class("NSArray") "array"
+        for type in (:NSPasteboardTypeFileURL, :NSPasteboardTypeURL, :NSPasteboardTypeString)
+            name = _objc_constant(APPKIT, type)
+            name == nil || (dragged = @msg id dragged "arrayByAddingObject:" id => name)
+        end
+        @msg Cvoid view "registerForDraggedTypes:" id => dragged
         @msg BOOL window "makeFirstResponder:" id => view
         @msg Cvoid window "setTitle:" id => _nsstring(request.title)
         @msg Cvoid window "setDelegate:" id => delegate
@@ -1548,6 +1668,37 @@ function _set_clipboard!(backend::CocoaBackend, text::String)
         @msg Clong pasteboard "declareTypes:owner:" #=
             =# id => (@msg id _objc_class("NSArray") "arrayWithObject:" id => type) id => nil
         @msg BOOL pasteboard "setString:forType:" id => _nsstring(text) id => type
+    end
+    return
+end
+
+function _get_clipboard_paths(backend::CocoaBackend, platform::Platform)
+    @autoreleasepool begin
+        pasteboard = @msg id _objc_class("NSPasteboard") "generalPasteboard"
+        pasteboard == nil && return String[]
+        return _cocoa_dropped_files(pasteboard).paths
+    end
+end
+
+# Files go on the pasteboard as file URLs, one item each, as the Finder puts
+# them there; the text goes with the first.
+function _set_clipboard_paths!(backend::CocoaBackend, paths::Vector{String}, text::String)
+    @autoreleasepool begin
+        pasteboard = @msg id _objc_class("NSPasteboard") "generalPasteboard"
+        pasteboard == nil && return
+        urls = @msg id _objc_class("NSMutableArray") "array"
+        for path in paths
+            url = @msg id _objc_class("NSURL") "fileURLWithPath:" id => _nsstring(path)
+            url == nil || @msg Cvoid urls "addObject:" id => url
+        end
+        @msg Clong pasteboard "clearContents"
+        @msg BOOL pasteboard "writeObjects:" id => urls
+        type = backend.pasteboard_type
+        if !isempty(text) && type != nil
+            @msg Clong pasteboard "addTypes:owner:" #=
+                =# id => (@msg id _objc_class("NSArray") "arrayWithObject:" id => type) id => nil
+            @msg BOOL pasteboard "setString:forType:" id => _nsstring(text) id => type
+        end
     end
     return
 end

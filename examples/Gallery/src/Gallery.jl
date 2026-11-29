@@ -23,7 +23,7 @@ using StaticArrays: SA, SA_F32, SMatrix, SVector, @SMatrix, push
 
 include("cube.jl")
 
-const PAGES = (:widgets, :drawing, :input, :window)
+const PAGES = (:widgets, :drawing, :input, :drop, :window)
 const FRUITS = (:apple, :pear, :plum)
 
 """
@@ -59,6 +59,18 @@ Base.@kwdef mutable struct State
     typed::String = ""
     cursor::Cursor = Cursors.crosshair
     clipboard::String = "Copy me"
+    # The drop page.
+    drop_kind::Symbol = :none               # :paths, :text or :clipboard: what is listed
+    drop_paths::Vector{String} = String[]
+    drop_text::String = ""
+    drop_on::String = ""                    # the name of the place it was dropped on
+    drop_at::Tuple{Float64,Float64} = (NaN, NaN)
+    drop_time::Float64 = -Inf               # `time` of the last drop, for its marker
+    drops::Int = 0
+    drop_field::String = "Drop text here too"
+    drop_offset::Float64 = 0
+    drag_status::String = ""                # where the drag is, from the drag events; "" for no drag
+    drag_log::Vector{String} = String[]     # the drag and drop events, newest last
     # The window page.
     red::Float64 = 0.02
     green::Float64 = 0.02
@@ -312,6 +324,122 @@ function input_page!(app::App, at)
     return
 end
 
+# The places on the drop page that take drops: an ID, a name, and what each
+# takes. The last is drawn inside the third, and after it, so it is on top.
+const DROP_ZONES = ((ID(5, 1), "Files only", (text = false, paths = true)),
+                    (ID(5, 2), "Text only", (text = true, paths = false)),
+                    (ID(5, 3), "Files or text", (text = true, paths = true)),
+                    (ID(5, 4), "Text, on top", (text = true, paths = false)))
+const DROP_FIELD = ID(5, 5)
+
+function drop_zone_name(id::ID)
+    id == DROP_FIELD && return "the text field"
+    for (zone, name, _) in DROP_ZONES
+        zone == id && return name
+    end
+    return "nothing that takes it"
+end
+
+# A place to drop things on: highlighted while something it takes is over it.
+function drop_zone!(app::App, place::Rect, (id, name, takes))
+    window, state = app.window, app.state
+    style = window.gui.style
+    target = drop_target!(window, id, place; takes...)
+    box = pixel_rect(window, place)
+    draw_rect!(window, box, target.hovering ? style.accent : style.border; radius = 6)
+    draw_rect!(window, inset(box, 2, 2), target.hovering ? style.hover : style.field; radius = 5)
+    kinds = takes.text && takes.paths ? "files or text" : takes.paths ? "files" : "text, and files as their paths"
+    label!(window, place, target.hovering ? "Let go to drop" : "$name: takes $kinds"; align = :center,
+           color = target.hovering ? style.text : style.dim_text)
+    for drop in target.drops
+        state.drop_kind = drop.tag === EventTags.drop_paths ? :paths : :text
+        state.drop_paths = copy(drop.paths)
+        state.drop_text = drop.text
+        state.drop_on, state.drop_at, state.drop_time = name, drop.position, state.time
+        state.drops += 1
+        state.drop_offset = 0
+    end
+    return target
+end
+
+# What is known about a dropped path, without failing on one that is odd.
+function describe_path(path::String)
+    kind = try
+        isdir(path) ? "folder" : isfile(path) ? "file, $(filesize(path)) bytes" :
+        ispath(path) ? "other" : "does not exist"
+    catch
+        "cannot be looked at"
+    end
+    return (isvalid(path) ? path : repr(path)) * "   ($kind)"
+end
+
+function drop_page!(app::App, at)
+    window, state = app.window, app.state
+    style = window.gui.style
+    height = row_height(window)
+    rows = Rows(at.left, height; gap = 0.012)
+    label!(window, row!(rows), "Drag files or text here from other programs."; color = style.dim_text)
+    label!(window, row!(rows), isempty(state.drag_status) ? "Nothing is being dragged over the window" :
+                                                            state.drag_status)
+    # The text field takes dropped text where it is let go, and files as their paths.
+    place, name = named(window, rows, "Field")
+    state.drop_field = text_field!(window, DROP_FIELD, place, state.drop_field; name)
+
+    # The places to drop on, filling what is left; the last is inside the third.
+    first, second, third = split_rows(rows.area, 3; gap = 0.015)
+    drop_zone!(app, first, DROP_ZONES[1])
+    drop_zone!(app, second, DROP_ZONES[2])
+    drop_zone!(app, third, DROP_ZONES[3])
+    corner, _ = cut_right(third, third.width * 0.4)
+    corner, _ = cut_bottom(corner, third.height * 0.42)
+    drop_zone!(app, inset(corner, 0.01, 0.012), DROP_ZONES[4])
+
+    # Where the last drop landed, for a moment.
+    x, y = state.drop_at
+    if state.time - state.drop_time < 1.5 && !isnan(x)
+        arm, thick = 10 * window.scale, max(1.0, 2 * window.scale)
+        draw_rect!(window, Rect(x - arm, y - thick / 2, 2arm, thick), style.text)
+        draw_rect!(window, Rect(x - thick / 2, y - arm, thick, 2arm), style.text)
+    end
+
+    # What was dropped, and the clipboard's files.
+    rows = Rows(at.right, height; gap = 0.012)
+    label!(window, row!(rows), state.drop_kind === :none ? "Nothing has been dropped yet" :
+        state.drop_kind === :clipboard ? "The files on the clipboard: $(length(state.drop_paths))" :
+        "Drop $(state.drops): $(state.drop_kind === :paths ? "$(length(state.drop_paths)) paths" : "text") " *
+        "on $(state.drop_on) at $(round(Int, x)), $(round(Int, y)) px")
+    copy, paste, clear = split_columns(row!(rows), 3; gap = 0.006)
+    button!(window, ID(5, 10), copy, "Copy files") && !isempty(state.drop_paths) &&
+        set_clipboard_paths!(window, state.drop_paths)
+    if button!(window, ID(5, 11), paste, "Paste files")
+        state.drop_kind, state.drop_paths, state.drop_text = :clipboard, get_clipboard_paths(window), ""
+        state.drop_offset = 0
+    end
+    if button!(window, ID(5, 12), clear, "Clear")
+        state.drop_kind, state.drop_paths, state.drop_text = :none, String[], ""
+        empty!(state.drag_log)
+    end
+
+    # The drag and drop events, newest first, below what was dropped.
+    log_area, list_area = cut_bottom(rows.area, rows.area.height * 0.35; gap = 0.012)
+    lines = state.drop_kind === :text ? split(state.drop_text, '\n') :
+            (describe_path(path) for path in state.drop_paths)
+    state.drop_offset = scroll!(window, ID(5, 100), list_area, state.drop_offset;
+                                height = height * 0.8, gap = 0, name = "Dropped") do list
+        state.drop_kind === :text && isempty(state.drop_text) && label!(window, row!(list), "(empty text)")
+        for line in lines
+            label!(window, row!(list), String(line))
+        end
+    end
+    log = Rows(log_area, height * 0.8)
+    label!(window, row!(log), "Drag and drop events"; color = style.dim_text)
+    for line in Iterators.reverse(state.drag_log)
+        log.area.height < log.height && break
+        label!(window, row!(log), line)
+    end
+    return
+end
+
 function window_page!(app::App, at)
     window, state = app.window, app.state
     rows = Rows(at.left, row_height(window); gap = 0.012)
@@ -385,7 +513,26 @@ function handle_events!(app::App)
         end
         push!(state.log, sprint(show, event))
         length(state.log) > 200 && popfirst!(state.log)
-        if event.tag === EventTags.scroll
+        if event.tag in (EventTags.drag, EventTags.drag_end, EventTags.drop_text, EventTags.drop_paths)
+            # For the drop page. A drag event says where the drag is and what
+            # would take it, until another says it is over.
+            if event.tag === EventTags.drag
+                x, y = event.position
+                state.drag_status =
+                    "Dragging at $(round(Int, x)), $(round(Int, y)) px, over $(drop_zone_name(event.target))"
+                line = "drag over $(drop_zone_name(event.target))"
+            elseif event.tag === EventTags.drag_end
+                state.drag_status = ""
+                line = "drag over"
+            else
+                what = event.tag === EventTags.drop_text ? "text, $(length(event.text)) characters" :
+                                                           "$(length(event.paths)) paths"
+                line = "drop of $what on $(drop_zone_name(event.target))"
+            end
+            # Moving within one place is not worth another line.
+            isempty(state.drag_log) || last(state.drag_log) != line ? push!(state.drag_log, line) : nothing
+            length(state.drag_log) > 50 && popfirst!(state.drag_log)
+        elseif event.tag === EventTags.scroll
             state.scrolled = state.scrolled .+ event.scroll
         elseif event.tag === EventTags.text
             # Text that no text field is taking.
@@ -419,7 +566,8 @@ function step!(app::App)
     page = state.page
     page === :widgets ? widgets_page!(app, at) :
     page === :drawing ? drawing_page!(app, at) :
-    page === :input ? input_page!(app, at) : window_page!(app, at)
+    page === :input ? input_page!(app, at) :
+    page === :drop ? drop_page!(app, at) : window_page!(app, at)
 
     # The frame: the cube if it is wanted, and the interface over it.
     commands = begin_commands!(window)
