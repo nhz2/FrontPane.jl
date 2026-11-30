@@ -791,6 +791,68 @@ function feed_click!(window::Window, id::ID)
 end
 
 """
+    feed_drop!(window, paths::Vector{String}, id::ID)
+    feed_drop!(window, text::String, id::ID)
+
+Drop the files or folders `paths`, or `text`, on the drop target `id` (see
+[`drop_target!`](@ref)), as a user would: at the middle of the part of it
+that could be seen in the last frame drawn. The rest is what
+[`feed_drop!`](@ref) at that point does: the drop target there decides what
+the window gets, and gets it in the next frame, so a drop target on top of
+the middle of this one gets it instead. A [`text_field!`](@ref) is a drop
+target with its own ID.
+
+```julia
+feed_drop!(window, ["/home/me/notes.txt"], ID(FILES, 1))
+begin_drawing!(window)
+target = drop_target!(window, ID(FILES, 1), area; paths = true)
+target.drops[1].paths == ["/home/me/notes.txt"]
+```
+
+Throws an `ArgumentError` if no drop target `id` could be seen in the last
+frame drawn. Call it from the task that draws.
+"""
+function feed_drop!(window::Window, what::Union{Vector{String},String}, id::ID)
+    _check_open(window)
+    x, y = _drop_point(window, id)
+    feed_drop!(window, what, x, y)
+    return nothing
+end
+
+"""
+    feed_drag!(window, id::ID; text = false, paths = false)
+
+Deliver what a drag from another program over the drop target `id` would, as
+[`feed_drag!`](@ref) at a place does, at the point that
+[`feed_drop!(window, paths_or_text, id)`](@ref feed_drop!) drops on. In the
+next frame the target shows `hovering` if it takes what is offered. Throws as
+that does. Call it from the task that draws.
+"""
+function feed_drag!(window::Window, id::ID; text::Bool = false, paths::Bool = false)
+    _check_open(window)
+    x, y = _drop_point(window, id)
+    feed_drag!(window, x, y; text, paths)
+    return nothing
+end
+
+# The middle of the drop target `id` as it could be seen in the last frame
+# drawn, in pixels: what `feed_drop!` and `feed_drag!` given an ID drop on.
+# As `_seen` is for widgets; drop targets are not among the widgets' regions.
+function _drop_point(window::Window, id::ID)
+    inbox = window.inbox
+    lock(inbox.lock)
+    x, y, width, height = try
+        index = findlast(target -> target.id == id, inbox.drop_targets)
+        index === nothing ? (0.0, 0.0, 0.0, 0.0) : inbox.drop_targets[index].rect
+    finally
+        unlock(inbox.lock)
+    end
+    (width > 0 && height > 0) || throw(ArgumentError(
+        "no drop target with $id could be seen in the last frame drawn, so nothing can be dropped on it"))
+    return (x + width / 2, y + height / 2)
+end
+
+"""
     over_gui(window, point = window.mouse) -> Bool
 
 Whether `point`, an `(x, y)` in pixels, is on the interface: on a widget, or

@@ -483,7 +483,9 @@ target that would take it, and an `EventTags.drag_end` event when it leaves,
 is given up or is dropped. A drop is an `EventTags.drop_text` event with
 `event.text`, or an `EventTags.drop_paths` event with `event.paths`. None of
 them moves `window.mouse`. Tests feed them with `feed_drag!`,
-`feed_drag_end!` and `feed_drop!(window, paths_or_text, x, y)`.
+`feed_drag_end!` and `feed_drop!(window, paths_or_text, x, y)`, or drop on a
+drop target by its ID with `feed_drop!(window, paths_or_text, id)`, and drag
+over one with `feed_drag!(window, id; paths = true)`.
 
 ## Cursor and text input
 
@@ -898,8 +900,8 @@ step!(app)                                      # the application's frame
 ```
 
 `feed_click!(window, id)` and `feed_key!(window, key)` go through the mouse and
-keyboard instead, and `feed_drop!(window, paths_or_text, x, y)` drops something
-at a place in the window.
+keyboard instead, and `feed_drop!(window, paths_or_text, id)` drops files or
+text on a drop target, as a user would from another program.
 
 A few defaults of `open_window` can be set without passing a keyword through
 the application, with a scoped value. A keyword wins over a scoped value:

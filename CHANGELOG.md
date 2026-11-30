@@ -10,6 +10,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - `open_window(; maximized = true)` opens the window maximized. `size` is
   then the size it goes back to when restored. The Gallery opens so.
+- `feed_drop!(window, paths_or_text, id)` drops on the drop target `id`, and
+  `feed_drag!(window, id; text, paths)` drags over it, as `feed_click!` clicks
+  a widget: at the middle of it.
 
 ### Changed
 

@@ -1545,6 +1545,29 @@ end
     @test paths_of(result.files) == [["/1"], ["/2"], ["/3"]] && texts_of(result.text) == ["t"]
     @test all(untouched, frame())
 
+    # Dropping on a target by its ID: at its middle, as a click is. A target
+    # on top there gets it: BOTH covers the middle of FILES.
+    feed_drop!(window, ["/by id"], BOTH)
+    result = frame()
+    @test paths_of(result.both) == [["/by id"]] && result.both.drops[1].position == (100, 75)
+    feed_drop!(window, ["/by id"], FILES)
+    result = frame()
+    @test paths_of(result.both) == [["/by id"]] && untouched(result.files)
+    feed_drop!(window, "hi", BOTH)
+    @test texts_of(frame().both) == ["hi"]
+    feed_drop!(window, "t", FIELD)
+    frame()
+    @test length(name) == 3 && occursin("t", name)
+    name = "ab"
+    feed_drag!(window, TEXT; paths = true)
+    @test frame().text.hovering
+    feed_drop!(window, ["/d"], TEXT)                 # where the drag was: no second drag event
+    @test texts_of(frame().text) == ["/d"]
+    @test count(event -> event.tag === EventTags.drag, window.frame_events) == 0
+    @test_throws "no drop target with ID(8, 0, 0, 0)" feed_drop!(window, ["/x"], ID(8))
+    @test_throws "no drop target with ID(9, 0, 0, 0)" feed_drag!(window, ID(9); paths = true)
+    frame()
+
     # The target is found when the drag gets somewhere, and not again while it
     # stays there. A drop there goes to that target, wherever it is by then.
     feed_drag!(window, 20, 20; paths = true)
@@ -1623,6 +1646,9 @@ end
     @test !frame().files.hovering
     feed_drop!(window, ["/x"], 20, 20)
     @test untouched(frame().files)
+    files_at = (0, 300)                              # out of the window
+    frame()
+    @test_throws "no drop target with ID(1, 0, 0, 0) could be seen" feed_drop!(window, ["/x"], FILES)
     close(window)
 end
 

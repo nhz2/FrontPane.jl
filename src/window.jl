@@ -839,7 +839,8 @@ with files as text for a target that takes only text, or nothing, if no
 target there takes it or `paths` is empty. Before it comes an
 `EventTags.drag` event, unless the drag was there already, and after it the
 `EventTags.drag_end` event. The drop target gets it in the next frame. May
-be called from any task or thread.
+be called from any task or thread. To drop on a drop target by its ID,
+wherever it is, see [`feed_drop!(window, paths_or_text, id)`](@ref feed_drop!).
 
 ```julia
 feed_drop!(window, ["/home/me/notes.txt"], 40, 60)
