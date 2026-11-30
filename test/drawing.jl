@@ -732,24 +732,24 @@ end
     # In the interface: stretched over a rectangle, in the order of the calls,
     # clipped, and with an opacity.
     begin_drawing!(window)
-    draw_image!(window, quarters, PixelRect(0, 0, 10, 10))
+    draw_texture!(window, quarters, PixelRect(0, 0, 10, 10))
     push_clip!(window, PixelRect(10, 0, 5, 10))
-    draw_image!(window, target, PixelRect(10, 0, 10, 10))
+    draw_texture!(window, target, PixelRect(10, 0, 10, 10))
     pop_clip!(window)
-    draw_image!(window, target, PixelRect(0, 0, 0, 5))                        # nothing to it
+    draw_texture!(window, target, PixelRect(0, 0, 0, 5))                        # nothing to it
     @test end_drawing!(window)
     image = screenshot(window)
     @test all(==(red), image[1:5, 1:5]) && all(==(green), image[1:5, 6:10])
     @test all(==(blue), image[6:10, 1:5]) && all(==(white), image[6:10, 6:10])
     @test all(==(red), image[:, 11:15]) && all(==(black), image[:, 16:20])
     begin_drawing!(window)
-    draw_image!(window, target, PixelRect(0, 0, 20, 10); opacity = 0.5)
+    draw_texture!(window, target, PixelRect(0, 0, 20, 10); opacity = 0.5)
     end_drawing!(window)
     @test all(pixel -> close_to(pixel, RGBA(0.735, 0, 0, 1); tolerance = 3 / 255), screenshot(window))
 
     # Drawn to, and shown in the interface, in one frame.
     begin_drawing!(window)
-    draw_image!(window, target, PixelRect(0, 0, 20, 10))
+    draw_texture!(window, target, PixelRect(0, 0, 20, 10))
     commands = begin_commands!(window)
     begin_pass!(commands, target)
     show!(commands, quarters)
@@ -773,7 +773,7 @@ end
 
     # What cannot be done.
     begin_drawing!(window)
-    @test_throws ArgumentError draw_image!(window, GPUTexture(headless(size = (4, 4)), 2, 2), PixelRect(0, 0, 1, 1))
+    @test_throws ArgumentError draw_texture!(window, GPUTexture(headless(size = (4, 4)), 2, 2), PixelRect(0, 0, 1, 1))
     commands = begin_commands!(window)
     @test_throws ArgumentError begin_pass!(commands, quarters)          # made from an image
     close(bright)

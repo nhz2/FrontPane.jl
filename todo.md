@@ -19,8 +19,8 @@ From an API review, roughly in order of how much they matter before a release.
   - [x] `fit_text` → `text_box(window, text; padding = 0) -> Rect`, and
     `measure_ink(font, text; size) -> PixelRect` / `ink_box(window, text) -> Rect`
     for the glyphs' own box.
-- [ ] **`draw_image!` placement.** A matrix goes at `(x, y)`, unscaled; a
-  `GPUTexture` into a `PixelRect`. Accept a `PixelRect` for both.
+- [x] **`draw_image!` placement.** A matrix goes at `(x, y)`, unscaled; a
+  `GPUTexture` into a `PixelRect`. The texture form is now `draw_texture!`.
 - [ ] **Shared mutable empties.** `event.paths` of non-drop events is the global
   `_NO_PATHS` (`src/events.jl`), and `target.drops` with nothing dropped is the
   global `_NO_DROPS` (`src/gui/widgets.jl`). A user `push!` corrupts every later

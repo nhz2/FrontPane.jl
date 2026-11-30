@@ -44,7 +44,7 @@ end
 
 An axis-aligned rectangle in pixels of the window's drawable area, with
 `(x, y)` its top-left corner. What the drawing functions take
-([`draw_rect!`](@ref), [`push_clip!`](@ref), [`draw_image!`](@ref),
+([`draw_rect!`](@ref), [`push_clip!`](@ref), [`draw_texture!`](@ref),
 [`start_text_input!`](@ref)), and what [`append_texture!`](@ref) returns, in
 texels.
 

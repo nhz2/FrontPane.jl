@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- `draw_image!(window, texture, rect)` is now `draw_texture!(window, texture,
+  rect)`. `draw_image!` is only for a matrix of colors, drawn unscaled at
+  `(x, y)`.
+
 - `fit_text(window, text)` is now `text_box(window, text)`, which returns a
   `Rect` at `(0, 0)` instead of a `(width, height)` tuple, and whose
   `padding` is 0 unless given: pass `padding = window.gui.style.padding` for

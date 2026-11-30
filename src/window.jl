@@ -1429,7 +1429,6 @@ end
 
 """
     draw_image!(window, image::AbstractMatrix{<:Colorant}, x, y; opacity = 1)
-    draw_image!(window, texture::GPUTexture, rect::PixelRect; opacity = 1)
 
 Draw a color image with its top-left corner at `(x, y)`, in pixels. One
 element of `image` becomes exactly one pixel: `image[row, column]` lands at
@@ -1446,16 +1445,11 @@ stays in the window: call this again in every frame that should show the
 image. That makes it right for pictures that change, such as a live camera
 image or a plot rendered elsewhere, and for ones shown only briefly. An image
 that is drawn in every frame and never changes still costs a copy and an
-upload per frame; if it has one channel, [`append_texture!`](@ref) avoids that.
+upload per frame; if it has one channel, [`append_texture!`](@ref) avoids that,
+and [`draw_texture!`](@ref) shows a [`GPUTexture`](@ref) without copying it.
 
 Like triangles and text, images are drawn in the order of the calls, are
 clipped by [`push_clip!`](@ref), and appear on top of the 3D scene.
-
-The second form draws a [`GPUTexture`](@ref), stretched over `rect`, which is
-in pixels. Nothing is copied: the texture is looked up when the frame is
-drawn, with what it holds then. A texture that was drawn to earlier in the
-same frame shows that, which puts a 3D view in a panel of the interface. The
-texture must stay open until the frame has been handed over.
 """
 function draw_image!(window::Window, image::AbstractMatrix{<:Colorant}, x::Real, y::Real;
                      opacity::Real = 1)
@@ -1480,7 +1474,21 @@ function draw_image!(window::Window, image::AbstractMatrix{<:Colorant}, x::Real,
     return window
 end
 
-function draw_image!(window::Window, texture::GPUTexture, rect::PixelRect; opacity::Real = 1)
+"""
+    draw_texture!(window, texture::GPUTexture, rect::PixelRect; opacity = 1)
+
+Draw a [`GPUTexture`](@ref) stretched over `rect`, which is in pixels, with
+the texture's own `filter`. `opacity` scales the alpha of the whole texture.
+
+Nothing is copied: the texture is looked up when the frame is drawn, with
+what it holds then. A texture that was drawn to earlier in the same frame
+shows that, which puts a 3D view in a panel of the interface. The texture
+must stay open until the frame has been handed over.
+
+Like images, triangles and text, textures are drawn in the order of the
+calls, are clipped by [`push_clip!`](@ref), and appear on top of the 3D scene.
+"""
+function draw_texture!(window::Window, texture::GPUTexture, rect::PixelRect; opacity::Real = 1)
     _check_drawing(window)
     texture.open || throw(ArgumentError("the texture is closed"))
     texture.graphics === window.graphics || throw(ArgumentError("the texture belongs to another window"))
@@ -1720,14 +1728,14 @@ that was made with a size (see [`GPUTexture`](@ref)): with the texture's depth
 image if it has one, and the viewport and the scissor set to the whole
 texture. It starts with the color cleared to `background`, or with what was
 drawn to the texture before if that is `nothing`. When the pass ends, shaders
-can look up what was drawn, and [`draw_image!`](@ref) can show it in the
+can look up what was drawn, and [`draw_texture!`](@ref) can show it in the
 interface:
 
 ```julia
 view = GPUTexture(window, 512, 512)                 # once
 
 begin_drawing!(window)
-draw_image!(window, view, PixelRect(20, 20, 512, 512))   # where it goes in the interface
+draw_texture!(window, view, PixelRect(20, 20, 512, 512))   # where it goes in the interface
 commands = begin_commands!(window)
 if commands !== nothing
     begin_pass!(commands, view)                     # the scene, to the texture

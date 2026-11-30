@@ -41,7 +41,7 @@ using .LibVulkan
 const FT = FreeType
 
 export open_window, begin_drawing!, end_drawing!, Commands, begin_commands!, begin_pass!, draw_gui!,
-       end_pass!, submit_commands!, append_texture!, draw_image!, push_clip!,
+       end_pass!, submit_commands!, append_texture!, draw_image!, draw_texture!, push_clip!,
        pop_clip!,
        draw_tri!, poll_events!, wait_events!, should_close, should_close!, feed_button!,
        feed_text!, feed_composition!, feed_mouse_position!, feed_scroll!, feed_drag!, feed_drag_end!, feed_drop!, feed_close!, feed_visible!, feed_time!, sleep_until,

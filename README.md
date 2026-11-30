@@ -56,6 +56,7 @@ application that also draws with Vulkan ends the frame differently; see
 | `begin_drawing!(window)` | Start a frame; updates `window.size` (pixels) and `window.scale`, which then stay fixed for the frame. |
 | `append_texture!(window, image)` | Add a grayscale image to the window's texture; returns the `PixelRect` of texels it occupies. |
 | `draw_image!(window, image, x, y)` | Draw a color image, one element per pixel, at a pixel offset. Copied for this frame only. |
+| `draw_texture!(window, texture, rect)` | Draw a `GPUTexture` stretched over a `PixelRect`, such as a 3D view rendered to it. Not copied. |
 | `draw_rect!(window, rect, color; radius)` | A filled rectangle with smooth rounded corners. |
 | `push_clip!(window, PixelRect(x, y, w, h))` / `pop_clip!(window)` | Nested clip rectangles. |
 | `draw_tri!(window, a, b, c)` | A triangle of `Vertex(x, y, u, v, color)`. Also accepts a vector of vertices. |
@@ -406,8 +407,8 @@ Not there yet: drop-down lists, multi-line text and undo.
 
 ## Pixels and `window.scale`
 
-The drawing functions (`draw_tri!`, `draw_text!`, `draw_image!`, `draw_rect!`,
-`push_clip!`) and the mouse positions in events are in pixels of the window's
+The drawing functions (`draw_tri!`, `draw_text!`, `draw_image!`,
+`draw_texture!`, `draw_rect!`, `push_clip!`) and the mouse positions in events are in pixels of the window's
 drawable area. Widgets are the exception, as described above.
 
 `window.scale` is how many pixels the operating system uses for one unit of
@@ -601,13 +602,13 @@ A texture can also be drawn to. `GPUTexture(window, width, height)` makes an
 empty one, and `begin_pass!(commands, texture)` begins a render pass that
 draws to it instead of to the window. Afterwards it is a texture like any
 other: for a shader of a later pass, or for the interface, where
-`draw_image!(window, texture, rect)` shows it. That puts a 3D view in a panel:
+`draw_texture!(window, texture, rect)` shows it. That puts a 3D view in a panel:
 
 ```julia
 view = GPUTexture(window, 512, 512)                 # once
 
 begin_drawing!(window)
-draw_image!(window, view, PixelRect(20, 20, 512, 512))   # where it goes in the interface
+draw_texture!(window, view, PixelRect(20, 20, 512, 512))   # where it goes in the interface
 commands = begin_commands!(window)
 if commands !== nothing
     begin_pass!(commands, view)                     # the scene, to the texture

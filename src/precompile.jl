@@ -74,7 +74,7 @@ function _precompile_workload()
         write_texture!(texture, picture)
         target = GPUTexture(window, 8, 8)
         begin_drawing!(window)
-        draw_image!(window, texture, PixelRect(0, 0, 8, 8))
+        draw_texture!(window, texture, PixelRect(0, 0, 8, 8))
         commands = begin_commands!(window)
         if commands !== nothing
             begin_pass!(commands, target)

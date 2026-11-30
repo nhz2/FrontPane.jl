@@ -160,7 +160,7 @@ a render pass: [`begin_pass!(commands, texture)`](@ref begin_pass!) begins one
 that draws to it instead of to the window. After the pass it is a texture like
 any other, for the passes that follow, in the same frame and in later ones:
 the view of a second camera, a scene to work over with another shader, or a
-3D view to show in a panel of the interface with [`draw_image!`](@ref).
+3D view to show in a panel of the interface with [`draw_texture!`](@ref).
 
 - `format = window.color_format`: what a pixel holds. The default is what the
   window's own render pass draws to, so one [`GPUPipeline`](@ref) draws in
