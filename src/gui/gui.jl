@@ -78,11 +78,6 @@ end
 
 Base.getindex(result::WidgetResult) = result.value
 
-# What the open popup's widget keeps between frames. Each widget with a popup
-# defines a subtype in its own file, such as `PickerPopup` in
-# `widgets/color_picker.jl`, stores it in `gui.popup_state` when the popup
-# opens, and reads it back with a type assertion (`gui.popup_state::PickerPopup`),
-# which keeps its code free of dynamic dispatch.
 # A scroll area that was begun and not yet ended (see `begin_scroll!`).
 struct ScrollFrame
     id::ID
@@ -98,6 +93,19 @@ struct ScrollFrame
     hovered::Bool               # the mouse is over the bar
 end
 
+# Where the interface takes the mouse in a frame (see `Gui`'s
+# `mouse_taking_regions`).
+struct MouseTakingRegion
+    id::ID                      # the widget's, or NO_ID for one of no widget, such as `block_mouse!`'s
+    rect::PixelRect             # the part of it that shows, in pixels
+    wheel_owner::ID             # the scroll area the wheel over it goes to (see `begin_scroll!`), or NO_ID
+end
+
+# What the open popup's widget keeps between frames. Each widget with a popup
+# defines a subtype in its own file, such as `PickerPopup` in
+# `widgets/color_picker.jl`, stores it in `gui.popup_state` when the popup
+# opens, and reads it back with a type assertion (`gui.popup_state::PickerPopup`),
+# which keeps its code free of dynamic dispatch.
 abstract type PopupState end
 struct NoPopup <: PopupState end
 
@@ -140,16 +148,16 @@ Base.@kwdef mutable struct Gui
     const focusable::Vector{ID} = ID[]          # in the order drawn, for Tab
     const focusable_before::Vector{ID} = ID[]   # the same for the last frame
 
-    # Where the interface is: the rectangle of every widget and of everything
-    # given to `block_mouse!`, in the order drawn. What the mouse is over is the
-    # topmost of last frame's that contains it, so that it is known before
-    # anything is drawn, and something drawn later covers what is underneath.
-    # A region of `block_mouse!` has NO_ID. Add to them with `_add_region!`.
-    # The third ID is the scroll area that the wheel over the region goes to
-    # (see `begin_scroll!`), or NO_ID.
-    const regions::Vector{Tuple{ID,PixelRect,ID}} = Tuple{ID,PixelRect,ID}[]
-    const regions_before::Vector{Tuple{ID,PixelRect,ID}} = Tuple{ID,PixelRect,ID}[]
-    hovered::ID = NO_ID
+    # Where the interface is: a `MouseTakingRegion` for every widget and
+    # everything given to `block_mouse!`, in the order drawn. What the mouse
+    # is over is the topmost of last frame's that contains it, so that it is
+    # known before anything is drawn, and something drawn later covers what
+    # is underneath. Add to them with `_add_region!`.
+    const mouse_taking_regions::Vector{MouseTakingRegion} = MouseTakingRegion[]
+    const mouse_taking_regions_before::Vector{MouseTakingRegion} = MouseTakingRegion[]
+    # The topmost region under the mouse, or nothing: of last frame's during
+    # a frame, of the frame just drawn between frames (see `hovered`).
+    hovered::Union{Nothing,MouseTakingRegion} = nothing
     wants_mouse::Bool = false
     wants_keyboard::Bool = false
     tabbed::Bool = false                # Tab moved the focus at the start of this frame
@@ -182,7 +190,7 @@ Base.@kwdef mutable struct Gui
     # tree at the end of the frame.
     const layer_parents::Vector{Int32} = Int32[0]       # of each layer; 0 for layer 1
     const layer_stack::Vector{Int32} = Int32[1]         # pushed and not yet popped, from layer 1
-    const region_layers::Vector{Int32} = Int32[]        # the layer of each of `regions`
+    const mouse_taking_region_layers::Vector{Int32} = Int32[]        # the layer of each of `mouse_taking_regions`
     const saved_clips::Vector{NTuple{4,Int32}} = NTuple{4,Int32}[]  # the clips of the layers below
     const saved_clip_counts::Vector{Int} = Int[]        # ... how many each has
     # Scratch space for putting the frame in order.
@@ -191,12 +199,12 @@ Base.@kwdef mutable struct Gui
     const new_firsts::Vector{Int32} = Int32[]
     const sorted_vertices::Vector{Vertex} = Vertex[]
     const sorted_batches::Vector{Batch} = Batch[]
-    const sorted_regions::Vector{Tuple{ID,PixelRect,ID}} = Tuple{ID,PixelRect,ID}[]
+    const sorted_mouse_taking_regions::Vector{MouseTakingRegion} = MouseTakingRegion[]
 
     # Drags from other programs (see `drop_target!`): the drop targets of
-    # this frame, in the order given, with their layers, like `regions`; the
-    # one that what is being dragged over the window would be dropped on; and
-    # the drops of this frame.
+    # this frame, in the order given, with their layers, like
+    # `mouse_taking_regions`; the one that what is being dragged over the
+    # window would be dropped on; and the drops of this frame.
     const drop_targets::Vector{DropTarget} = DropTarget[]
     const drop_layers::Vector{Int32} = Int32[]
     const sorted_drop_targets::Vector{DropTarget} = DropTarget[]

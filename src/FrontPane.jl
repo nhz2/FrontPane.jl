@@ -56,7 +56,7 @@ export open_window, begin_drawing!, end_drawing!, Commands, begin_commands!, beg
        Font, JULIAMONO, DEJAVU_SANS, font_metrics, draw_text!, measure_text, measure_ink, clear_atlas!, draw_rect!,
        ID, Style, WidgetResult, label!, button!, checkbox!, slider!, choice!, text_field!, selectable_label!,
        color_picker!, begin_scroll!, end_scroll!, scroll!, push_overlay!, pop_overlay!, drop_target!,
-       background!, block_mouse!, over_gui, wants_mouse, wants_keyboard, pressed, scrolled, dragged,
+       background!, block_mouse!, over_gui, wants_mouse, wants_keyboard, hovered, pressed, scrolled, dragged,
        pixel_rect, relative_rect, text_box, ink_box,
        Rows, row!, inset, cut_top, cut_bottom, cut_left, cut_right, split_columns, split_rows
 

@@ -409,7 +409,9 @@ to `block_mouse!`; of these, only scroll areas take the wheel. For going through
 `over_gui(window, event.mouse)` says whether an event landed on it, and
 `wants_mouse(window)` and `wants_keyboard(window)` whether the interface is
 using them as of the last frame. Widgets drawn later are on
-top of earlier ones where they overlap.
+top of earlier ones where they overlap. `hovered(window, id)` says whether
+the mouse is over the widget `id`, before or after it is drawn, for a
+tooltip or for highlighting what it stands for in the scene.
 
 **Keyboard.** Tab and Shift+Tab move the focus. Enter or Space clicks a button
 or checkbox, Left and Right change a slider or choice. Clicking with the mouse

@@ -73,8 +73,7 @@ function begin_scroll!(window::Window, id::ID, area::Rect, offset::Real;
     _add_region!(gui, NO_ID, _visible(window, pixels); owner = id)
     visible_bar = _visible(window, bar)
     _add_region!(gui, id, visible_bar; owner = id)
-    hovered = gui.hovered == id && _contains(visible_bar, gui.mouse) &&
-              (gui.active == NO_ID || gui.active == id)
+    hovered = _hovered(gui, id) && _contains(visible_bar, gui.mouse)
     top, length_ = _scroll_thumb(bar, view, content, clamp(offset, 0.0, limit), limit)
     travel = bar.height - length_
     if gui.mouse_pressed && hovered && !gui.press_taken

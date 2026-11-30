@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- `hovered(window, id)`: whether the mouse is over the widget `id`, as the
+  widget itself sees it, known before the widget is drawn in a frame as well
+  as after. For tooltips, hints and highlighting what a widget stands for.
 - `open_window(; maximized = true)` opens the window maximized. `size` is
   then the size it goes back to when restored. The Gallery opens so.
 - `feed_drop!(window, paths_or_text, id)` drops on the drop target `id`, and

@@ -57,7 +57,7 @@ function _precompile_workload()
             measure_text(window.gui.font, "Hello"; size = 14)
             draw_text!(window, "Hello", 2, 2; size = 14)
             draw_rect!(window, PixelRect(1, 1, 8, 8), white)
-            over_gui(window), wants_mouse(window), wants_keyboard(window)
+            over_gui(window), wants_mouse(window), wants_keyboard(window), hovered(window, ID(1))
             end_drawing!(window)
         end
         feed_key!(window, Buttons.key_a; holding = Buttons.key_left_control)

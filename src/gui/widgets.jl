@@ -29,7 +29,7 @@
 #    `rect` into pixels with `pixel_rect`, and calls `_interact!`, which claims
 #    the ID, handles focus and notes where the widget is for the mouse. Any
 #    other area that takes the mouse goes through `_add_region!`, never
-#    `push!(gui.regions, ...)`, or overlays put it in the wrong order.
+#    `push!(gui.mouse_taking_regions, ...)`, or overlays put it in the wrong order.
 #    A widget with a value the user can change returns a `WidgetResult`.
 #    One whose edits last several frames calls `_edit_done!` for its
 #    `edit_done`, once the frame's input is taken in.
@@ -84,17 +84,32 @@ end
 # being drawn, its own regions are not all known yet; those of the last are.
 function _on_interface(window::Window, point::Tuple{Float64,Float64})
     gui = window.gui
-    regions = window.drawing ? gui.regions_before : gui.regions
-    return any(region -> _contains(region[2], point), regions)
+    regions = window.drawing ? gui.mouse_taking_regions_before : gui.mouse_taking_regions
+    return any(region -> _contains(region.rect, point), regions)
+end
+
+# The topmost of `regions` that contains `point`, or nothing.
+function _region_at(regions::Vector{MouseTakingRegion}, point::Tuple{Float64,Float64})
+    index = findlast(region -> _contains(region.rect, point), regions)
+    return index === nothing ? nothing : regions[index]
+end
+
+# Whether the mouse is over the widget `id`: it is in the region under the
+# mouse, and no other widget is held, as the widget being held takes the
+# mouse wherever it goes.
+function _hovered(gui::Gui, id::ID)
+    region = gui.hovered
+    return id != NO_ID && region !== nothing && region.id == id &&
+           (gui.active == NO_ID || gui.active == id)
 end
 
 # The scroll area that the wheel at `point` goes to, as of the last frame
 # drawn: that of the topmost region there (see `begin_scroll!`), or NO_ID.
 function _wheel_owner_at(window::Window, point::Tuple{Float64,Float64})
     gui = window.gui
-    regions = window.drawing ? gui.regions_before : gui.regions
-    index = findlast(region -> _contains(region[2], point), regions)
-    return index === nothing ? NO_ID : regions[index][3]
+    regions = window.drawing ? gui.mouse_taking_regions_before : gui.mouse_taking_regions
+    region = _region_at(regions, point)
+    return region === nothing ? NO_ID : region.wheel_owner
 end
 
 function _begin_gui_frame!(window::Window)
@@ -129,13 +144,10 @@ function _begin_gui_frame!(window::Window)
     end
 
     # The topmost of last frame's regions under the mouse is what it is over.
-    empty!(gui.regions_before)
-    append!(gui.regions_before, gui.regions)
-    empty!(gui.regions)
-    gui.hovered = NO_ID
-    for (id, rect) in gui.regions_before
-        _contains(rect, gui.mouse) && (gui.hovered = id)
-    end
+    empty!(gui.mouse_taking_regions_before)
+    append!(gui.mouse_taking_regions_before, gui.mouse_taking_regions)
+    empty!(gui.mouse_taking_regions)
+    gui.hovered = _region_at(gui.mouse_taking_regions_before, gui.mouse)
 
     # Dragging the scene, through the frame's events in order: from a press of
     # the left button that is not on the interface to its release.
@@ -190,7 +202,7 @@ function _begin_gui_frame!(window::Window)
     empty!(gui.next_uses)
     resize!(gui.layer_parents, 1)
     resize!(gui.layer_stack, 1)
-    empty!(gui.region_layers)
+    empty!(gui.mouse_taking_region_layers)
     empty!(gui.saved_clips)
     empty!(gui.saved_clip_counts)
     empty!(gui.scroll_stack)
@@ -242,7 +254,10 @@ function _end_gui_frame!(window::Window)
     elseif gui.used
         _apply_cursor!(window, Cursors.arrow)
     end
-    gui.wants_mouse = gui.active != NO_ID || any(region -> _contains(region[2], gui.mouse), gui.regions)
+    # What the mouse is over, until the next frame works it out again where
+    # the mouse is then (see `hovered`).
+    gui.hovered = _region_at(gui.mouse_taking_regions, gui.mouse)
+    gui.wants_mouse = gui.active != NO_ID || gui.hovered !== nothing
     gui.wants_keyboard = gui.focus != NO_ID || gui.popup != NO_ID
     return
 end
@@ -360,8 +375,8 @@ end
 # being drawn. The wheel over it goes to the scroll area `owner`: by default,
 # the one it is drawn in, if any.
 function _add_region!(gui::Gui, id::ID, rect::PixelRect; owner::ID = _scroll_owner(gui))
-    push!(gui.regions, (id, rect, owner))
-    push!(gui.region_layers, last(gui.layer_stack))
+    push!(gui.mouse_taking_regions, MouseTakingRegion(id, rect, owner))
+    push!(gui.mouse_taking_region_layers, last(gui.layer_stack))
     return
 end
 
@@ -419,9 +434,9 @@ function _order_layers!(window::Window)
     copyto!(batches, sorted_batches)
     copyto!(vertices, sorted_vertices)
 
-    regions, layers = gui.regions, gui.region_layers
+    regions, layers = gui.mouse_taking_regions, gui.mouse_taking_region_layers
     order = sortperm!(resize!(gui.order, length(regions)), layers; by = layer -> ranks[layer])
-    sorted_regions = empty!(gui.sorted_regions)
+    sorted_regions = empty!(gui.sorted_mouse_taking_regions)
     for index in order
         push!(sorted_regions, regions[index])
     end
@@ -579,8 +594,7 @@ function _interact!(window::Window, id::ID, rect::PixelRect; focus_on_click::Boo
     # The mouse is over this widget if it was the topmost thing there in the
     # last frame, and still is where the widget is now. While the button is
     # held on one widget, the others do not react to the mouse passing over.
-    hovered = gui.hovered == id && _contains(visible, gui.mouse) &&
-              (gui.active == NO_ID || gui.active == id)
+    hovered = _hovered(gui, id) && _contains(visible, gui.mouse)
     if gui.mouse_pressed
         if hovered && !gui.press_taken
             gui.press_taken = true
@@ -782,9 +796,9 @@ end
 # could not be, saying that it cannot be `done` to.
 function _seen(window::Window, id::ID, done::String)
     gui = window.gui
-    regions = window.drawing ? gui.regions_before : gui.regions
-    index = findlast(region -> region[1] == id, regions)
-    rect = index === nothing ? PixelRect(0, 0, 0, 0) : regions[index][2]
+    regions = window.drawing ? gui.mouse_taking_regions_before : gui.mouse_taking_regions
+    index = findlast(region -> region.id == id, regions)
+    rect = index === nothing ? PixelRect(0, 0, 0, 0) : regions[index].rect
     (rect.width > 0 && rect.height > 0) || throw(ArgumentError(
         "no widget with $id could be seen in the last frame drawn, so it cannot be $done"))
     return rect
@@ -903,6 +917,27 @@ While this is `true`, the application should not act on the mouse itself.
 See also [`over_gui`](@ref), which answers for the position of a given event.
 """
 wants_mouse(window::Window) = window.gui.wants_mouse
+
+"""
+    hovered(window, id::ID) -> Bool
+
+Whether the mouse is over the widget `id`: it is the topmost thing under the
+mouse, as of the last frame drawn, and no other widget is being pressed or
+dragged. Widgets go by the last frame too, so this is known before the
+widget is drawn in a frame as well as after: for a tooltip, a hint, or
+highlighting what the widget stands for in a 3D view.
+
+```julia
+export_id = ID(TOOLS, 1)
+button!(window, export_id, row, "Export") && export_scene(scene)
+hovered(window, export_id) && label!(window, status_bar, "Write the scene to a .glb file")
+```
+
+It is `false` while the mouse is locked or outside the window, for a widget
+covered by a popup or by [`block_mouse!`](@ref), and for one that was not
+drawn in the last frame. For a scroll area's `id`, it is about its bar.
+"""
+hovered(window::Window, id::ID) = _hovered(window.gui, id)
 
 """
     wants_keyboard(window) -> Bool

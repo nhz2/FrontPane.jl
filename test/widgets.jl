@@ -1086,6 +1086,55 @@ end
     @test clipped() === false && !over_gui(window, (90, 35))
     click!(window, 40, 35)
     @test clipped() === true
+
+    # Which widget the mouse is over, for the application: known before the
+    # widget is drawn as well as after, and between frames.
+    seen = Tuple{Bool,Bool}[]
+    tips() = gui_frame(window) do
+        before = hovered(window, ID(1))
+        button!(window, ID(1), placed(window, 20, 20, 100, 40), "Below")
+        push!(seen, (before, hovered(window, ID(1))))
+        button!(window, ID(2), placed(window, 80, 30, 100, 40), "Above")
+    end
+    gui_frame(() -> nothing, window)
+    feed_mouse_position!(window, 40, 25)
+    tips()
+    @test seen[end] == (false, false)                   # not drawn in the last frame
+    @test hovered(window, ID(1)) && !hovered(window, ID(2))     # as of the frame just drawn
+    tips()
+    @test seen[end] == (true, true)
+    feed_mouse_position!(window, 100, 40)               # where they overlap: the top one
+    tips()
+    @test seen[end] == (false, false) && hovered(window, ID(2))
+    @test !hovered(window, FrontPane.NO_ID)
+    feed_mouse_position!(window, 200, 100)              # on a cover, which is no widget
+    covered()
+    @test !hovered(window, FrontPane.NO_ID) && !hovered(window, ID(1)) && !hovered(window, ID(2))
+    feed_mouse_position!(window, 100, 40)               # under the cover
+    covered()
+    @test !hovered(window, ID(1)) && !hovered(window, ID(2))
+    feed_mouse_position!(window, NaN, NaN)              # outside the window
+    tips()
+    @test !hovered(window, ID(1)) && !hovered(window, ID(2))
+    # While one widget is held, no other is hovered.
+    feed_mouse_position!(window, 40, 25)
+    tips()
+    press!(window, 40, 25)
+    tips()
+    @test hovered(window, ID(1))
+    feed_mouse_position!(window, 100, 40)
+    tips()
+    @test !hovered(window, ID(1)) && !hovered(window, ID(2))
+    release!(window)
+    tips()
+    @test hovered(window, ID(2))
+    gui_frame(() -> nothing, window)                    # no longer drawn
+    @test !hovered(window, ID(2))
+    tips()
+    lock_mouse!(window, true)                           # a locked mouse is not over anything
+    tips()
+    @test !hovered(window, ID(2)) && seen[end] == (false, false)
+    lock_mouse!(window, false)
     close(window)
 end
 
@@ -1932,7 +1981,7 @@ end
         end_drawing!(window)
         return answer
     end
-    part(id) = Dict(region[1] => region[2] for region in window.gui.regions)[id]
+    part(id) = Dict(region.id => region.rect for region in window.gui.mouse_taking_regions)[id]
     picked_hsv() = (window.gui.popup_state::FrontPane.PickerPopup).hsv
     drag!(x, y) = (press!(window, x, y); frame(); release!(window); frame())
     frame()
@@ -2103,7 +2152,7 @@ end
     end
     frame()
     feed_mouse_position!(window, 20, 20); frame()
-    @test window.gui.hovered == ID(1)
+    @test hovered(window, ID(1))
     click!(window, 20, 20); frame()
     click!(window, 60, 20); frame(); frame()
     @test clicked == [1, 2]
