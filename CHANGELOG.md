@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- The mouse functions say whether they are about the pointer's position or
+  about how far a locked mouse moved: `feed_motion!` is now
+  `feed_mouse_position!`, `feed_mouse_moved!` is `feed_locked_motion!`,
+  `mouse_moved` is `locked_motion`, and `event.motion` is
+  `event.locked_motion`.
 - `done_drawing!` is now `end_drawing!`, to pair with `begin_drawing!` as
   `end_pass!` does with `begin_pass!` and `end_scroll!` with `begin_scroll!`.
 - A rectangle in pixels is now a `PixelRect`, and `Rect` is one relative to

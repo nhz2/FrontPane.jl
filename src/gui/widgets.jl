@@ -141,7 +141,7 @@ function _begin_gui_frame!(window::Window)
     for event in window.frame_events
         tag = event.tag
         if event.locked
-            gui.scene_drag = false          # a locked mouse moves by `mouse_moved`
+            gui.scene_drag = false          # a locked mouse moves by `locked_motion`
         elseif tag === EventTags.button && event.button === Buttons.mouse_left
             gui.scene_drag = event.pressed && !_on_interface(window, event.mouse)
         elseif tag === EventTags.motion && gui.scene_drag
@@ -772,7 +772,7 @@ that draws.
 function feed_click!(window::Window, id::ID)
     _check_open(window)
     rect = _seen(window, id, "clicked")
-    feed_motion!(window, rect.x + rect.width / 2, rect.y + rect.height / 2)
+    feed_mouse_position!(window, rect.x + rect.width / 2, rect.y + rect.height / 2)
     feed_button!(window, Buttons.mouse_left, true)
     feed_button!(window, Buttons.mouse_left, false)
     return nothing
@@ -896,7 +896,7 @@ function dragged(window::Window)
 end
 
 """
-    mouse_moved(window) -> (dx, dy)
+    locked_motion(window) -> (dx, dy)
 
 How far the mouse moved in this frame's input while it was locked (see
 [`lock_mouse!`](@ref)), in about pixels; `(0, 0)` while it is not locked.
@@ -904,17 +904,17 @@ Positive `dx` is to the right and positive `dy` toward the user, as on the
 screen. Call it between [`begin_drawing!`](@ref) and [`end_drawing!`](@ref).
 
 ```julia
-dx, dy = mouse_moved(window)
+dx, dy = locked_motion(window)
 camera.yaw += 0.003 * dx
 camera.pitch = clamp(camera.pitch - 0.003 * dy, -1.5, 1.5)
 ```
 """
-function mouse_moved(window::Window)
+function locked_motion(window::Window)
     _check_drawing(window)
     dx = dy = 0.0
     for event in window.frame_events
         if event.tag === EventTags.motion && event.locked
-            dx, dy = dx + event.motion[1], dy + event.motion[2]
+            dx, dy = dx + event.locked_motion[1], dy + event.locked_motion[2]
         end
     end
     return (dx, dy)

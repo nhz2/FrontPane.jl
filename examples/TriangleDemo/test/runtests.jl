@@ -128,26 +128,26 @@ bluish(c) = blue(c) > max(red(c), green(c))
     @testset "input that is not for a control" begin
         step!(app)
         # Scrolling zooms, over the controls too: none of them uses the wheel.
-        feed_motion!(window, 600, 400)
+        feed_mouse_position!(window, 600, 400)
         feed_scroll!(window, 0, 1)
         step!(app)
         @test state.distance ≈ 4.5
-        feed_motion!(window, corner...)
+        feed_mouse_position!(window, corner...)
         feed_scroll!(window, 0, 1)
         step!(app)
         @test state.distance ≈ 4.05
         # Dragging the scene turns the triangles, a hundredth of a radian a pixel;
         # dragging on the panel does not.
         angle = state.angle
-        feed_motion!(window, 600, 400)
+        feed_mouse_position!(window, 600, 400)
         feed_button!(window, Buttons.mouse_left, true)
-        feed_motion!(window, 650, 380)
+        feed_mouse_position!(window, 650, 380)
         step!(app)
         @test state.angle ≈ angle + 0.5
         feed_button!(window, Buttons.mouse_left, false)
-        feed_motion!(window, corner...)
+        feed_mouse_position!(window, corner...)
         feed_button!(window, Buttons.mouse_left, true)
-        feed_motion!(window, 650, 380)
+        feed_mouse_position!(window, 650, 380)
         step!(app)
         feed_button!(window, Buttons.mouse_left, false)
         step!(app)
@@ -155,7 +155,7 @@ bluish(c) = blue(c) > max(red(c), green(c))
         # E looks around with the mouse, and Escape stops looking.
         feed_key!(window, Buttons.key_e); step!(app)
         @test window.mouse_locked
-        feed_mouse_moved!(window, 100, -50); step!(app)
+        feed_locked_motion!(window, 100, -50); step!(app)
         feed_button!(window, Buttons.mouse_left, true); feed_button!(window, Buttons.mouse_left, false)
         step!(app)
         @test state.clicks == 1
@@ -166,7 +166,7 @@ bluish(c) = blue(c) > max(red(c), green(c))
         @test !wants_keyboard(window)
         feed_key!(window, Buttons.key_escape); step!(app)
         @test !window.mouse_locked && !should_close(window)
-        feed_mouse_moved!(window, 100, 0); step!(app)      # no longer locked
+        feed_locked_motion!(window, 100, 0); step!(app)    # no longer locked
         @test state.yaw ≈ 0.3
         # Space pauses, unless it is being typed into the title.
         feed_key!(window, Buttons.key_space); step!(app)

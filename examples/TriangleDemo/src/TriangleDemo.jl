@@ -87,7 +87,7 @@ function step!(app::App)
         window.mouse_locked ? lock_mouse!(window, false) : should_close!(window, true)
     end
     window.mouse_locked && pressed(window, Buttons.mouse_left) && (state.clicks += 1)
-    dx, dy = mouse_moved(window)                        # only while the mouse is locked
+    dx, dy = locked_motion(window)                      # only while the mouse is locked
     state.yaw += 0.003 * dx
     state.pitch = clamp(state.pitch + 0.003 * dy, -1.5, 1.5)
     state.paused || (state.angle += state.speed * window.dt / 1e9)

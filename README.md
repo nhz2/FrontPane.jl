@@ -164,7 +164,7 @@ Every event is the same concrete `Event` type with a `tag`, an `EventTag`:
   text field should insert: it accounts for the keyboard layout, Shift, dead
   keys and input methods, which button events cannot.
 - `EventTags.motion` — the mouse moved: to `event.mouse`, or, while it is
-  locked, by `event.motion` (see "Locking the mouse" below).
+  locked, by `event.locked_motion` (see "Locking the mouse" below).
 - `EventTags.scroll` — the wheel or touchpad scrolled by `event.scroll`, an
   `(x, y)` amount. One wheel notch is 1.0; touchpads send small fractions.
   These are amounts, so add them up.
@@ -202,21 +202,21 @@ has been polled.
 
 `feed_button!(window, Buttons.key_a, true)`, `feed_text!(window, "a")`,
 `feed_composition!(window, "にほ")`,
-`feed_motion!(window, x, y)`, `feed_scroll!(window, dx, dy)`,
+`feed_mouse_position!(window, x, y)`, `feed_scroll!(window, dx, dy)`,
 `feed_close!(window)`, `feed_visible!(window, false)`, `feed_focus!(window, false)`
-and `feed_mouse_moved!(window, dx, dy)` inject events from any thread, which
+and `feed_locked_motion!(window, dx, dy)` inject events from any thread, which
 is how tests drive a headless window.
 
 **Locking the mouse.** A first-person camera needs how far the mouse moved,
 not where the pointer is, which stops at the edge of the screen.
 `lock_mouse!(window, true)` hides the pointer and keeps it in place, and from
-the next events taken in, motion events carry an amount, `event.motion`,
-instead of a position. `mouse_moved(window)` adds up a frame's amounts:
+the next events taken in, motion events carry an amount, `event.locked_motion`,
+instead of a position. `locked_motion(window)` adds up a frame's amounts:
 
 ```julia
 begin_drawing!(window)
 pressed(window, Buttons.key_e) && lock_mouse!(window, !window.mouse_locked)
-dx, dy = mouse_moved(window)
+dx, dy = locked_motion(window)
 yaw += 0.003dx
 ```
 

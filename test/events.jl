@@ -74,11 +74,11 @@ end
     # The mouse: every event says where it is, and it starts out nowhere.
     @test all(event -> all(isnan, event.mouse), window.events)
     empty!(window.events)
-    feed_motion!(window, 12.5, 7)
+    feed_mouse_position!(window, 12.5, 7)
     feed_button!(window, Buttons.mouse_right, true)
-    feed_motion!(window, -3, 40)                      # dragged outside the window
+    feed_mouse_position!(window, -3, 40)              # dragged outside the window
     feed_button!(window, Buttons.mouse_right, false)
-    feed_motion!(window, NaN, NaN)                    # left the window
+    feed_mouse_position!(window, NaN, NaN)            # left the window
     feed_close!(window)
     events = poll_events!(window)
     @test [event.tag for event in events] == [EventTags.motion, EventTags.button, EventTags.motion,
@@ -90,7 +90,7 @@ end
     # button has been held since the start of this test.
     held(buttons...) = collect(window.buttons) == [buttons...]
     @test held(Buttons.mouse_left) && all(isnan, window.mouse)
-    feed_motion!(window, 5, 6)
+    feed_mouse_position!(window, 5, 6)
     feed_button!(window, Buttons.key_w, true)
     @test held(Buttons.mouse_left) && all(isnan, window.mouse)   # unchanged until polled
     poll_events!(window)
@@ -99,7 +99,7 @@ end
     poll_events!(window)                                         # ... nor does an empty poll
     @test held(Buttons.key_w, Buttons.mouse_left) && window.mouse === (5.0, 6.0)
     feed_button!(window, Buttons.key_w, false)
-    feed_motion!(window, NaN, NaN)
+    feed_mouse_position!(window, NaN, NaN)
     wait_events!(window)
     @test held(Buttons.mouse_left) && all(isnan, window.mouse)
     resize!(window.events, 6)
@@ -111,10 +111,10 @@ end
     # Scrolling is an amount carried by its own event only; the mouse
     # position and buttons ride along as on any event.
     empty!(window.events)
-    feed_motion!(window, 9, 8)
+    feed_mouse_position!(window, 9, 8)
     feed_scroll!(window, 0, 1)
     feed_scroll!(window, -0.25, 0.5)
-    feed_motion!(window, NaN, NaN)
+    feed_mouse_position!(window, NaN, NaN)
     events = poll_events!(window)
     @test [event.tag for event in events] ==
           [EventTags.motion, EventTags.scroll, EventTags.scroll, EventTags.motion]

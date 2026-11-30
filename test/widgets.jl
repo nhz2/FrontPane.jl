@@ -9,7 +9,7 @@ function gui_frame(body, window)
     return result
 end
 
-press!(window, x, y) = (feed_motion!(window, x, y); feed_button!(window, Buttons.mouse_left, true))
+press!(window, x, y) = (feed_mouse_position!(window, x, y); feed_button!(window, Buttons.mouse_left, true))
 release!(window) = feed_button!(window, Buttons.mouse_left, false)
 click!(window, x, y) = (press!(window, x, y); release!(window))
 function key!(window, button; repeat = 0)
@@ -242,14 +242,14 @@ end
 
     press!(window, x, y)                       # dragged off before letting go: no click
     draw()
-    feed_motion!(window, x, 180)
+    feed_mouse_position!(window, x, 180)
     @test draw() === false && wants_mouse(window)   # still held, although the mouse is elsewhere
     release!(window)
     @test draw() === false && !wants_mouse(window)
 
     press!(window, x, 180)                     # pressed elsewhere and dragged on: no click
     draw()
-    feed_motion!(window, x, y)
+    feed_mouse_position!(window, x, y)
     release!(window)
     @test draw() === false
 
@@ -259,10 +259,10 @@ end
         @test draw() === inside
     end
 
-    feed_motion!(window, x, y)                 # the pointer says it can be clicked
+    feed_mouse_position!(window, x, y)         # the pointer says it can be clicked
     draw()
     @test window.cursor === Cursors.hand && wants_mouse(window)
-    feed_motion!(window, 230, 190)
+    feed_mouse_position!(window, 230, 190)
     draw()
     @test window.cursor === Cursors.arrow && !wants_mouse(window)
 
@@ -294,7 +294,7 @@ end
     press!(window, x, y)
     draw()
     @test wants_mouse(window) && wants_keyboard(window)
-    feed_motion!(window, 230, 190)
+    feed_mouse_position!(window, 230, 190)
     gui_frame(() -> nothing, window)
     @test !wants_mouse(window) && !wants_keyboard(window)
     release!(window)
@@ -307,7 +307,7 @@ end
     press!(window, x, y)
     move()
     moving[] = placed(window, 120, 100, 100, 30)
-    feed_motion!(window, 170, 115)
+    feed_mouse_position!(window, 170, 115)
     move()
     release!(window)
     @test move() === true
@@ -348,15 +348,15 @@ end
 
     press!(window, at(0.5), y)
     @test draw() === 5 && window.cursor === Cursors.resize_horizontal
-    feed_motion!(window, at(0.82), y)          # dragging: the nearest element of the range
+    feed_mouse_position!(window, at(0.82), y)      # dragging: the nearest element of the range
     @test draw() === 8
-    feed_motion!(window, at(3.0), y + 80)      # beyond the end, and off the slider: still held
+    feed_mouse_position!(window, at(3.0), y + 80)  # beyond the end, and off the slider: still held
     @test draw() === 10
-    feed_motion!(window, at(-1.0), y)
+    feed_mouse_position!(window, at(-1.0), y)
     @test draw() === 0
     release!(window)
     @test draw() === 0
-    feed_motion!(window, at(0.5), y)           # moving without the button does nothing
+    feed_mouse_position!(window, at(0.5), y)       # moving without the button does nothing
     @test draw() === 0
 
     # Keys step through the range while it has focus, which Tab gives it, and repeat.
@@ -385,7 +385,7 @@ end
     @test draw() === 1.0
     press!(window, at(0.25), y)
     @test draw() ≈ 1.0 atol = 0.05
-    feed_motion!(window, at(1.0), y)
+    feed_mouse_position!(window, at(1.0), y)
     @test draw() === 4.0
     release!(window)
     draw()
@@ -412,7 +412,7 @@ end
     range[], value[] = 0:10, 2
     press!(window, at(0.6), y)
     @test draw() === 6
-    feed_motion!(window, NaN, NaN)
+    feed_mouse_position!(window, NaN, NaN)
     @test draw() === 6
     release!(window)
     @test draw() === 6
@@ -446,12 +446,12 @@ end
     @test draw() === :pan && window.cursor === Cursors.hand
     press!(window, segment(1), y)              # pressed on one, released on another: that one
     @test draw() === :pan
-    feed_motion!(window, segment(3), y)
+    feed_mouse_position!(window, segment(3), y)
     release!(window)
     @test draw() === :zoom
     press!(window, segment(1), y)              # released off the control: nothing
     draw()
-    feed_motion!(window, segment(1), 180)
+    feed_mouse_position!(window, segment(1), 180)
     release!(window)
     @test draw() === :zoom
     key!(window, Buttons.key_left)              # clicking did not give it the keyboard
@@ -492,7 +492,7 @@ end
 
     feed_text!(window, "ignored")              # no focus: typing goes nowhere
     @test draw() == "abc"
-    feed_motion!(window, x, y)
+    feed_mouse_position!(window, x, y)
     draw()
     @test window.cursor === Cursors.text
 
@@ -748,15 +748,15 @@ end
     at(n) = start + (n + 0.02) * width / 10    # just right of the boundary after n characters
     press!(window, at(2), y)
     draw()
-    feed_motion!(window, at(6), y)
+    feed_mouse_position!(window, at(6), y)
     draw()
     @test (window.gui.anchor, window.gui.caret) == (2, 6)
-    feed_motion!(window, at(1), y + 60)          # the drag goes on outside the field
+    feed_mouse_position!(window, at(1), y + 60)  # the drag goes on outside the field
     draw()
     @test (window.gui.anchor, window.gui.caret) == (2, 1)
     release!(window)
     draw()
-    feed_motion!(window, at(8), y)               # moving without the button changes nothing
+    feed_mouse_position!(window, at(8), y)       # moving without the button changes nothing
     draw()
     @test (window.gui.anchor, window.gui.caret) == (2, 1)
     feed_button!(window, Buttons.key_left_shift, true)
@@ -826,7 +826,7 @@ end
     end
     selected() = (gui = window.gui; String(collect(text)[min(gui.anchor, gui.caret) + 1:max(gui.anchor, gui.caret)]))
     @test draw() === window && !wants_keyboard(window)
-    feed_motion!(window, x, y)
+    feed_mouse_position!(window, x, y)
     draw()
     @test window.cursor === Cursors.text
 
@@ -1032,10 +1032,10 @@ end
     @test over_gui(window, (40, 40)) && over_gui(window, (225, 105)) && over_gui(window, (190, 45))
     @test !over_gui(window, (250, 200)) && !over_gui(window, (10, 10))
     @test over_gui(window)                              # where the mouse is now
-    feed_motion!(window, 200, 100)                      # on the cover, not on a widget
+    feed_mouse_position!(window, 200, 100)              # on the cover, not on a widget
     covered()
     @test wants_mouse(window) && window.cursor === Cursors.arrow
-    feed_motion!(window, NaN, NaN)
+    feed_mouse_position!(window, NaN, NaN)
     covered()
     @test !over_gui(window) && !wants_mouse(window)
     gui_frame(() -> nothing, window)                    # nothing drawn: nothing is interface
@@ -1049,7 +1049,7 @@ end
     pair()
     press!(window, 70, 35)
     pair()
-    feed_motion!(window, 70, 75)
+    feed_mouse_position!(window, 70, 75)
     pair()
     @test window.cursor === Cursors.arrow                # the second one is not hovered
     release!(window)
@@ -1091,7 +1091,7 @@ end
     end
     @test list() == 0
     line = font_metrics(window.gui.font, 14).line_height
-    feed_motion!(window, 60, 50)                        # over a button in the area
+    feed_mouse_position!(window, 60, 50)                # over a button in the area
     feed_scroll!(window, 0, -1)                         # one notch down: three lines
     @test list() == round(3 * line) && outside == (0, 0)
     feed_scroll!(window, 0, -0.5)                       # a touchpad sends fractions
@@ -1101,7 +1101,7 @@ end
     @test list() == 140                                 # and stays where it was put
     feed_scroll!(window, 0, 1000)
     @test list() == 0
-    feed_motion!(window, 160, 150)                      # the wheel elsewhere is the application's
+    feed_mouse_position!(window, 160, 150)              # the wheel elsewhere is the application's
     feed_scroll!(window, 0, -1)
     @test list() == 0 && outside == (0, -1)
 
@@ -1123,7 +1123,7 @@ end
     @test list(2) == 0                                  # shorter content: back within it
 
     # Content that fits still has its bar, and still takes the wheel.
-    feed_motion!(window, 60, 30)
+    feed_mouse_position!(window, 60, 30)
     feed_scroll!(window, 0, -3)
     @test list(2) == 0 && outside == (0, 0)
     image = screenshot(window)
@@ -1137,16 +1137,16 @@ end
     list(); list()
     thumb() = screenshot(window)[31 + round(Int, 40 * offset * 200 / 140), 116]
     @test close_to(thumb(), style.widget)
-    feed_motion!(window, 115, 30)
+    feed_mouse_position!(window, 115, 30)
     list(); list()
     @test close_to(thumb(), style.hover)
     press!(window, 115, 30)                             # 10 pixels down the thumb
     @test list() == 0
-    feed_motion!(window, 115, 50)                       # half way
+    feed_mouse_position!(window, 115, 50)               # half way
     @test list() == 70 && close_to(thumb(), style.accent)
-    feed_motion!(window, 30, 190)                       # anywhere, until released
+    feed_mouse_position!(window, 30, 190)               # anywhere, until released
     @test list() == 140
-    feed_motion!(window, 115, 50)
+    feed_mouse_position!(window, 115, 50)
     release!(window)
     @test list() == 70
     list()
@@ -1203,10 +1203,10 @@ end
         round.((outer, inner) .* 200)
     end
     nested()
-    feed_motion!(window, 40, 30)
+    feed_mouse_position!(window, 40, 30)
     feed_scroll!(window, 0, -1000)
     @test nested() == (0, 60)
-    feed_motion!(window, 40, 70)
+    feed_mouse_position!(window, 40, 70)
     feed_scroll!(window, 0, -1000)
     @test nested() == (80, 60)
 
@@ -1218,7 +1218,7 @@ end
             pop_overlay!(window)
         end
     end
-    feed_motion!(window, 150, 150)
+    feed_mouse_position!(window, 150, 150)
     feed_scroll!(window, 0, 1)
     @test gui_frame(() -> scrolled(window), window) == (0, 1)
 
@@ -1265,13 +1265,13 @@ end
         set_cursor!(window, Cursors.text)
         button!(window, ID(1), placed(window, 20, 20, 100, 30), "x")
     end
-    feed_motion!(window, 200, 200)
+    feed_mouse_position!(window, 200, 200)
     mixed(); mixed()
     @test window.cursor === Cursors.text
-    feed_motion!(window, 70, 35)
+    feed_mouse_position!(window, 70, 35)
     mixed()
     @test window.cursor === Cursors.hand
-    feed_motion!(window, 200, 200)
+    feed_mouse_position!(window, 200, 200)
     mixed()
     @test window.cursor === Cursors.text
     gui_frame(() -> button!(window, ID(1), placed(window, 20, 20, 100, 30), "x"), window)
@@ -1354,31 +1354,31 @@ end
 
     # Dragging, from a press that is not on the interface to its release.
     press!(window, 150, 50)
-    feed_motion!(window, 160, 45)
-    feed_motion!(window, 170, 47)
+    feed_mouse_position!(window, 160, 45)
+    feed_mouse_position!(window, 170, 47)
     @test frame(() -> dragged(window)) == (20, -3)
     @test frame(() -> dragged(window)) == (0, 0)             # it did not move
-    feed_motion!(window, 30, 47)                             # over the interface, still the scene's
+    feed_mouse_position!(window, 30, 47)                     # over the interface, still the scene's
     @test frame(() -> dragged(window)) == (-140, 0)
     release!(window)
-    feed_motion!(window, 150, 50)
+    feed_mouse_position!(window, 150, 50)
     @test frame(() -> dragged(window)) == (0, 0)
     # A press on the interface drags nothing.
     press!(window, 50, 80)
-    feed_motion!(window, 150, 80)
+    feed_mouse_position!(window, 150, 80)
     @test frame(() -> dragged(window)) == (0, 0)
     release!(window)
     # Leaving the window and coming back is not a jump.
     press!(window, 150, 50)
-    feed_motion!(window, NaN, NaN)
-    feed_motion!(window, 140, 50)
+    feed_mouse_position!(window, NaN, NaN)
+    feed_mouse_position!(window, 140, 50)
     @test frame(() -> dragged(window)) == (0, 0)
     release!(window)
 
     # The mouse at the start of a frame is where the last frame's events left it.
-    feed_motion!(window, 10, 10)
+    feed_mouse_position!(window, 10, 10)
     frame(() -> nothing)
-    feed_motion!(window, 20, 30)
+    feed_mouse_position!(window, 20, 30)
     @test frame(() -> window.frame_start_mouse) == (10, 10)
     @test frame(() -> window.frame_start_mouse) == (20, 30)       # a frame with no events
     @test frame(() -> window.frame_start_mouse) == (20, 30)
@@ -1390,7 +1390,7 @@ end
         end
     end
     @test over_gui(window, (150, 20)) && !over_gui(window, (150, 80))
-    feed_motion!(window, 150, 10)                           # over the button in it
+    feed_mouse_position!(window, 150, 10)                   # over the button in it
     feed_scroll!(window, 0, 1)
     @test frame(() -> scrolled(window)) == (0, 0)
 
@@ -1477,7 +1477,7 @@ end
 
     # While something is dragged over the window, the target under it that
     # would take it says so. The mouse is not where the drag is.
-    feed_motion!(window, 150, 90)
+    feed_mouse_position!(window, 150, 90)
     frame()
     feed_drag!(window, 20, 20; paths = true)
     result = frame()
@@ -1548,7 +1548,7 @@ end
     # Motion of the mouse says a drag is over, should nothing else.
     feed_drag!(window, 20, 20; paths = true)
     @test frame().files.hovering
-    feed_motion!(window, 5, 5)
+    feed_mouse_position!(window, 5, 5)
     @test !frame().files.hovering
     feed_drag!(window)
 
@@ -1619,21 +1619,21 @@ end
         end_drawing!(window)
         return answer
     end
-    moved() = frame(() -> mouse_moved(window))
+    moved() = frame(() -> locked_motion(window))
     motions() = filter(event -> event.tag === EventTags.motion, window.frame_events)
-    feed_motion!(window, 50, 20)                        # over the button
+    feed_mouse_position!(window, 50, 20)                # over the button
     frame()
     @test !window.mouse_locked && window.focused
-    feed_mouse_moved!(window, 5, 5)                     # amounts only come while locked
+    feed_locked_motion!(window, 5, 5)                   # amounts only come while locked
     @test moved() == (0, 0) && isempty(motions())
 
     # Locked in a frame: from the next frame on, motion is amounts, and the
     # mouse stays where it was.
     frame(() -> lock_mouse!(window, true))
     @test window.mouse_locked
-    feed_mouse_moved!(window, 3, -2)
-    feed_motion!(window, 70, 70)                        # positions are not reported
-    feed_mouse_moved!(window, 4, 1)
+    feed_locked_motion!(window, 3, -2)
+    feed_mouse_position!(window, 70, 70)                # positions are not reported
+    feed_locked_motion!(window, 4, 1)
     @test moved() == (7, -1) && window.mouse == (50, 20)
     @test length(motions()) == 2 && all(event -> event.locked, motions())
     @test sprint(show, motions()[1]) == "Event(motion, moved 3.0, -2.0)"
@@ -1652,8 +1652,8 @@ end
     # Let go in a frame: motion is positions again, from where it was locked.
     frame(() -> lock_mouse!(window, false))
     @test window.mouse == (50, 20)
-    feed_mouse_moved!(window, 9, 9)
-    feed_motion!(window, 52, 22)
+    feed_locked_motion!(window, 9, 9)
+    feed_mouse_position!(window, 52, 22)
     @test moved() == (0, 0) && window.mouse == (52, 22)
     click!(window, 52, 22)
     frame()
@@ -1661,10 +1661,10 @@ end
 
     # What was fed before a change took effect is left out: positions from
     # before the lock, and amounts from before the release.
-    feed_motion!(window, 60, 30)
+    feed_mouse_position!(window, 60, 30)
     lock_mouse!(window, true)
     @test moved() == (0, 0) && isempty(motions()) && window.mouse == (52, 22)
-    feed_mouse_moved!(window, 1, 1)
+    feed_locked_motion!(window, 1, 1)
     lock_mouse!(window, false)
     @test moved() == (0, 0) && isempty(motions())
 
@@ -1675,23 +1675,23 @@ end
     feed_focus!(window, false)
     @test !frame(() -> window.focused) && window.mouse_locked
     @test sprint(show, window.frame_events[1]) == "Event(focus, unfocused)"
-    feed_mouse_moved!(window, 9, 9)                     # not locked while away
-    feed_motion!(window, 150, 50)                       # nor is the pointer the application's
+    feed_locked_motion!(window, 9, 9)                   # not locked while away
+    feed_mouse_position!(window, 150, 50)               # nor is the pointer the application's
     feed_button!(window, Buttons.mouse_left, true)
     feed_focus!(window, true)
     feed_button!(window, Buttons.mouse_left, false)
-    feed_mouse_moved!(window, 2, 0)
-    @test frame(() -> (pressed(window, Buttons.mouse_left), mouse_moved(window))) == (false, (2, 0))
+    feed_locked_motion!(window, 2, 0)
+    @test frame(() -> (pressed(window, Buttons.mouse_left), locked_motion(window))) == (false, (2, 0))
     @test [event.tag for event in window.frame_events] == [EventTags.focus, EventTags.motion]
     @test window.focused && isempty(window.buttons)
     lock_mouse!(window, false)
     frame()
 
     # Locked while the mouse is not over the window, it stays in the middle.
-    feed_motion!(window, NaN, NaN)
+    feed_mouse_position!(window, NaN, NaN)
     frame()
     lock_mouse!(window, true)
-    feed_mouse_moved!(window, 1, 0)
+    feed_locked_motion!(window, 1, 0)
     frame()
     @test window.mouse == (100, 50)
     close(window)
@@ -1909,7 +1909,7 @@ end
         end_drawing!(window)
     end
     frame()
-    feed_motion!(window, 20, 20); frame()
+    feed_mouse_position!(window, 20, 20); frame()
     @test window.gui.hovered == ID(1)
     click!(window, 20, 20); frame()
     click!(window, 60, 20); frame(); frame()

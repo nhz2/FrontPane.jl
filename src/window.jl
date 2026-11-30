@@ -9,7 +9,8 @@ A window is not thread-safe: use it from one task at a time. It does not
 matter which thread that task runs on. The only functions that may be called
 from other tasks while the window is in use are [`should_close`](@ref),
 [`should_close!`](@ref), [`feed_button!`](@ref), [`feed_text!`](@ref),
-[`feed_composition!`](@ref), [`feed_motion!`](@ref), [`feed_scroll!`](@ref), [`feed_drag!`](@ref),
+[`feed_composition!`](@ref), [`feed_mouse_position!`](@ref),
+[`feed_locked_motion!`](@ref), [`feed_scroll!`](@ref), [`feed_drag!`](@ref),
 [`feed_drop!`](@ref), [`feed_close!`](@ref) and [`feed_time!`](@ref).
 
 # The clock
@@ -214,7 +215,7 @@ closes it for you.
   the OS may scale this; the true size in pixels is `window.size`.
 - `headless = false`: do not create an on-screen window. Everything is drawn to an image that [`screenshot`](@ref)
   can read back, and the only events are the ones fed in with
-  [`feed_button!`](@ref), [`feed_text!`](@ref), [`feed_motion!`](@ref),
+  [`feed_button!`](@ref), [`feed_text!`](@ref), [`feed_mouse_position!`](@ref),
   [`feed_scroll!`](@ref), [`feed_drag!`](@ref), [`feed_drop!`](@ref) and [`feed_close!`](@ref).
   It needs no display.
 - `software = false`: render on the CPU with Lavapipe (it comes with
@@ -745,13 +746,14 @@ function feed_key!(window::Window, key::Button; holding::Union{Button,Tuple{Vara
 end
 
 """
-    feed_motion!(window, x, y)
+    feed_mouse_position!(window, x, y)
 
 Deliver an `EventTags.motion` event to `window`, as if the user had moved the
 mouse to `(x, y)` in pixels. Pass `NaN, NaN` for the mouse leaving the window.
-May be called from any task or thread. See also [`feed_button!`](@ref).
+May be called from any task or thread. See also [`feed_button!`](@ref) and
+[`feed_locked_motion!`](@ref).
 """
-function feed_motion!(window::Window, x::Real, y::Real)
+function feed_mouse_position!(window::Window, x::Real, y::Real)
     _post!(window.inbox, EventTags.motion; x, y)
     return nothing
 end
@@ -866,14 +868,14 @@ function feed_close!(window::Window)
 end
 
 """
-    feed_mouse_moved!(window, dx, dy)
+    feed_locked_motion!(window, dx, dy)
 
 Deliver an `EventTags.motion` event with the mouse moved by `(dx, dy)`, as
 the mouse does while it is locked (see [`lock_mouse!`](@ref)). It is ignored
 while the mouse is not locked, as such motion would be. May be called from any
-task or thread. See also [`feed_motion!`](@ref).
+task or thread. See also [`feed_mouse_position!`](@ref).
 """
-function feed_mouse_moved!(window::Window, dx::Real, dy::Real)
+function feed_locked_motion!(window::Window, dx::Real, dy::Real)
     _post!(window.inbox, EventTags.motion; x = dx, y = dy, relative = true)
     return nothing
 end
@@ -939,8 +941,8 @@ end
 
 Lock the mouse to the window, or let it go. While it is locked, the pointer is
 hidden and stays where it is, and moving the mouse reports how far it moved
-instead of where it is: `event.motion` on motion events, and
-[`mouse_moved`](@ref) for a frame. This is what a first-person camera needs,
+instead of where it is: `event.locked_motion` on motion events, and
+[`locked_motion`](@ref) for a frame. This is what a first-person camera needs,
 since a pointer would stop at the edge of the screen.
 
 Starting with the next events taken in, every motion event is of the new
@@ -957,11 +959,11 @@ button is the application's.
 ```julia
 begin_drawing!(window)
 pressed(window, Buttons.key_e) && lock_mouse!(window, !window.mouse_locked)
-dx, dy = mouse_moved(window)
+dx, dy = locked_motion(window)
 ```
 
 A headless window is locked at once while it has the keyboard; see
-[`feed_mouse_moved!`](@ref) and [`feed_focus!`](@ref).
+[`feed_locked_motion!`](@ref) and [`feed_focus!`](@ref).
 """
 function lock_mouse!(window::Window, locked::Bool)
     _check_open(window)

@@ -310,10 +310,11 @@ type; `tag` says which kind it is and which other fields are meaningful.
   outside the window, and can then be negative or exceed `window.size`.
   While the mouse is locked (see [`lock_mouse!`](@ref)), it stays where it
   was when the lock was asked for.
-- `motion::Tuple{Float64,Float64}`: for `EventTags.motion` events while the
-  mouse is locked, the `(x, y)` amount the mouse moved in this one event, in
-  about pixels, without the system's acceleration where the system can say
-  that (not on macOS); `(0, 0)` otherwise. Like `scroll`, add them up.
+- `locked_motion::Tuple{Float64,Float64}`: for `EventTags.motion` events
+  while the mouse is locked, the `(x, y)` amount the mouse moved in this one
+  event, in about pixels, without the system's acceleration where the system
+  can say that (not on macOS); `(0, 0)` otherwise. The pointer does not move
+  meanwhile, so this is not a change in `mouse`. Like `scroll`, add them up.
 - `scroll::Tuple{Float64,Float64}`: for `EventTags.scroll` events, the `(x, y)`
   amount the user scrolled in this one event; `(0, 0)` otherwise. One notch of
   a mouse wheel is 1.0, and touchpads and smooth wheels send many small
@@ -330,7 +331,7 @@ type; `tag` says which kind it is and which other fields are meaningful.
   `EventTags.focus`.
 - `locked::Bool`: whether the mouse was locked when this event happened (see
   [`lock_mouse!`](@ref)). A motion event that is locked is an amount
-  (`motion`); one that is not is a position (`mouse`).
+  (`locked_motion`); one that is not is a position (`mouse`).
 - `paths::Vector{String}`: for `EventTags.drop_paths` events, the absolute
   path of each file or folder that was dropped, in the order the window system
   gives them; never empty for those, and empty otherwise. The empty vector is
@@ -356,7 +357,7 @@ type; `tag` says which kind it is and which other fields are meaningful.
   for the character.
 - `EventTags.motion`: the mouse moved; `mouse` is its new position. When it
   leaves the window, one last motion event with `NaN` coordinates is sent.
-  While the mouse is locked, `motion` is how far it moved instead, and
+  While the mouse is locked, `locked_motion` is how far it moved instead, and
   `mouse` does not change.
 - `EventTags.scroll`: the user turned the mouse wheel or scrolled on a touchpad
   by `scroll`. These are amounts, not a position: add them up.
@@ -415,7 +416,7 @@ struct Event
     repeat::Bool
     buttons::ButtonSet
     mouse::Tuple{Float64,Float64}
-    motion::Tuple{Float64,Float64}
+    locked_motion::Tuple{Float64,Float64}
     scroll::Tuple{Float64,Float64}
     text::String
     visible::Bool
@@ -435,7 +436,7 @@ function Base.show(io::IO, event::Event)
         print(io, ", ", event.button,
               event.repeat ? " repeated" : event.pressed ? " pressed" : " released")
     elseif event.tag === EventTags.motion
-        event.locked ? print(io, ", moved ", event.motion[1], ", ", event.motion[2]) :
+        event.locked ? print(io, ", moved ", event.locked_motion[1], ", ", event.locked_motion[2]) :
                        print(io, ", ", event.mouse[1], ", ", event.mouse[2])
     elseif event.tag === EventTags.text || event.tag === EventTags.composition
         print(io, ", ", repr(event.text))

@@ -10,8 +10,9 @@ From an API review, roughly in order of how much they matter before a release.
   the kind they were given; `pixel_rect` / `relative_rect` are strict.
 - [ ] **Naming.**
   - [x] `done_drawing!` → `end_drawing!`, to pair like the others.
-  - [ ] `feed_motion!` (absolute), `feed_mouse_moved!` (relative) and
-    `mouse_moved` (relative): names do not say which is which.
+  - [x] `feed_motion!` → `feed_mouse_position!`, `feed_mouse_moved!` →
+    `feed_locked_motion!`, `mouse_moved` → `locked_motion`, `event.motion` →
+    `event.locked_motion`.
   - [ ] `feed_drag!(window)` with no position means "drag ended": make it
     `feed_drag_end!`, like `EventTags.drag_end`.
   - [ ] `default_font()` is a function, `DEJAVU_SANS` a constant: pick one.
