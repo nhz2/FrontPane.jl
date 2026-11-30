@@ -1429,6 +1429,12 @@ function _create_window!(backend::CocoaBackend, platform::Platform, request::Req
         @msg Cvoid window "orderFront:" id => nil
         @msg Cvoid backend.application "activateIgnoringOtherApps:" BOOL => YES
         @msg Cvoid window "makeKeyAndOrderFront:" id => nil
+        if request.maximized
+            # As the green button does: to the screen's visible frame, and
+            # back to the size it was made with.
+            @msg Cvoid window "zoom:" id => nil
+            _cocoa_update_size!(w)
+        end
         w.inside = _cocoa_mouse_inside(w)
         request.handle = window
     end

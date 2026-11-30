@@ -173,6 +173,7 @@ const WL_DATA_SOURCE_OFFER, WL_DATA_SOURCE_DESTROY = 0, 1
 const XDG_WM_BASE_GET_XDG_SURFACE, XDG_WM_BASE_PONG = 2, 3
 const XDG_SURFACE_DESTROY, XDG_SURFACE_GET_TOPLEVEL, XDG_SURFACE_ACK_CONFIGURE = 0, 1, 4
 const XDG_TOPLEVEL_DESTROY, XDG_TOPLEVEL_SET_TITLE, XDG_TOPLEVEL_SET_APP_ID = 0, 2, 3
+const XDG_TOPLEVEL_SET_MAXIMIZED = 9
 const XDG_DECORATION_MANAGER_GET_TOPLEVEL_DECORATION = 1
 const XDG_TOPLEVEL_DECORATION_DESTROY, XDG_TOPLEVEL_DECORATION_SET_MODE = 0, 1
 const XDG_TOPLEVEL_DECORATION_MODE_SERVER_SIDE = 2
@@ -188,6 +189,8 @@ const ZWP_RELATIVE_POINTER_MANAGER_GET_RELATIVE_POINTER = 1
 const ZWP_TEXT_INPUT_MANAGER_GET_TEXT_INPUT = 1
 const ZWP_TEXT_INPUT_ENABLE, ZWP_TEXT_INPUT_DISABLE, ZWP_TEXT_INPUT_SET_CONTENT_TYPE = 1, 2, 5
 const ZWP_TEXT_INPUT_SET_CURSOR_RECTANGLE, ZWP_TEXT_INPUT_COMMIT = 6, 7
+const XDG_TOPLEVEL_STATE_MAXIMIZED, XDG_TOPLEVEL_STATE_FULLSCREEN = UInt32(1), UInt32(2)
+const XDG_TOPLEVEL_STATE_TILED_LEFT, XDG_TOPLEVEL_STATE_TILED_BOTTOM = UInt32(5), UInt32(8)
 const XDG_TOPLEVEL_STATE_SUSPENDED = UInt32(9)
 # A lock that the compositor takes up again by itself each time the pointer
 # comes back to the window, rather than ending it for good the first time.
@@ -237,6 +240,10 @@ mutable struct WaylandWindow
     scale::Int32                        # pixels per unit, times 120
     next_width::Int32                   # what the compositor has asked for and not yet got
     next_height::Int32
+    # The size it last had while it was not maximized, full screen or tiled,
+    # which it goes back to when the compositor leaves the size to it.
+    normal_width::Int32
+    normal_height::Int32
     suspended::Bool
     configured::Bool                    # the compositor has said how it wants the window
     frame_callback::Ptr{Cvoid}          # answers when the compositor has taken the last frame; null once it has
@@ -365,9 +372,21 @@ function _wl_event!(backend::WaylandBackend, kind::Int, proxy::Ptr{Cvoid}, opcod
         window === nothing && return
         if opcode == 0          # configure: the size and state the compositor wants
             width, height = _arg_int(arguments, 1), _arg_int(arguments, 2)
-            # Zero leaves the size to us.
-            width > 0 && height > 0 && ((window.next_width, window.next_height) = (width, height))
-            window.suspended = XDG_TOPLEVEL_STATE_SUSPENDED in _arg_uints(arguments, 3)
+            states = _arg_uints(arguments, 3)
+            if width > 0 && height > 0
+                window.next_width, window.next_height = width, height
+                normal = !any(state -> state == XDG_TOPLEVEL_STATE_MAXIMIZED ||
+                                       state == XDG_TOPLEVEL_STATE_FULLSCREEN ||
+                                       XDG_TOPLEVEL_STATE_TILED_LEFT <= state <= XDG_TOPLEVEL_STATE_TILED_BOTTOM,
+                              states)
+                normal && ((window.normal_width, window.normal_height) = (width, height))
+            else
+                # Zero leaves the size to us. Coming back from being
+                # maximized, that is the size from before, which the
+                # compositor may never have known if the window opened so.
+                window.next_width, window.next_height = window.normal_width, window.normal_height
+            end
+            window.suspended = XDG_TOPLEVEL_STATE_SUSPENDED in states
         elseif opcode == 1      # close
             _post!(window.inbox, EventTags.close)
         end
@@ -1127,10 +1146,13 @@ function _create_window!(backend::WaylandBackend, platform::Platform, request::R
     '\0' in title && (title = String(first(split(title, '\0'))))      # a C string ends at a NUL
     _wl_send(toplevel, XDG_TOPLEVEL_SET_TITLE, title)
     _wl_send(toplevel, XDG_TOPLEVEL_SET_APP_ID, name)
+    # Asked before the first commit, the compositor's first configure has the
+    # maximized size, and the first frame is drawn at it.
+    request.maximized && _wl_send(toplevel, XDG_TOPLEVEL_SET_MAXIMIZED)
     inbox = request.inbox::Inbox
     window = WaylandWindow(surface, xdg_surface, toplevel, decoration, viewport, fractional_scale, inbox,
                            request.width, request.height, 120, request.width, request.height,
-                           false, false, C_NULL, WaylandFrame[], Cursors.arrow, C_NULL, false,
+                           request.width, request.height, false, false, C_NULL, WaylandFrame[], Cursors.arrow, C_NULL, false,
                            false, (0.0, 0.0, 0.0, 0.0))
     backend.windows[surface] = window
     _wl_apply_size!(window, window.width, window.height, window.scale)

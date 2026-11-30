@@ -104,8 +104,9 @@ mutable struct Request
                                     # :get_clipboard_paths or :set_clipboard_paths
     const title::String             # in for :create; the text, in for :set_clipboard
                                     # and :set_clipboard_paths
-    const width::Cint
+    const width::Cint               # in for :create, in units of the display scale
     const height::Cint
+    const maximized::Bool           # in for :create
     const inbox::Union{Nothing,Inbox}
     const instance::VkInstance      # in for :surface
     const vk::Union{Nothing,VulkanFunctions}  # in for :surface: the instance's functions
@@ -753,18 +754,20 @@ end
 
 # A request with what it takes; what it gives back starts out empty.
 Request(op::Symbol; title::String = "", width::Integer = 0, height::Integer = 0,
+        maximized::Bool = false,
         inbox::Union{Nothing,Inbox} = nothing, instance::VkInstance = VkInstance(C_NULL),
         vk::Union{Nothing,VulkanFunctions} = nothing, pixels::Ptr{Cvoid} = C_NULL,
         handle::Ptr{Cvoid} = C_NULL, paths::Vector{String} = _NO_PATHS) =
-    Request(op, title, width, height, inbox, instance, vk, pixels, handle, VkSurfaceKHR(C_NULL), "",
+    Request(op, title, width, height, maximized, inbox, instance, vk, pixels, handle, VkSurfaceKHR(C_NULL), "",
             paths, nothing, nothing, Waker())
 
 function _request(platform::Platform, op::Symbol; title::String = "", width::Integer = 0,
-                  height::Integer = 0, inbox::Union{Nothing,Inbox} = nothing,
+                  height::Integer = 0, maximized::Bool = false,
+                  inbox::Union{Nothing,Inbox} = nothing,
                   instance::VkInstance = VkInstance(C_NULL), vk::Union{Nothing,VulkanFunctions} = nothing,
                   pixels::Ptr{Cvoid} = C_NULL, handle::Ptr{Cvoid} = C_NULL,
                   paths::Vector{String} = _NO_PATHS)
-    request = Request(op; title, width, height, inbox, instance, vk, pixels, handle, paths)
+    request = Request(op; title, width, height, maximized, inbox, instance, vk, pixels, handle, paths)
     _dispatch!(platform, request) || _wait!(request.done)
     # With a window more or less, there may be something to watch, or no longer.
     (op === :create || op === :destroy) && _update_watch(platform)

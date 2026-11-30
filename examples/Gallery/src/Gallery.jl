@@ -123,7 +123,7 @@ of `julia -m Gallery`, which passes the command-line arguments and takes the
 result as the exit code.
 """
 function (@main)(arguments = String[])
-    open_window(; title = "FrontPane gallery", size = (1000, 700),
+    open_window(; title = "FrontPane gallery", size = (1000, 700), maximized = true,
                 background = RGB(0.02, 0.02, 0.04)) do window          # closed when this ends
         app = App(window)
         try

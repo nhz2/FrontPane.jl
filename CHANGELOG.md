@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+### Added
+
+- `open_window(; maximized = true)` opens the window maximized. `size` is
+  then the size it goes back to when restored. The Gallery opens so.
+
 ### Changed
 
 - `draw_image!(window, texture, rect)` is now `draw_texture!(window, texture,

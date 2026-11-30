@@ -83,6 +83,11 @@ end
     fetch(Threads.@spawn exercise())                 # from wherever the scheduler puts it
     second = open_window(; size = (100, 100))        # the platform can be reused
     close(second)
+    # As big as the window manager makes it; without one, the size asked for.
+    maximized = open_window(; size = (100, 100), maximized = true)
+    begin_drawing!(maximized); end_drawing!(maximized)
+    @test all(maximized.size .>= round.(Int, 100 .* maximized.scale))
+    close(maximized)
     # The X11 backend, fed X events addressed to our own window: the same
     # bytes the server sends for real input, without touching the rest of the session.
     backend = FrontPane.PLATFORM[].backend

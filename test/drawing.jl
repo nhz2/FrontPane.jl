@@ -1,6 +1,10 @@
 @testset "drawing" begin
     window = headless(size = (40, 20), background = colorant"red")
     @test window.size == (40, 20) && window.scale == 1
+    let maximized = headless(size = (40, 20), maximized = true)  # no screen to fill
+        @test maximized.size == (40, 20)
+        close(maximized)
+    end
     @test_throws ErrorException screenshot(window)       # nothing drawn yet
     @test_throws ArgumentError end_drawing!(window)
     @test_throws ArgumentError draw_tri!(window, Vertex(0, 0, 0, 0, WHITE),

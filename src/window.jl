@@ -213,6 +213,10 @@ closes it for you.
 - `title = "FrontPane"`: the window title.
 - `size = (1280, 720)`: the requested `(width, height)`. On high-DPI displays
   the OS may scale this; the true size in pixels is `window.size`.
+- `maximized = false`: open the window maximized, filling the screen but for
+  its panels and taskbar, as the window manager does it. `size` is then the
+  size it goes back to when the user restores it. A headless window has no
+  screen to fill, and is `size`.
 - `headless = false`: do not create an on-screen window. Everything is drawn to an image that [`screenshot`](@ref)
   can read back, and the only events are the ones fed in with
   [`feed_button!`](@ref), [`feed_text!`](@ref), [`feed_mouse_position!`](@ref),
@@ -302,6 +306,7 @@ scope, with [`FrontPane.HEADLESS`](@ref), [`FrontPane.SOFTWARE`](@ref) and
 """
 function open_window(; title::String = "FrontPane",
                      size::Tuple{Integer,Integer} = (1280, 720),
+                     maximized::Bool = false,
                      headless::Bool = something(HEADLESS[], false),
                      software::Bool = something(SOFTWARE[], false),
                      frame_limit::Union{Nothing,Integer} = FRAME_LIMIT[],
@@ -324,7 +329,7 @@ function open_window(; title::String = "FrontPane",
     chain = _VkLink[]
     _add_features!(basic, chain, device_features)
     version = max(_vk_version(1, 3), _vk_version(vulkan_version.major, vulkan_version.minor))
-    return _open_window(String(title), width, height, headless, software, frames_left,
+    return _open_window(String(title), width, height, maximized, headless, software, frames_left,
                         convert(RGBA{Float32}, background), font, validation,
                         String[String(extension) for extension in device_extensions],
                         basic, chain, configure_device,
@@ -379,7 +384,8 @@ function open_window(body; kwargs...)
     end
 end
 
-function _open_window(title::String, width::Int, height::Int, headless::Bool, software::Bool, frames_left::Int,
+function _open_window(title::String, width::Int, height::Int, maximized::Bool, headless::Bool, software::Bool,
+                      frames_left::Int,
                       background::RGBA{Float32}, font::Font, validation::Bool,
                       device_extensions::Vector{String}, basic::Base.RefValue{VkPhysicalDeviceFeatures},
                       chain::Vector{_VkLink}, configure_device::F,
@@ -391,7 +397,7 @@ function _open_window(title::String, width::Int, height::Int, headless::Bool, so
     window = nothing
     try
         if platform !== nothing
-            handle = _request(platform, :create; title, width, height, inbox).handle
+            handle = _request(platform, :create; title, width, height, maximized, inbox).handle
         end
         # The software renderer draws offscreen, also for a window on the
         # screen: its frames are copied there (see `_show_frame!`).

@@ -552,7 +552,9 @@ function _create_window!(backend::Win32Backend, platform::Platform, request::Req
     client = Ref((Int32(0), Int32(0), Int32(0), Int32(0)))
     ccall((:GetClientRect, user32), Cint, (HWND, Ptr{Cvoid}), hwnd, client)
     @atomic inbox.framebuffer = _pack_size(client[][3], client[][4])
-    ccall((:ShowWindow, user32), Cint, (HWND, Cint), hwnd, 1)
+    # Maximizing sends WM_SIZE with the new size; the size it was made with
+    # is the one it goes back to.
+    ccall((:ShowWindow, user32), Cint, (HWND, Cint), hwnd, request.maximized ? 3 : 1)  # SW_MAXIMIZE, SW_SHOWNORMAL
     # Showing the window normally gives it the keyboard (WM_SETFOCUS), but
     # Windows does not let a program that is not in front take it.
     window.focused || _post!(inbox, EventTags.focus; state = false)

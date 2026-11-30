@@ -486,6 +486,15 @@ function _create_window!(backend::X11Backend, platform::Platform, request::Reque
     ccall((:XChangeProperty, libX11), Cint,
           (Ptr{Cvoid}, XID, XAtom, XAtom, Cint, Cint, Ptr{UInt8}, Cint),
           display, id, 67, 31, 8, 0, class, sizeof(class))
+    if request.maximized
+        # Window managers take up the state a window has when it is mapped.
+        # The size it was made with is the one it goes back to.
+        states = Culong[_x11_atom(display, "_NET_WM_STATE_MAXIMIZED_VERT"),
+                        _x11_atom(display, "_NET_WM_STATE_MAXIMIZED_HORZ")]
+        ccall((:XChangeProperty, libX11), Cint,
+              (Ptr{Cvoid}, XID, XAtom, XAtom, Cint, Cint, Ptr{Culong}, Cint),
+              display, id, backend.net_wm_state, 4, 32, 0, states, length(states))  # ATOM is atom 4
+    end
 
     inbox = request.inbox::Inbox
     @atomic inbox.framebuffer = _pack_size(width, height)
