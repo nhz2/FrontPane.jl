@@ -12,7 +12,7 @@
     @test_throws ArgumentError push_clip!(window, PixelRect(0, 0, 1, 1))
 
     # An empty frame is the background.
-    @test begin_drawing!(window) === window
+    @test begin_drawing!(window) === nothing
     @test end_drawing!(window)
     image = screenshot(window)
     @test size(image) == (20, 40)
@@ -165,7 +165,7 @@ end
     # One element is one pixel, placed by its row and column.
     picture = [red green blue; white black RGBA{N0f8}(0.2, 0.4, 0.6, 1)]
     begin_drawing!(window)
-    @test draw_image!(window, picture, 5, 3) === window
+    @test draw_image!(window, picture, 5, 3) === nothing
     picture .= white                                     # it was copied
     end_drawing!(window)
     shot = screenshot(window)

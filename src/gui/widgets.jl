@@ -325,7 +325,7 @@ function push_overlay!(window::Window)
     push!(gui.saved_clip_counts, length(window.clips))
     append!(gui.saved_clips, window.clips)
     empty!(window.clips)
-    return window
+    return
 end
 
 """
@@ -346,7 +346,7 @@ function pop_overlay!(window::Window)
     start = length(gui.saved_clips) - pop!(gui.saved_clip_counts)
     append!(window.clips, @view gui.saved_clips[start + 1:end])
     resize!(gui.saved_clips, start)
-    return window
+    return
 end
 
 # Note that `rect` belongs to the widget `id` (NO_ID for none), in the layer
@@ -663,7 +663,7 @@ function block_mouse!(window::Window, rect::Rect)
     rect = pixel_rect(window, rect)
     window.gui.used = true
     _add_region!(window.gui, NO_ID, _visible(window, rect))
-    return window
+    return
 end
 
 """
@@ -946,5 +946,6 @@ function background!(window::Window, rect::Rect; color::Colorant = window.gui.st
     _check_drawing(window)
     pixels = pixel_rect(window, rect)
     draw_rect!(window, pixels, color)
-    return block_mouse!(window, rect)
+    block_mouse!(window, rect)
+    return
 end

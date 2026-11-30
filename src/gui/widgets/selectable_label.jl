@@ -10,7 +10,7 @@ Text in `rect` that the user can select and copy, but not change: a path, a
 version number, an error message. It looks like a [`label!`](@ref), which
 takes the same keywords, with no box around it: on one line, centered
 vertically, cut off at the edges of `rect`, and aligned `:left`, `:center` or
-`:right`. Unlike a label, it needs an `ID`. Returns `window`. Line breaks in
+`:right`. Unlike a label, it needs an `ID`. Returns `nothing`. Line breaks in
 `text` are shown as spaces, and copied as they are.
 
 ```julia
@@ -47,5 +47,5 @@ function selectable_label!(window::Window, id::ID, rect::Rect, text::String;
     _, focused = _line_input!(window, id, rect, text, hovered, held; editable = false, align)
     _draw_line!(window, rect, text, focused; editable = false,
                 color = convert(RGBA{Float32}, color), align)
-    return window
+    return
 end

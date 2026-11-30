@@ -89,5 +89,5 @@ function draw_rect!(window::Window, rect::PixelRect, color::Colorant; radius::Re
     shape = empty!(window.gui.shape)
     _rounded_rect!(shape, window.gui.atlas, rect, radius, convert(RGBA{Float32}, color))
     draw_tri!(window, shape)
-    return window
+    return
 end

@@ -61,7 +61,7 @@ end
     feed_close!(window)
     @test should_close(window) === true       # at once, before the event is polled
     poll_events!(window)
-    @test should_close!(window, false) === window   # the application may decline
+    @test should_close!(window, false) === nothing   # the application may decline
     @test should_close(window) === false
     feed_close!(window)
     @test should_close(window) && fetch(Threads.@spawn should_close(window))
@@ -299,7 +299,7 @@ end
     @test window.cursor === Cursors.arrow && window.text_input === nothing
     @test instances(Cursor) === (Cursors.arrow, Cursors.text, Cursors.hand, Cursors.crosshair,
                                  Cursors.resize_horizontal, Cursors.resize_vertical)
-    @test set_cursor!(window, Cursors.text) === window
+    @test set_cursor!(window, Cursors.text) === nothing
     @test window.cursor === Cursors.text && window.inbox.cursor === Cursors.text
     @test @atomic window.inbox.requests_pending
     # Setting what is already set asks nothing of the platform.
@@ -312,7 +312,7 @@ end
     end
 
     caret = PixelRect(10, 12, 1, 16)
-    @test start_text_input!(window, caret) === window
+    @test start_text_input!(window, caret) === nothing
     @test window.text_input === caret
     @test window.inbox.text_input && window.inbox.text_caret == (10, 12, 1, 16)
     @atomic window.inbox.requests_pending = false
@@ -320,7 +320,7 @@ end
     @test !(@atomic window.inbox.requests_pending)
     start_text_input!(window, PixelRect(18, 12, 1, 16))    # the caret moved
     @test (@atomic window.inbox.requests_pending) && window.inbox.text_caret[1] == 18
-    @test stop_text_input!(window) === window
+    @test stop_text_input!(window) === nothing
     @test window.text_input === nothing && !window.inbox.text_input
     stop_text_input!(window)                          # stopping twice is fine
 

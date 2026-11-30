@@ -28,7 +28,7 @@ placed(window, x, y, size::Tuple) = placed(window, x, y, size...)
 @testset "shapes" begin
     window = headless(size = (60, 40))
     begin_drawing!(window)
-    @test draw_rect!(window, PixelRect(10, 10, 40, 20), colorant"white"; radius = 8) === window
+    @test draw_rect!(window, PixelRect(10, 10, 40, 20), colorant"white"; radius = 8) === nothing
     draw_rect!(window, PixelRect(2.4, 2.6, 4, 4), colorant"red")       # no radius, snapped to pixels
     end_drawing!(window)
     image = screenshot(window)
@@ -225,6 +225,20 @@ end
     spaced = screenshot(window)
     gui_frame(() -> label!(window, rect, "H\ng"; color = black, align = :center), window)
     @test screenshot(window) == spaced
+    close(window)
+end
+
+@testset "widgets with nothing to report return nothing" begin
+    window = headless(size = (120, 40))
+    rect = placed(window, 10, 10, 100, 20)
+    begin_drawing!(window)
+    @test background!(window, rect) === nothing
+    @test block_mouse!(window, rect) === nothing
+    @test label!(window, rect, "Hi") === nothing
+    @test selectable_label!(window, ID(1), rect, "Hi") === nothing
+    @test push_overlay!(window) === nothing
+    @test pop_overlay!(window) === nothing
+    end_drawing!(window)
     close(window)
 end
 
@@ -728,7 +742,7 @@ end
     # Files on the clipboard: absolute paths, and as text for those who only take text.
     @test isempty(get_clipboard_paths(window))
     copied = [abspath("a file.txt"), abspath("dir")]
-    @test set_clipboard_paths!(window, ["a file.txt", SubString("dir/", 1, 3)]) === window
+    @test set_clipboard_paths!(window, ["a file.txt", SubString("dir/", 1, 3)]) === nothing
     @test get_clipboard_paths(other) == copied && get_clipboard(other) == join(copied, '\n')
     push!(get_clipboard_paths(window), "mine")              # a copy: not the clipboard's own
     @test get_clipboard_paths(window) == copied
@@ -830,7 +844,7 @@ end
         feed_button!(window, modifier, false)
     end
     selected() = (gui = window.gui; String(collect(text)[min(gui.anchor, gui.caret) + 1:max(gui.anchor, gui.caret)]))
-    @test draw() === window && !wants_keyboard(window)
+    @test draw() === nothing && !wants_keyboard(window)
     feed_mouse_position!(window, x, y)
     draw()
     @test window.cursor === Cursors.text
@@ -1021,7 +1035,7 @@ end
     empty!(hits)
     covered() = gui_frame(window) do
         button!(window, ID(1), placed(window, 20, 20, 100, 40), "Below") && push!(hits, :below)
-        @test block_mouse!(window, placed(window, 80, 10, 150, 100)) === window
+        @test block_mouse!(window, placed(window, 80, 10, 150, 100)) === nothing
         button!(window, ID(2), placed(window, 160, 30, 60, 30), "On top") && push!(hits, :on_top)
     end
     covered()

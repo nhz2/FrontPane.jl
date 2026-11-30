@@ -637,7 +637,7 @@ function wait_events!(window::Window, deadline::Integer = typemax(Int64))
 end
 
 """
-    sleep_until(window, deadline) -> window
+    sleep_until(window, deadline)
 
 Wait until the window's clock reaches `deadline`, in nanoseconds (see
 [`Window`](@ref)), whatever happens meanwhile. Events that arrive are kept for
@@ -657,7 +657,7 @@ function sleep_until(window::Window, deadline::Integer)
         window.handle == C_NULL || _pump_inline(window.inbox)
         _wait_once(window, Int64(deadline)) || break
     end
-    return window
+    return
 end
 
 # Wait until something wakes the window (an event, fed time, closing), or its
@@ -712,7 +712,7 @@ unsaved changes.
 function should_close!(window::Window, value::Bool)
     @atomic window.inbox.should_close = value
     value && _wake(window.inbox)           # a task waiting for the window stops
-    return window
+    return
 end
 
 """
@@ -952,7 +952,7 @@ function _post_requests!(window::Window)
 end
 
 """
-    lock_mouse!(window, locked::Bool) -> window
+    lock_mouse!(window, locked::Bool)
 
 Lock the mouse to the window, or let it go. While it is locked, the pointer is
 hidden and stays where it is, and moving the mouse reports how far it moved
@@ -982,7 +982,7 @@ A headless window is locked at once while it has the keyboard; see
 """
 function lock_mouse!(window::Window, locked::Bool)
     _check_open(window)
-    locked == window.mouse_locked && return window
+    locked == window.mouse_locked && return
     window.mouse_locked = locked
     inbox = window.inbox
     lock(inbox.lock)
@@ -1002,7 +1002,7 @@ function lock_mouse!(window::Window, locked::Bool)
         @atomic inbox.requests_pending = true
         _wake_platform()
     end
-    return window
+    return
 end
 
 """
@@ -1027,7 +1027,7 @@ function set_cursor!(window::Window, cursor::Cursor)
     else
         _apply_cursor!(window, cursor)
     end
-    return window
+    return
 end
 
 function _apply_cursor!(window::Window, cursor::Cursor)
@@ -1070,7 +1070,7 @@ function start_text_input!(window::Window, caret::PixelRect)
         window.text_input = caret
         _post_requests!(window)
     end
-    return window
+    return
 end
 
 """
@@ -1085,7 +1085,7 @@ function stop_text_input!(window::Window)
         window.text_input = nothing
         _post_requests!(window)
     end
-    return window
+    return
 end
 
 # A headless window has no operating system to share a clipboard with; these
@@ -1126,7 +1126,7 @@ function set_clipboard!(window::Window, text::String)
     else
         _request(_platform(), :set_clipboard; title = text)
     end
-    return window
+    return
 end
 
 """
@@ -1163,7 +1163,7 @@ function set_clipboard_paths!(window::Window, paths::AbstractVector{<:AbstractSt
     _check_open(window)
     absolute = String[abspath(path) for path in paths]
     any(path -> '\0' in path, absolute) && throw(ArgumentError("a path cannot have a NUL character in it"))
-    isempty(absolute) && return set_clipboard!(window, "")
+    isempty(absolute) && (set_clipboard!(window, ""); return)
     # Not as text if that would not be text: a path need not be UTF-8.
     text = something(_lines_as_text(absolute), "")
     if window.handle == C_NULL
@@ -1171,14 +1171,14 @@ function set_clipboard_paths!(window::Window, paths::AbstractVector{<:AbstractSt
     else
         _request(_platform(), :set_clipboard_paths; title = text, paths = absolute)
     end
-    return window
+    return
 end
 
 # ---------------------------------------------------------------------------
 # Drawing.
 
 """
-    begin_drawing!(window) -> window
+    begin_drawing!(window)
 
 Start a new frame. Any frame that was started and not finished with
 [`end_drawing!`](@ref) or [`submit_commands!`](@ref) is discarded.
@@ -1214,7 +1214,7 @@ function begin_drawing!(window::Window)
     window.dt, window.time = now - window.time, now
     window.drawing = true
     _begin_gui_frame!(window)
-    return window
+    return
 end
 
 _check_drawing(window::Window) = window.drawing || throw(ArgumentError(
@@ -1333,7 +1333,7 @@ function push_clip!(window::Window, rect::PixelRect)
     x1 = edge(rect.x + rect.width, x0, x + width)
     y1 = edge(rect.y + rect.height, y0, y + height)
     push!(window.clips, (x0, y0, x1 - x0, y1 - y0))
-    return window
+    return
 end
 
 """
@@ -1345,7 +1345,7 @@ function pop_clip!(window::Window)
     _check_drawing(window)
     isempty(window.clips) && throw(ArgumentError("`pop_clip!` without a matching `push_clip!`"))
     pop!(window.clips)
-    return window
+    return
 end
 
 # Extend the last batch or start a new one for `count` vertices about to be
@@ -1381,7 +1381,7 @@ Colors are blended in linear light and interpolated across the triangle.
 function draw_tri!(window::Window, a::Vertex, b::Vertex, c::Vertex)
     _check_drawing(window)
     _reserve_batch!(window, 3) && push!(window.vertices, a, b, c)
-    return window
+    return
 end
 
 draw_tri!(window::Window, vertices::NTuple{3,Vertex}) = draw_tri!(window, vertices...)
@@ -1390,9 +1390,9 @@ function draw_tri!(window::Window, vertices::Union{AbstractVector{Vertex},Tuple{
     _check_drawing(window)
     length(vertices) % 3 == 0 || throw(ArgumentError(
         "the number of vertices must be a multiple of 3, got $(length(vertices))"))
-    isempty(vertices) && return window
+    isempty(vertices) && return
     _reserve_batch!(window, length(vertices)) && append!(window.vertices, vertices)
-    return window
+    return
 end
 
 _channel(x::Real) = isnan(x) ? 0x00 : round(UInt8, 255 * clamp(Float32(x), 0.0f0, 1.0f0))
@@ -1461,11 +1461,11 @@ function draw_image!(window::Window, image::AbstractMatrix{<:Colorant}, x::Real,
                      opacity::Real = 1)
     _check_drawing(window)
     height, width = size(image)
-    (width == 0 || height == 0) && return window
+    (width == 0 || height == 0) && return
     limit = window.max_texture_size
     max(width, height) <= limit || throw(ArgumentError(
         "the image is $(width)×$(height) but the graphics device supports at most $limit pixels per side"))
-    _reserve_batch!(window, 6; texture = IMAGES_TEXTURE, mode = STRAIGHT_MODE) || return window     # clipped away entirely
+    _reserve_batch!(window, 6; texture = IMAGES_TEXTURE, mode = STRAIGHT_MODE) || return     # clipped away entirely
     push!(window.frame_images, FrameImage(length(window.image_bytes), width, height,
                                           length(window.vertices)))
     _append_rgba!(window.image_bytes, image)
@@ -1477,7 +1477,7 @@ function draw_image!(window::Window, image::AbstractMatrix{<:Colorant}, x::Real,
     a, b = Vertex(left, top, 0, 0, color), Vertex(right, top, width, 0, color)
     c, d = Vertex(right, bottom, width, height, color), Vertex(left, bottom, 0, height, color)
     push!(window.vertices, a, b, c, a, c, d)
-    return window
+    return
 end
 
 """
@@ -1509,10 +1509,10 @@ function draw_texture!(window::Window, texture::GPUTexture, rect::PixelRect;
     _check_drawing(window)
     texture.open || throw(ArgumentError("the texture is closed"))
     texture.graphics === window.graphics || throw(ArgumentError("the texture belongs to another window"))
-    (rect.width > 0 && rect.height > 0) || return window
+    (rect.width > 0 && rect.height > 0) || return
     # What was drawn to a texture has its alpha multiplied into its colors.
     mode = texture.target ? PREMULTIPLIED_MODE : STRAIGHT_MODE
-    _reserve_batch!(window, 6; texture = Int32(texture.index), mode) || return window   # clipped away entirely
+    _reserve_batch!(window, 6; texture = Int32(texture.index), mode) || return   # clipped away entirely
     left, top, right, bottom = rect.x, rect.y, rect.x + rect.width, rect.y + rect.height
     # The texture coordinates of a texture of the application's own run from 0 to 1.
     u0, v0 = crop.x / texture.width, crop.y / texture.height
@@ -1521,7 +1521,7 @@ function draw_texture!(window::Window, texture::GPUTexture, rect::PixelRect;
     a, b = Vertex(left, top, u0, v0, color), Vertex(right, top, u1, v0, color)
     c, d = Vertex(right, bottom, u1, v1, color), Vertex(left, bottom, u0, v1, color)
     push!(window.vertices, a, b, c, a, c, d)
-    return window
+    return
 end
 
 # Give each of the frame's images a place in the texture they share, filling
