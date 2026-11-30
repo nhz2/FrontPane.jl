@@ -16,8 +16,9 @@ From an API review, roughly in order of how much they matter before a release.
   - [x] `feed_drag!(window)` → `feed_drag_end!(window)`, like
     `EventTags.drag_end`.
   - [x] `default_font()` → the constant `JULIAMONO`, like `DEJAVU_SANS`.
-  - [ ] `get_clipboard` / `set_clipboard!` → `clipboard` / `clipboard!`?
-  - [ ] `fit_text` (relative) vs `measure_text` (pixels).
+  - [x] `fit_text` → `text_box(window, text; padding = 0) -> Rect`, and
+    `measure_ink(font, text; size) -> PixelRect` / `ink_box(window, text) -> Rect`
+    for the glyphs' own box.
 - [ ] **`draw_image!` placement.** A matrix goes at `(x, y)`, unscaled; a
   `GPUTexture` into a `PixelRect`. Accept a `PixelRect` for both.
 - [ ] **Shared mutable empties.** `event.paths` of non-drop events is the global

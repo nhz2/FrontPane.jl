@@ -115,8 +115,9 @@ function interface!(app::App)
     # Text does not shrink with the window: rows are at least a line of text
     # high, and the names get the width of the longest one. Places are
     # fractions of the window's width and height.
-    height, gap = max(0.045, fit_text(window, "")[2]), 0.012
-    names = fit_text(window, "Distance"; padding = 0)[1]
+    padding = window.gui.style.padding
+    height, gap = max(0.045, text_box(window, ""; padding).height), 0.012
+    names = text_box(window, "Distance").width
     panel = Rect(PANEL.x, PANEL.y, PANEL.width, 5 * height + 4 * gap + 0.03)
     background!(window, panel)                  # also keeps clicks on it from the scene
     rows = Rows(inset(panel, 0.012, 0.015), height; gap)

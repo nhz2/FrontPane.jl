@@ -96,6 +96,7 @@ end_drawing!(window)
 |---|---|
 | `draw_text!(window, text, x, y; size, color, font)` | Draw text with its top-left corner at `(x, y)`. Returns its `(width, height)`. |
 | `measure_text(font, text; size)` | The same `(width, height)` without drawing, and without a window. |
+| `measure_ink(font, text; size)` | The `PixelRect` the glyphs actually cover, relative to where the text is drawn. |
 | `font_metrics(font, size)` | `ascent`, `descent` and `line_height` in pixels. |
 | `JULIAMONO` | JuliaMono, a monospaced font that also covers Greek, Cyrillic and many math symbols. |
 | `DEJAVU_SANS` | DejaVu Sans, a proportional font with the same coverage, also bundled. |
@@ -344,12 +345,14 @@ another height, for anything you draw yourself.
 **Text keeps its size.** Rectangles follow the window, but text is always
 `style.font_size` (times `window.scale`), so that it stays readable. In a small
 window a rectangle can become too small for its text, which is then cut off.
-`fit_text(window, text)` returns the `(width, height)` a text needs, in the
-same relative units, so that a rectangle can be made to fit:
+`text_box(window, text; padding = 0)` returns the room a text needs as a
+`Rect` at `(0, 0)`, in the same relative units, so that a rectangle can be made
+to fit, and `ink_box(window, text)` the part its glyphs actually cover:
 
 ```julia
-row_height = max(0.05, fit_text(window, "")[2])           # never lower than a line of text
-width, height = fit_text(window, "Reset view")            # a button the size of its label
+padding = window.gui.style.padding                         # what buttons leave around text
+row_height = max(0.05, text_box(window, ""; padding).height)   # never lower than a line of text
+label = text_box(window, "Reset view"; padding)            # a button the size of its label
 ```
 
 **Pixels when you want them.** `relative_rect(window, rect)` converts a

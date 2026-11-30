@@ -1,7 +1,7 @@
 # `scroll!`: content of any height in a fixed area, with a bar to move through it.
 
 # Rows one line of widget text high, with a little room between them.
-_scroll_row_height(window::Window) = fit_text(window, "")[2]
+_scroll_row_height(window::Window) = text_box(window, ""; padding = window.gui.style.padding).height
 _scroll_row_gap(window::Window) = _px(window, 2) / max(window.size[2], 1)
 
 # The thumb of a bar for content `content` high, `view` of which can be seen,

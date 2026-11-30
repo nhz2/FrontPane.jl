@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- `fit_text(window, text)` is now `text_box(window, text)`, which returns a
+  `Rect` at `(0, 0)` instead of a `(width, height)` tuple, and whose
+  `padding` is 0 unless given: pass `padding = window.gui.style.padding` for
+  the old default.
 - `default_font()` is now the constant `JULIAMONO`, like `DEJAVU_SANS`.
 - `feed_drag!(window)`, with no place, is now `feed_drag_end!(window)`, as
   the event is `EventTags.drag_end`.
@@ -124,6 +128,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- `measure_ink(font, text; size) -> PixelRect` and `ink_box(window, text) -> Rect`:
+  the box the glyphs of a text actually cover, relative to where it is drawn,
+  for centering text by how it looks or framing it tightly.
 - `get_clipboard_paths(window)` and `set_clipboard_paths!(window, paths)`:
   files and folders on the clipboard, as a file manager copies and pastes
   them, on Windows, macOS, X11 and Wayland.

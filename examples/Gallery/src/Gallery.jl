@@ -137,7 +137,7 @@ end
 # --- Layout. Widgets are placed in fractions of the window's width and height.
 
 # Text does not shrink with the window, so a row is at least as high as a line of text.
-row_height(window::Window) = max(0.05, fit_text(window, "")[2])
+row_height(window::Window) = max(0.05, text_box(window, ""; padding = window.gui.style.padding).height)
 
 # A row split into a name on the left and the place for a control. Returns
 # the place and the name, which the control is given too, for screen readers.
@@ -167,9 +167,9 @@ function widgets_page!(app::App, at)
     rows = Rows(at.left, row_height(window); gap = 0.012)
     label!(window, row!(rows), "Every kind of widget. Tab and Shift+Tab move between them."; color = window.gui.style.dim_text)
 
-    # A button as wide as its text, sized with `fit_text`, and a label next to it.
+    # A button as wide as its text, sized with `text_box`, and a label next to it.
     row = row!(rows)
-    width = fit_text(window, "Click me")[1]
+    width = text_box(window, "Click me"; padding = window.gui.style.padding).width
     button, rest = cut_left(row, width; gap = 0.01)
     button!(window, ID(1, 1), button, "Click me") && (state.clicks += 1)
     label!(window, rest, "clicked $(state.clicks) times")

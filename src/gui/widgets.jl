@@ -492,36 +492,48 @@ function relative_rect(window::Window, rect::PixelRect)
 end
 
 """
-    fit_text(window, text; padding = window.gui.style.padding) -> (width, height)
+    text_box(window, text; padding = 0) -> Rect
 
-The size of a rectangle that just fits `text` as widgets draw it, in the
-relative coordinates widgets use: fractions of the window's width and height.
+The room `text` takes up as widgets draw it, as a [`Rect`](@ref) at `(0, 0)`:
+the width is how far the pen moves, rounded up to whole pixels, and the
+height is one line of the widgets' font, whatever the text. Line height
+alone is `text_box(window, "").height`.
 
-Text in widgets has a fixed size (`style.font_size`), while rectangles that
-are fractions of the window shrink with it. Use this to give a widget at least
-the room its text needs, or to size it by its text altogether:
+Text in widgets has a fixed size (`style.font_size` times `window.scale`),
+while rectangles that are fractions of the window shrink with it. Use this to
+give a widget at least the room its text needs, or to size it by its text:
 
 ```julia
-width, height = fit_text(window, "Reset view")
-button!(window, ID(1), Rect(0.02, 0.02, width, height), "Reset view")
+padding = window.gui.style.padding
+box = text_box(window, "Reset view"; padding)          # a button the size of its label
+button!(window, ID(1), Rect(0.02, 0.02, box.width, box.height), "Reset view")
 
-row = max(0.05, fit_text(window, "")[2])        # rows that are never too low for text
+row = max(0.05, text_box(window, ""; padding).height)  # rows never too low for text
 ```
 
-`padding` is the room left on each side of the text, in the units of the
-style (multiplied by `window.scale`); the default suits buttons and text
-fields, and `padding = 0` gives the size of the text alone, for a label. The
-height is that of one line, whatever the text.
+`padding` is room added on each side, in the units of the style (multiplied
+by `window.scale`); `window.gui.style.padding` is what buttons and text fields
+leave around their text. For the box the glyphs themselves cover, see
+[`ink_box`](@ref).
 """
-function fit_text(window::Window, text::String;
-                  padding::Real = window.gui.style.padding)
+function text_box(window::Window, text::String; padding::Real = 0)
     size = _font_px(window)
     room = 2 * _px(window, padding)
     width = ceil(measure_text(window.gui.font, text; size)[1]) + room
     height = ceil(font_metrics(window.gui.font, size).line_height) + room
-    window_width, window_height = max.(window.size, 1)
-    return width / window_width, height / window_height
+    return relative_rect(window, PixelRect(0, 0, width, height))
 end
+
+"""
+    ink_box(window, text) -> Rect
+
+The rectangle the glyphs of `text` cover as widgets draw it, relative to the
+text's top-left corner, in fractions of the window: what
+[`measure_ink`](@ref) gives in pixels for the widgets' font and text size,
+as a [`Rect`](@ref). See that for what it holds.
+"""
+ink_box(window::Window, text::String) =
+    relative_rect(window, measure_ink(window.gui.font, text; size = _font_px(window)))
 
 # The modifier that goes with C, X, V and A for the clipboard, and the one that
 # makes the arrow keys move by words, both of which differ on macOS.

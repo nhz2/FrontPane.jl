@@ -37,7 +37,7 @@ A font is plain data: it holds no resources, needs no closing, and can be
 shared between windows and tasks. Making one reads and checks the whole file,
 so make each font once and keep it, rather than making it every frame.
 
-See also [`JULIAMONO`](@ref), [`DEJAVU_SANS`](@ref), [`font_metrics`](@ref),
+See also [`JULIAMONO`](@ref), [`DEJAVU_SANS`](@ref), [`font_metrics`](@ref), [`measure_ink`](@ref),
 [`font_size_key`](@ref), [`measure_text`](@ref), [`layout_text`](@ref),
 [`text_pens!`](@ref), [`islinebreak`](@ref), [`GlyphBitmaps`](@ref), [`render_glyphs!`](@ref).
 """
@@ -142,6 +142,34 @@ counted from the start of the text. Other control characters take no room.
 function measure_text(font::Font, text::String; size::Real)
     width = layout_text(Returns(nothing), Returns(nothing), font, text, font_size_key(size))
     return width, font_metrics(font, size).line_height
+end
+
+"""
+    measure_ink(font::Font, text::String; size::Real) -> PixelRect
+
+The rectangle the glyphs of `text` cover when drawn with [`draw_text!`](@ref)
+in `font` at `size` pixels, relative to the text's top-left corner: drawn at
+whole pixels `(x, y)`, the ink is within `x + box.x` to
+`x + box.x + box.width`, and likewise down from `y`. Unlike
+[`measure_text`](@ref), this depends on the characters: it is usually shorter
+than the line, starts a little right of the pen, and reaches below the
+baseline for letters such as 'g'. Text with no ink, such as `""` or spaces,
+gives `PixelRect(0, 0, 0, 0)`.
+
+Use it to center text by how it looks rather than by its line, or to fit a
+frame tightly around it. All four values are whole pixels.
+"""
+function measure_ink(font::Font, text::String; size::Real)
+    left = top = typemax(Int)
+    right = bottom = typemin(Int)
+    ascent = Int(font_metrics(font, size).ascent)
+    layout_text(Returns(nothing), font, text, font_size_key(size)) do _, _, x, y, w, h
+        left, right = min(left, x), max(right, x + w)
+        top, bottom = min(top, ascent - y), max(bottom, ascent - y + h)
+        return
+    end
+    left > right && return PixelRect(0, 0, 0, 0)
+    return PixelRect(left, top, right - left, bottom - top)
 end
 
 """

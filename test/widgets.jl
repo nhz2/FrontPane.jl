@@ -174,24 +174,29 @@ end
     thirds = [pixel_rect(window, row) for row in split_rows(Rect(0, 0, 1, 1), 3)]
     @test all(thirds[i].y + thirds[i].height == thirds[i + 1].y for i in 1:2) && thirds[3].y + thirds[3].height == 37
 
-    # Text keeps its size; `fit_text` says how much room it needs, in the same
+    # Text keeps its size; `text_box` says how much room it needs, in the same
     # relative units, so a rectangle can be made to fit.
-    width, height = fit_text(window, "Reset view")
+    tight = text_box(window, "Reset view")
     text_width, _ = measure_text(window.gui.font, "Reset view"; size = 14)
     line = font_metrics(window.gui.font, 14).line_height
+    @test tight isa Rect && tight.x == tight.y == 0
+    @test tight.width * 101 ≈ ceil(text_width) && tight.height * 37 ≈ ceil(line)
+    padded = text_box(window, "Reset view"; padding = window.gui.style.padding)
+    width, height = padded.width, padded.height
     @test width * 101 ≈ ceil(text_width) + 12 && height * 37 ≈ ceil(line) + 12
-    tight = fit_text(window, "Reset view"; padding = 0)
-    @test tight[1] * 101 ≈ ceil(text_width) && tight[2] * 37 ≈ ceil(line)
-    @test fit_text(window, "")[2] == height && fit_text(window, "a\nb")[2] == height
+    @test text_box(window, "").height == tight.height == text_box(window, "a\nb").height
+    @test text_box(window, "").width == 0
     black_text() = gui_frame(window) do
-        label!(window, Rect(0.02, 0.02, tight...), "Reset view"; color = colorant"black")
+        label!(window, Rect(0.02, 0.02, tight.width, tight.height), "Reset view"; color = colorant"black")
     end
     black_text()
     image = screenshot(window)
     ink = findall(vec(any(image .!= paper; dims = 1)))
     @test first(ink) >= 2 && last(ink) <= 2 + ceil(text_width) + 1      # all of it shows
     bigger = headless(size = (808, 37))
-    @test fit_text(bigger, "Reset view")[1] ≈ width / 8                 # same pixels, smaller fraction
+    @test text_box(bigger, "Reset view"; padding = 6).width ≈ width / 8   # same pixels, smaller fraction
+    @test ink_box(window, "Reset view") ==
+          relative_rect(window, measure_ink(window.gui.font, "Reset view"; size = 14))
     close(bigger)
     close(window)
 end

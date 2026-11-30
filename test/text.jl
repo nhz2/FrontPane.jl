@@ -43,6 +43,15 @@ end
     @test count(==(INK), image) > 50                    # solid strokes reach full coverage
     @test last(rows) > 20 + metrics.ascent              # the "g" descends below the baseline
 
+    # `measure_ink` is where the ink is, relative to where the text was drawn.
+    box = measure_ink(JULIAMONO, "Hxg"; size = 24)
+    @test box isa PixelRect && all(isinteger, (box.x, box.y, box.width, box.height))
+    @test (first(columns) - 1, last(columns)) == (40 + box.x, 40 + box.x + box.width)
+    @test (first(rows) - 1, last(rows)) == (20 + box.y, 20 + box.y + box.height)
+    @test box.y + box.height > metrics.ascent && box.width < width + 2
+    @test measure_ink(JULIAMONO, ""; size = 24) == measure_ink(JULIAMONO, "  \t"; size = 24) == PixelRect(0, 0, 0, 0)
+    @test measure_ink(JULIAMONO, " x"; size = 24).x > measure_ink(JULIAMONO, "x"; size = 24).x   # after the space
+
     # A string is the same pixels wherever it is drawn.
     moved = render(window -> draw_text!(window, "Hxg", 47, 31; size = 24, color = black))
     @test moved[12:80, 8:300] == image[1:69, 1:293]
