@@ -97,7 +97,7 @@ end_drawing!(window)
 | `draw_text!(window, text, x, y; size, color, font)` | Draw text with its top-left corner at `(x, y)`. Returns its `(width, height)`. |
 | `measure_text(font, text; size)` | The same `(width, height)` without drawing, and without a window. |
 | `font_metrics(font, size)` | `ascent`, `descent` and `line_height` in pixels. |
-| `default_font()` | JuliaMono, a monospaced font that also covers Greek, Cyrillic and many math symbols. |
+| `JULIAMONO` | JuliaMono, a monospaced font that also covers Greek, Cyrillic and many math symbols. |
 | `DEJAVU_SANS` | DejaVu Sans, a proportional font with the same coverage, also bundled. |
 | `Font(path; index = 0)` | Any TrueType or OpenType file, or a face of a collection (`.ttc`). |
 | `Font(fonts...)` | Fonts combined: each character is drawn with the first face that has it. |
@@ -110,7 +110,7 @@ closing and can be shared between windows and tasks. To cover characters a
 font lacks, combine it with others:
 
 ```julia
-font = Font(Font("Inter.ttf"), Font("NotoSansCJK.ttc"; index = 2), default_font())
+font = Font(Font("Inter.ttf"), Font("NotoSansCJK.ttc"; index = 2), JULIAMONO)
 ```
 
 Glyphs are rasterized by FreeType as coverage bitmaps at exactly the pixel size

@@ -24,19 +24,18 @@ function with_freetype_face(f, face)
 end
 
 @testset "the default font" begin
-    font = default_font()
-    @test default_font() === font
+    font = JULIAMONO
     @test sprint(show, font) == "Font(JuliaMono Regular)"
     face = only(font.faces)
     @test face.family == "JuliaMono" && face.style == "Regular"
     @test face.units_per_em == 2000 && face.index == 0
     # Faces are known by their bytes and index, not by the object.
-    again = Font(JULIAMONO)
+    again = Font(JULIAMONO_PATH)
     @test again == font && hash(again) == hash(font) && again.faces[1].id == face.id
     @test Font(collect(face.data)) == font
     @test Font(view(collect(face.data), :)) == font
     # The bytes are copied, so changing them afterwards changes nothing.
-    bytes = read(JULIAMONO)
+    bytes = read(JULIAMONO_PATH)
     copied = Font(bytes)
     fill!(bytes, 0x00)
     @test copied == font && copied.faces[1].data == face.data
@@ -49,11 +48,11 @@ end
     face = only(DEJAVU_SANS.faces)
     @test face.family == "DejaVu Sans" && face.style == "Book"
     @test face.units_per_em == 2048 && face.index == 0
-    @test Font(dejavu("DejaVuSans")) == DEJAVU_SANS != default_font()
+    @test Font(dejavu("DejaVuSans")) == DEJAVU_SANS != JULIAMONO
 end
 
 @testset "agrees with FreeType: $(basename(path))" for path in
-        (JULIAMONO, dejavu.(("DejaVuSans", "DejaVuSerif", "DejaVuSansMono", "DejaVuSans-Bold", "DejaVuSans-ExtraLight"))...)
+        (JULIAMONO_PATH, dejavu.(("DejaVuSans", "DejaVuSerif", "DejaVuSansMono", "DejaVuSans-Bold", "DejaVuSans-ExtraLight"))...)
     face = only(Font(path).faces)
     with_freetype_face(face) do handle
         record = unsafe_load(handle)

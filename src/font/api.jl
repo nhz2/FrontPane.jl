@@ -25,7 +25,7 @@ character is drawn with the first face that has it, so later faces fill in
 what earlier ones lack:
 
 ```julia
-font = Font(Font("Inter.ttf"), Font("NotoSansCJK.ttc"; index = 2), default_font())
+font = Font(Font("Inter.ttf"), Font("NotoSansCJK.ttc"; index = 2), JULIAMONO)
 ```
 
 Spaces, punctuation, numbers, symbols and combining marks stay in the face of
@@ -37,7 +37,7 @@ A font is plain data: it holds no resources, needs no closing, and can be
 shared between windows and tasks. Making one reads and checks the whole file,
 so make each font once and keep it, rather than making it every frame.
 
-See also [`default_font`](@ref), [`font_metrics`](@ref),
+See also [`JULIAMONO`](@ref), [`DEJAVU_SANS`](@ref), [`font_metrics`](@ref),
 [`font_size_key`](@ref), [`measure_text`](@ref), [`layout_text`](@ref),
 [`text_pens!`](@ref), [`islinebreak`](@ref), [`GlyphBitmaps`](@ref), [`render_glyphs!`](@ref).
 """
@@ -64,16 +64,6 @@ end
 
 Base.:(==)(a::FontFace, b::FontFace) = a.id == b.id
 Base.hash(face::FontFace, h::UInt) = hash(face.id, hash(FontFace, h))
-
-"""
-    default_font() -> Font
-
-The bundled JuliaMono Regular, a monospaced face that also covers Greek,
-Cyrillic and a wide range of mathematical symbols, arrows and box-drawing
-characters. This is the font a window uses unless `open_window` is given
-another. It is always the same `Font`.
-"""
-default_font() = DEFAULT_FONT
 
 """
     font_metrics(font, size) -> FontMetrics

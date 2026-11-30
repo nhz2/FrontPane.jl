@@ -15,7 +15,7 @@ From an API review, roughly in order of how much they matter before a release.
     `event.locked_motion`.
   - [x] `feed_drag!(window)` → `feed_drag_end!(window)`, like
     `EventTags.drag_end`.
-  - [ ] `default_font()` is a function, `DEJAVU_SANS` a constant: pick one.
+  - [x] `default_font()` → the constant `JULIAMONO`, like `DEJAVU_SANS`.
   - [ ] `get_clipboard` / `set_clipboard!` → `clipboard` / `clipboard!`?
   - [ ] `fit_text` (relative) vs `measure_text` (pixels).
 - [ ] **`draw_image!` placement.** A matrix goes at `(x, y)`, unscaled; a

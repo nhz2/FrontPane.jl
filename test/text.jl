@@ -18,19 +18,19 @@ end
     # A window has a default font, which can be chosen and changed.
     serif = Font(dejavu("DejaVuSerif"))
     window = headless(size = (32, 32))
-    @test window.gui.font === default_font()
+    @test window.gui.font === JULIAMONO
     close(window)
     window = headless(size = (32, 32), font = serif)
     @test window.gui.font === serif
-    window.gui.font = default_font()
-    @test window.gui.font === default_font()
+    window.gui.font = JULIAMONO
+    @test window.gui.font === JULIAMONO
     close(window)
 end
 
 @testset "drawing text" begin
     black = colorant"black"
-    width, height = measure_text(default_font(), "Hxg"; size = 24)
-    metrics = font_metrics(default_font(), 24)
+    width, height = measure_text(JULIAMONO, "Hxg"; size = 24)
+    metrics = font_metrics(JULIAMONO, 24)
     image = render() do window
         @test draw_text!(window, "Hxg", 40, 20; size = 24, color = black) == (width, height)
     end
@@ -57,8 +57,8 @@ end
     spaced = render(window -> draw_text!(window, "H H", 40, 5; size = 24, color = black))
     @test render() do window
         @test draw_text!(window, "H\r\nH", 40, 5; size = 24, color = black) ==
-              measure_text(default_font(), "H\r\nH"; size = 24) ==
-              (measure_text(default_font(), "H H"; size = 24)[1], metrics.line_height)
+              measure_text(JULIAMONO, "H\r\nH"; size = 24) ==
+              (measure_text(JULIAMONO, "H H"; size = 24)[1], metrics.line_height)
     end == spaced
 
     # The font can be given per call or set on the window.
@@ -68,7 +68,7 @@ end
     @test render(window -> draw_text!(window, "Hxg", 40, 20; size = 24, color = black);
                  font = serif) == serif_image
     @test render(window -> draw_text!(window, "Hxg", 40, 20; size = 24, color = black,
-                                      font = Font(read(JULIAMONO)))) == image
+                                      font = Font(read(JULIAMONO_PATH)))) == image
 
     # A character from a later face is drawn as that face draws it.
     light = Font(dejavu("DejaVuSans-ExtraLight"))
@@ -149,9 +149,9 @@ end
         return length(atlas.glyphs)
     end
     count_before = length(atlas.glyphs)
-    @test draw_abc(Font(JULIAMONO)) == count_before
+    @test draw_abc(Font(JULIAMONO_PATH)) == count_before
     @test draw_abc(Font(dejavu("DejaVuSerif"))) == count_before + 3
-    @test draw_abc(Font(Font(dejavu("DejaVuSerif")), default_font())) == count_before + 3
+    @test draw_abc(Font(Font(dejavu("DejaVuSerif")), JULIAMONO)) == count_before + 3
 
     # An image added to the texture can be drawn in the same frame as text.
     block = append_texture!(window, fill(0xff, 4, 4))

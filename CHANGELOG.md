@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- `default_font()` is now the constant `JULIAMONO`, like `DEJAVU_SANS`.
 - `feed_drag!(window)`, with no place, is now `feed_drag_end!(window)`, as
   the event is `EventTags.drag_end`.
 - The mouse functions say whether they are about the pointer's position or

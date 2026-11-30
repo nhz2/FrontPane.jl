@@ -233,7 +233,7 @@ closes it for you.
   [`should_close`](@ref) turns `true`, so that the application's loop ends.
   For running an application's `main` in a test: `nothing` is no limit.
 - `background = colorant"black"`: the color each frame is cleared to.
-- `font = default_font()`: the [`Font`](@ref) that [`draw_text!`](@ref) uses
+- `font = JULIAMONO`: the [`Font`](@ref) that [`draw_text!`](@ref) uses
   when it is not given one.
 - `validation = false`: enable the Vulkan validation layers, if installed,
   and log their messages: errors with `@error "Vulkan validation"`, the rest
@@ -306,7 +306,7 @@ function open_window(; title::String = "FrontPane",
                      software::Bool = something(SOFTWARE[], false),
                      frame_limit::Union{Nothing,Integer} = FRAME_LIMIT[],
                      background::Colorant = RGBA{Float32}(0, 0, 0, 1),
-                     font::Font = default_font(),
+                     font::Font = JULIAMONO,
                      validation::Bool = false,
                      device_extensions::AbstractVector{String} = String[],
                      device_features = (),

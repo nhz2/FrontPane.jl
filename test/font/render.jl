@@ -5,7 +5,7 @@ using FrontPane: GlyphBitmaps, render_glyphs!
 glyphs_of(font, text) = UInt32[FrontPane._glyph_index(font.faces[1].charmap, UInt32(c)) for c in text]
 
 @testset "rendering glyphs" begin
-    font = default_font()
+    font = JULIAMONO
     face = font.faces[1]
     glyphs = glyphs_of(font, "Hxg ")
     out = render_glyphs!(GlyphBitmaps(), face, Int32(24 * 64), glyphs)
@@ -44,7 +44,7 @@ end
 
 @testset "layout gives the bitmaps' boxes" begin
     text = string("Hxg ÅÉij,;@(Ǆ)", 'e', Char(0x0301), Char(0x03bb), Char(0x0307), Char(0x4e2d))
-    for path in (JULIAMONO, dejavu.(("DejaVuSans", "DejaVuSerif-Italic", "DejaVuSansMono-Bold", "DejaVuSans-ExtraLight"))...)
+    for path in (JULIAMONO_PATH, dejavu.(("DejaVuSans", "DejaVuSerif-Italic", "DejaVuSansMono-Bold", "DejaVuSans-ExtraLight"))...)
         font = Font(path)
         face = font.faces[1]
         for size in (6, 9.5, 11, 12.5, 16, 23.75, 48, 200)
