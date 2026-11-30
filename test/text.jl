@@ -57,6 +57,15 @@ end
     @test moved[12:80, 8:300] == image[1:69, 1:293]
     @test render(window -> draw_text!(window, "Hxg", 40.3, 20.2; size = 24, color = black)) == image
 
+    # A frame dropped after `begin_commands!` took the glyphs' upload with it;
+    # the next frame uploads them again.
+    @test render() do window
+        draw_text!(window, "Hxg", 40, 20; size = 24, color = black)
+        @test begin_commands!(window) !== nothing
+        begin_drawing!(window)
+        draw_text!(window, "Hxg", 40, 20; size = 24, color = black)
+    end == image
+
     # Color and partial coverage: red text on white never gains green or blue.
     red = render(window -> draw_text!(window, "Hxg", 40, 20; size = 24, color = colorant"red"))
     @test all(pixel -> pixel.r == 1 && pixel.g == pixel.b, red)

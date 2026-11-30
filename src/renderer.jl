@@ -1601,6 +1601,9 @@ function _abandon_frame!(w)
     w.pending = 0
     w.in_pass = false
     w.pass_target = nothing
+    # The atlas upload may have been recorded in the dropped command buffer,
+    # which never runs: upload it again with the next frame.
+    w.texture_dirty = true
     target = w.target
     target === nothing && return
     target.stale = true
