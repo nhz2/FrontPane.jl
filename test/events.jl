@@ -179,7 +179,7 @@ end
     @test isequal(events[1].mouse, at) && isequal(window.mouse, at)
     @test sprint(show, events[1]) == "Event(drag, 5.0, 5.0, ID(0, 0, 0, 1))"
     @test sprint(show, events[2]) == "Event(drag_end)"
-    feed_drag!(window)                               # no drag to end: nothing
+    feed_drag_end!(window)                           # no drag to end: nothing
     @test length(poll_events!(window)) == 2
     feed_drop!(window, "words", 7, 8)                # a drop where no drag was: both events
     @test [event.tag for event in poll_events!(window)[3:end]] == [EventTags.drag, EventTags.drag_end]

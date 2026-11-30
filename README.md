@@ -478,8 +478,8 @@ each time it moves, with `event.position` and `event.target`, the ID of the
 target that would take it, and an `EventTags.drag_end` event when it leaves,
 is given up or is dropped. A drop is an `EventTags.drop_text` event with
 `event.text`, or an `EventTags.drop_paths` event with `event.paths`. None of
-them moves `window.mouse`. Tests feed them with `feed_drag!` and
-`feed_drop!(window, paths_or_text, x, y)`.
+them moves `window.mouse`. Tests feed them with `feed_drag!`,
+`feed_drag_end!` and `feed_drop!(window, paths_or_text, x, y)`.
 
 ## Cursor and text input
 

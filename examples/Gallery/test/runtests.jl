@@ -131,7 +131,7 @@ using Base.ScopedValues: @with
         # A drag says where it is, and the log says what took it.
         feed_drag!(window, place(both; corner = true)...; paths = true); step!(app)
         @test occursin("Files or text", state.drag_status)
-        feed_drag!(window); step!(app)
+        feed_drag_end!(window); step!(app)
         @test state.drag_status == "" && last(state.drag_log) == "drag over"
         # Copy and paste the files through the clipboard.
         feed_drop!(window, ["/x/y", "/z"], place(files)...); step!(app)

@@ -11,7 +11,7 @@ from other tasks while the window is in use are [`should_close`](@ref),
 [`should_close!`](@ref), [`feed_button!`](@ref), [`feed_text!`](@ref),
 [`feed_composition!`](@ref), [`feed_mouse_position!`](@ref),
 [`feed_locked_motion!`](@ref), [`feed_scroll!`](@ref), [`feed_drag!`](@ref),
-[`feed_drop!`](@ref), [`feed_close!`](@ref) and [`feed_time!`](@ref).
+[`feed_drag_end!`](@ref), [`feed_drop!`](@ref), [`feed_close!`](@ref) and [`feed_time!`](@ref).
 
 # The clock
 Every window has a clock: nanoseconds since it was opened, as an `Int64`. All
@@ -216,7 +216,8 @@ closes it for you.
 - `headless = false`: do not create an on-screen window. Everything is drawn to an image that [`screenshot`](@ref)
   can read back, and the only events are the ones fed in with
   [`feed_button!`](@ref), [`feed_text!`](@ref), [`feed_mouse_position!`](@ref),
-  [`feed_scroll!`](@ref), [`feed_drag!`](@ref), [`feed_drop!`](@ref) and [`feed_close!`](@ref).
+  [`feed_scroll!`](@ref), [`feed_drag!`](@ref), [`feed_drag_end!`](@ref), [`feed_drop!`](@ref)
+  and [`feed_close!`](@ref).
   It needs no display.
 - `software = false`: render on the CPU with Lavapipe (it comes with
   FrontPane) instead of on a GPU, so no graphics hardware or driver is
@@ -795,22 +796,30 @@ end
 
 """
     feed_drag!(window, x, y; text = false, paths = false)
-    feed_drag!(window)
 
 Deliver what a drag from another program over `window` would: something that
 offers `text`, files and folders (`paths`), or both, is at `(x, y)` in
 pixels. The window gets an `EventTags.drag` event whose `target` is the drop
 target there that would take it (see [`drop_target!`](@ref)), unless the drag
-was there already. Without a place, the drag ends, as when it leaves the
-window: an `EventTags.drag_end` event, if there was a drag. May be called
-from any task or thread.
+was there already. End it with [`feed_drag_end!`](@ref) or
+[`feed_drop!`](@ref). May be called from any task or thread.
 """
 function feed_drag!(window::Window, x::Real, y::Real; text::Bool = false, paths::Bool = false)
     _drag_over!(window.inbox, x, y, paths, text)
     return nothing
 end
 
-feed_drag!(window::Window) = _drag_end!(window.inbox)
+"""
+    feed_drag_end!(window)
+
+Deliver what the end of a drag from another program would, as when it leaves
+the window or is given up: an `EventTags.drag_end` event, if there was a drag
+(see [`feed_drag!`](@ref)). May be called from any task or thread.
+"""
+function feed_drag_end!(window::Window)
+    _drag_end!(window.inbox)
+    return nothing
+end
 
 """
     feed_drop!(window, paths::Vector{String}, x, y)

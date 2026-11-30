@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- `feed_drag!(window)`, with no place, is now `feed_drag_end!(window)`, as
+  the event is `EventTags.drag_end`.
 - The mouse functions say whether they are about the pointer's position or
   about how far a locked mouse moved: `feed_motion!` is now
   `feed_mouse_position!`, `feed_mouse_moved!` is `feed_locked_motion!`,

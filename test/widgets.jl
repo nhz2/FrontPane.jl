@@ -1483,7 +1483,7 @@ end
     result = frame()
     @test result.files.hovering && !result.text.hovering && !result.both.hovering
     @test window.mouse == (150, 90)
-    feed_drag!(window)
+    feed_drag_end!(window)
     @test !frame().files.hovering
     feed_drag!(window, 20, 20; text = true)          # FILES does not take text
     @test !frame().files.hovering
@@ -1491,7 +1491,7 @@ end
     @test frame().text.hovering
     feed_drag!(window, 100, 75; paths = true)        # the button does not keep it from BOTH
     @test frame().both.hovering
-    feed_drag!(window)
+    feed_drag_end!(window)
     @test !frame().both.hovering
     frame()
 
@@ -1544,13 +1544,13 @@ end
     @test !frame().files.hovering                    # not until it moves
     feed_drag!(window, 22, 20; paths = true)
     @test frame().files.hovering
-    feed_drag!(window)
+    feed_drag_end!(window)
     # Motion of the mouse says a drag is over, should nothing else.
     feed_drag!(window, 20, 20; paths = true)
     @test frame().files.hovering
     feed_mouse_position!(window, 5, 5)
     @test !frame().files.hovering
-    feed_drag!(window)
+    feed_drag_end!(window)
 
     # While the mouse is locked, nothing is dropped.
     begin_drawing!(window); lock_mouse!(window, true); end_drawing!(window)
@@ -1590,7 +1590,7 @@ end
     frame()
     feed_drag!(window, 120, 20; text = true)
     @test !frame().text.hovering
-    feed_drag!(window)
+    feed_drag_end!(window)
     feed_drop!(window, ["/o"], 120, 20)
     @test untouched(frame().text)
     @test any(event -> event.tag === EventTags.drop_paths && event.target == OVER, window.frame_events)

@@ -13,8 +13,8 @@ From an API review, roughly in order of how much they matter before a release.
   - [x] `feed_motion!` → `feed_mouse_position!`, `feed_mouse_moved!` →
     `feed_locked_motion!`, `mouse_moved` → `locked_motion`, `event.motion` →
     `event.locked_motion`.
-  - [ ] `feed_drag!(window)` with no position means "drag ended": make it
-    `feed_drag_end!`, like `EventTags.drag_end`.
+  - [x] `feed_drag!(window)` → `feed_drag_end!(window)`, like
+    `EventTags.drag_end`.
   - [ ] `default_font()` is a function, `DEJAVU_SANS` a constant: pick one.
   - [ ] `get_clipboard` / `set_clipboard!` → `clipboard` / `clipboard!`?
   - [ ] `fit_text` (relative) vs `measure_text` (pixels).
