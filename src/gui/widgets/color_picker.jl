@@ -74,7 +74,7 @@ function _arrow_steps(window::Window, plus::Button, minus::Button)
 end
 
 """
-    color_picker!(window, id::ID, rect, color; name = "") -> color
+    color_picker!(window, id::ID, rect, color; name = "") -> WidgetResult
 
 A swatch of `color` filling `rect`, with its hex code on it. Clicking it, or
 pressing Enter or Space while it has keyboard focus, opens a popup under it
@@ -88,9 +88,11 @@ chosen:
 - and the color as it was when the popup opened, beside the new one: click it
   to go back.
 
-Returns the new color: `color`, or what the user made of it in this frame.
-It is an `RGB{Float32}`, or an `RGBA{Float32}` with the alpha of `color` if
-that has one, which is kept as it is.
+Returns a [`WidgetResult`](@ref) whose value is the new color: `color`, or
+what the user made of it in this frame. It is in an edit while the popup is
+open, done when the popup closes after a color was chosen in it. The color
+is an `RGB{Float32}`, or an `RGBA{Float32}` with the alpha of `color` if that
+has one, which is kept as it is.
 
 The popup is an overlay (see [`push_overlay!`](@ref)), drawn over everything
 else, and while it is open the rest of the interface and the application do
@@ -105,7 +107,7 @@ says it to the eye. It is for screen readers, which FrontPane does not
 support yet.
 
 ```julia
-state.color = color_picker!(window, ID(LOOK, 1), rect, state.color; name = "Fill")
+state.color = color_picker!(window, ID(LOOK, 1), rect, state.color; name = "Fill")[]
 ```
 
 To choose a color in a test, use [`use_color_picker!`](@ref).
@@ -115,7 +117,7 @@ function color_picker!(window::Window, id::ID, rect::Rect, color::Colorant; name
     rect = pixel_rect(window, rect)
     gui = window.gui
     style = gui.style
-    current = convert(RGB{Float32}, Colors.color(color))
+    current = given = convert(RGB{Float32}, Colors.color(color))
     use = _take_use!(gui, id, :color_picker)
     use === nothing || (current = use.color)
     was_open = gui.popup == id
@@ -146,7 +148,10 @@ function color_picker!(window::Window, id::ID, rect::Rect, color::Colorant; name
         gui.popup_seen = true
         current = _color_popup!(window, id, rect, current, was_open)
     end
-    return _picker_result(color, current)
+    # It is in an edit while its popup is open, which may have closed by now.
+    in_edit = gui.popup == id
+    edit_done = _edit_done!(gui, id; value_changed = current != given, in_edit)
+    return WidgetResult(_picker_result(color, current), edit_done, in_edit)
 end
 
 """
@@ -278,7 +283,7 @@ function _color_popup!(window::Window, id::ID, anchor::PixelRect, current::RGB{F
         # The hex code. While it is typed, the text is kept as typed, and the
         # color follows whenever it is a whole code.
         shown = hex_focused ? state.text : _hex(something(chosen, current))
-        typed = text_field!(window, _PICKER_HEX, relative_rect(window, field), shown)
+        typed = text_field!(window, _PICKER_HEX, relative_rect(window, field), shown)[]
         if hex_focused && typed != shown
             parsed = _parse_hex(typed)
             if parsed !== nothing

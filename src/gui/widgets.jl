@@ -30,6 +30,9 @@
 #    the ID, handles focus and notes where the widget is for the mouse. Any
 #    other area that takes the mouse goes through `_add_region!`, never
 #    `push!(gui.regions, ...)`, or overlays put it in the wrong order.
+#    A widget with a value the user can change returns a `WidgetResult`.
+#    One whose edits last several frames calls `_edit_done!` for its
+#    `edit_done`, once the frame's input is taken in.
 # 3. What it keeps between frames goes in `Gui` (`gui.jl`): a field with its
 #    starting value, keyed by ID if each widget has its own.
 #    A popup's state is a `PopupState` subtype in the widget's own file
@@ -208,7 +211,9 @@ function _end_gui_frame!(window::Window)
     # neither can one whose release was never seen.
     (gui.seen_active && gui.mouse_down) || (gui.active = NO_ID)
     gui.seen_focus || (gui.focus = NO_ID)
-    if !gui.popup_seen                  # its widget was not drawn: the popup is gone
+    # Nor can it stay in an edit, which ends without being done.
+    filter!(edit -> edit.first in gui.drawn, gui.value_changed_in_edit)
+    if !gui.popup_seen                 # its widget was not drawn: the popup is gone
         gui.popup = NO_ID
         gui.popup_state = NoPopup()
     end
@@ -610,6 +615,27 @@ function _interact!(window::Window, id::ID, rect::PixelRect; focus_on_click::Boo
         end
     end
     return hovered, gui.active == id, clicked
+end
+
+# Whether an edit of the widget `id` (see `WidgetResult`) is done in this
+# frame, given whether the user changed its value in this frame
+# (`value_changed`) and whether it is `in_edit`, able to change over several
+# frames (held, focused or with its popup open), now that the frame's input
+# is taken in. An edit ends in the first frame the widget is not in one, and
+# is done if the value changed at some point during it; a change made while
+# not in an edit is done at once. An edit is often ended before the widget is
+# called, by Tab, a click on another widget or locking the mouse, so the
+# edits in progress are remembered here, not worked out from those.
+function _edit_done!(gui::Gui, id::ID; value_changed::Bool, in_edit::Bool)
+    value_changed_in_edit = gui.value_changed_in_edit
+    if in_edit
+        value_changed_in_edit[id] = get(value_changed_in_edit, id, false) | value_changed
+        return false
+    elseif haskey(value_changed_in_edit, id)
+        return pop!(value_changed_in_edit, id) | value_changed
+    else
+        return value_changed
+    end
 end
 
 # A widget's body: filled, with an outline in the accent color when it has

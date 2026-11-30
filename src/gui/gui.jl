@@ -51,6 +51,33 @@ end
 Use(kind::Symbol; number::Real = 0.0, flag::Bool = false, text::String = "",
     color::RGB{Float32} = RGB{Float32}(0, 0, 0)) = Use(kind, number, flag, text, color)
 
+"""
+    WidgetResult{T}
+
+What a widget returns: the `value` it now has, `result[]` for short, and
+how the user is changing it.
+
+- `value`: the widget's new value: what it was given, or what the user made
+  of it in this frame.
+- `in_edit`: the user is in the middle of changing it, over several frames:
+  holding a slider, typing in a text field that has focus, choosing in a
+  color picker's open popup. The value may still change.
+- `edit_done`: in this frame, the user finished an edit that changed the
+  value.
+```julia
+result = slider!(window, ID(MESH, 1), row, resolution, 8:8:256; name = "Resolution")
+resolution = result[]
+result.edit_done && rebuild_mesh!(scene, resolution)    # not in every frame of a drag
+```
+"""
+struct WidgetResult{T}
+    value::T
+    edit_done::Bool
+    in_edit::Bool
+end
+
+Base.getindex(result::WidgetResult) = result.value
+
 # What the open popup's widget keeps between frames. Each widget with a popup
 # defines a subtype in its own file, such as `PickerPopup` in
 # `widgets/color_picker.jl`, stores it in `gui.popup_state` when the popup
@@ -186,6 +213,13 @@ Base.@kwdef mutable struct Gui
     # this frame took in, by widget. A widget takes out what is for it.
     next_uses::Dict{ID,Use} = Dict{ID,Use}()
     uses::Dict{ID,Use} = Dict{ID,Use}()
+
+    # Edits (see `WidgetResult`): a widget is in an edit while it can change
+    # over several frames: a slider held, a text field with focus, a color
+    # picker with its popup open. `value_changed_in_edit` has a key for each
+    # widget in an edit, whose value is whether the widget's value has
+    # changed at some point during it.
+    const value_changed_in_edit::Dict{ID,Bool} = Dict{ID,Bool}()
 
     cursor::Cursor = Cursors.arrow      # the pointer shape the frame's widgets ask for
     requested_cursor::Union{Nothing,Cursor} = nothing   # what `set_cursor!` asked for during the frame

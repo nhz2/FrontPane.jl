@@ -1,14 +1,15 @@
 # `checkbox!`: something that is on or off.
 
 """
-    checkbox!(window, id::ID, rect, label, checked::Bool) -> Bool
+    checkbox!(window, id::ID, rect, label, checked::Bool) -> WidgetResult{Bool}
 
-A checkbox at the left of `rect` with `label` beside it. Returns the new
-state: `checked`, or its opposite in the frame the user clicks anywhere in
-`rect`, or presses Space or Enter while it has keyboard focus.
+A checkbox at the left of `rect` with `label` beside it. Returns a
+[`WidgetResult`](@ref) whose value is the new state: `checked`, or its
+opposite in the frame the user clicks anywhere in `rect`, or presses Space or
+Enter while it has keyboard focus. Each change is an edit done at once.
 
 ```julia
-show_grid = checkbox!(window, ID(VIEW, 3), row, "Show grid", show_grid)
+show_grid = checkbox!(window, ID(VIEW, 3), row, "Show grid", show_grid)[]
 ```
 """
 function checkbox!(window::Window, id::ID, rect::Rect, label::String, checked::Bool)
@@ -22,9 +23,11 @@ function checkbox!(window::Window, id::ID, rect::Rect, label::String, checked::B
     if focused && _presses(window, Buttons.key_enter) + _presses(window, Buttons.key_space) > 0
         clicked = true
     end
+    given = checked
     clicked && (checked = !checked)
     use = _take_use!(gui, id, :checkbox)
     use === nothing || (checked = use.flag)
+    edit_done = checked != given            # each change is an edit of its own
     hovered && (gui.cursor = Cursors.hand)
 
     # A whole number of pixels, whatever the rectangle is.
@@ -47,7 +50,7 @@ function checkbox!(window::Window, id::ID, rect::Rect, label::String, checked::B
     end
     _, beside = cut_left(rect, side; gap = _px(window, style.padding) + 2)
     _draw_label!(window, label, beside, style.text)
-    return checked
+    return WidgetResult(checked, edit_done, false)
 end
 
 """

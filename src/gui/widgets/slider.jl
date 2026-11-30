@@ -24,11 +24,13 @@ _format_value(value::AbstractFloat) = string(round(value; sigdigits = 4))
 _format_value(value) = string(value)
 
 """
-    slider!(window, id::ID, rect, value, range; format = ..., name = "")
+    slider!(window, id::ID, rect, value, range; format = ..., name = "") -> WidgetResult
 
-A slider filling `rect`, showing its value. Returns the new value: `value`, or
-what the user chose by dragging along the slider, or with the Left and Right
-keys while it has keyboard focus.
+A slider filling `rect`, showing its value. Returns a [`WidgetResult`](@ref)
+whose value is the new value: `value`, or what the user chose by dragging
+along the slider, or with the Left and Right keys while it has keyboard
+focus. It is in an edit while it is held, done when it is let go after being
+moved; each step of a key is an edit done at once.
 
 `range` is either a range such as `0:10` or `0:0.25:5`, in which case what the
 user chooses is always one of its elements, or a tuple `(low, high)` for any
@@ -41,8 +43,8 @@ numbers are shown with up to four significant digits.
 to the eye. It is for screen readers, which FrontPane does not support yet.
 
 ```julia
-gain = slider!(window, ID(AUDIO, 1), rect, gain, 0:0.1:2; name = "Gain")
-angle = slider!(window, ID(VIEW, 1), rect, angle, (0, 2π); format = a -> "\$(round(Int, rad2deg(a)))°")
+gain = slider!(window, ID(AUDIO, 1), rect, gain, 0:0.1:2; name = "Gain")[]
+angle = slider!(window, ID(VIEW, 1), rect, angle, (0, 2π); format = a -> "\$(round(Int, rad2deg(a)))°")[]
 ```
 """
 function slider!(window::Window, id::ID, rect::Rect, value,
@@ -56,6 +58,7 @@ function slider!(window::Window, id::ID, rect::Rect, value,
     hovered, held, _ = _interact!(window, widget, rect)
     focused = gui.focus == widget
     position = _slider_position(value, range)
+    given = position
     if held && rect.width > 0 && !isnan(gui.mouse[1])    # NaN: the mouse left the window
         position = clamp((gui.mouse[1] - rect.x) / rect.width, 0.0, 1.0)
         value = _slider_value(position, range)
@@ -70,6 +73,9 @@ function slider!(window::Window, id::ID, rect::Rect, value,
     use === nothing || (value = _slider_value(_slider_position(use.number, range), range))
     range isa Tuple && (value = float(value))
     position = _slider_position(value, range)
+    # Compared as positions: a value given between the elements of a range is
+    # moved to the nearest one, which is not the user's doing.
+    edit_done = _edit_done!(gui, id; value_changed = position != given, in_edit = held)
     (hovered || held) && (gui.cursor = Cursors.resize_horizontal)
 
     # Unlike the other widgets, a slider has rounded corners, which tell it apart.
@@ -82,7 +88,7 @@ function slider!(window::Window, id::ID, rect::Rect, value,
     draw_rect!(window, inset(rect, edge), style.accent; radius = max(0, radius - edge))
     pop_clip!(window)
     _draw_label!(window, string(format(value)), rect, style.text; align = :center)
-    return value
+    return WidgetResult(value, edit_done, held)
 end
 
 """

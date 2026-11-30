@@ -68,16 +68,18 @@ function _word_end(characters::Vector{Char}, position::Int)
 end
 
 """
-    text_field!(window, id::ID, rect, text::String; name = "") -> String
+    text_field!(window, id::ID, rect, text::String; name = "") -> WidgetResult{String}
 
-A one-line text field filling `rect`. Returns the new text: `text`, or
-what it became through the user's editing in this frame.
+A one-line text field filling `rect`. Returns a [`WidgetResult`](@ref) whose
+value is the new text: `text`, or what it became through the user's editing
+in this frame. It is in an edit while it has focus, done when it is left
+after the text was changed.
 
 The text is drawn on one line, with [`draw_text!`](@ref): line breaks in
 it, whether in `text` or pasted, are shown as spaces but kept as they are.
 
 ```julia
-title = text_field!(window, ID(FORM, 1), rect, title; name = "Title")
+title = text_field!(window, ID(FORM, 1), rect, title; name = "Title")[]
 ```
 
 `name` says what the field is for, as a [`label!`](@ref) beside it says it
@@ -113,6 +115,7 @@ function text_field!(window::Window, id::ID, rect::Rect, text::String; name::Str
     gui = window.gui
     style = gui.style
     inner = inset(field, _px(window, style.padding), 0)
+    given = text
     # Before `_interact!`, so that the focus a drop gives counts in this frame.
     target = drop_target!(window, id, rect; text = true)
     for drop in target.drops
@@ -122,12 +125,13 @@ function text_field!(window::Window, id::ID, rect::Rect, text::String; name::Str
     use = _take_use!(gui, id, :text_field)
     use === nothing || (text = use.text)
     result, focused = _line_input!(window, id, inner, text, hovered, held; editable = true)
+    edit_done = _edit_done!(gui, id; value_changed = result != given, in_edit = focused)
     # Something that would go in is being dragged over it: outlined as with
     # focus, which a drop gives it.
     _draw_box!(window, field, style.field; focused = focused || target.hovering,
                outline = hovered ? style.hover : style.border)
     _draw_line!(window, inner, result, focused; editable = true)
-    return result
+    return WidgetResult(result, edit_done, focused)
 end
 
 # Text dropped on the field `id` at `x` goes in at the nearest character

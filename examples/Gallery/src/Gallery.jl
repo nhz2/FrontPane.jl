@@ -180,24 +180,24 @@ function widgets_page!(app::App, at)
     button!(window, ID(1, 1), button, "Click me") && (state.clicks += 1)
     label!(window, rest, "clicked $(state.clicks) times")
 
-    state.checked = checkbox!(window, ID(1, 2), row!(rows), "A checkbox", state.checked)
+    state.checked = checkbox!(window, ID(1, 2), row!(rows), "A checkbox", state.checked)[]
     # A slider shows its value, not what it is for: that is the label beside
     # it, and the `name` given to it for screen readers.
     place, name = named(window, rows, "Whole steps")
-    state.level = slider!(window, ID(1, 3), place, state.level, 0:10; name)
+    state.level = slider!(window, ID(1, 3), place, state.level, 0:10; name)[]
     place, name = named(window, rows, "Any value")
     state.amount = slider!(window, ID(1, 4), place, state.amount, (0.0, 1.0);
-                           format = value -> "$(round(Int, 100 * value)) %", name)
+                           format = value -> "$(round(Int, 100 * value)) %", name)[]
     place, name = named(window, rows, "One of")
-    state.fruit = choice!(window, ID(1, 5), place, state.fruit, FRUITS; name)
+    state.fruit = choice!(window, ID(1, 5), place, state.fruit, FRUITS; name)[]
     place, name = named(window, rows, "Text")
-    state.name = text_field!(window, ID(1, 6), place, state.name; name)
+    state.name = text_field!(window, ID(1, 6), place, state.name; name)[]
     place, name = named(window, rows, "More text")
-    state.notes = text_field!(window, ID(1, 7), place, state.notes; name)
+    state.notes = text_field!(window, ID(1, 7), place, state.notes; name)[]
 
     # The style is a property of the window and can be changed at any time.
     place, name = named(window, rows, "Font size")
-    state.font_size = slider!(window, ID(1, 8), place, state.font_size, 10:22; name)
+    state.font_size = slider!(window, ID(1, 8), place, state.font_size, 10:22; name)[]
     window.gui.style.font_size = state.font_size
 
     place, _ = named(window, rows, "Read only")
@@ -230,11 +230,11 @@ function drawing_page!(app::App, at)
     rows = Rows(at.left, row_height(window); gap = 0.012)
     label!(window, row!(rows), "Triangles, rectangles, text and images, placed in pixels."; color = window.gui.style.dim_text)
     place, name = named(window, rows, "Corners")
-    state.radius = slider!(window, ID(2, 1), place, state.radius, (0.0, 40.0); name)
+    state.radius = slider!(window, ID(2, 1), place, state.radius, (0.0, 40.0); name)[]
     place, name = named(window, rows, "Text size")
-    state.text_size = slider!(window, ID(2, 2), place, state.text_size, (8.0, 72.0); name)
+    state.text_size = slider!(window, ID(2, 2), place, state.text_size, (8.0, 72.0); name)[]
     place, name = named(window, rows, "Opacity")
-    state.opacity = slider!(window, ID(2, 3), place, state.opacity, (0.0, 1.0); name)
+    state.opacity = slider!(window, ID(2, 3), place, state.opacity, (0.0, 1.0); name)[]
 
     area = pixel_rect(window, rows.area)
     x, y, unit = area.x, area.y + 8, min(area.width / 4, area.height / 3)
@@ -313,7 +313,7 @@ function input_page!(app::App, at)
                             Cursors.resize_horizontal, Cursors.resize_vertical);
                            format = cursor -> cursor === Cursors.resize_horizontal ? "↔" :
                                               cursor === Cursors.resize_vertical ? "↕" : string(Symbol(cursor)),
-                           name = "Pointer")
+                           name = "Pointer")[]
     pad = row!(rows)
     background!(window, pad; color = window.gui.style.field)
     label!(window, pad, "Move the mouse here to see the pointer"; align = :center)
@@ -323,7 +323,7 @@ function input_page!(app::App, at)
 
     # The clipboard, shared with every other program.
     buttons, field = cut_right(row!(rows), 0.16; gap = 0.01)
-    state.clipboard = text_field!(window, ID(3, 2), field, state.clipboard; name = "Clipboard")
+    state.clipboard = text_field!(window, ID(3, 2), field, state.clipboard; name = "Clipboard")[]
     copy, paste = split_columns(buttons, 2; gap = 0.006)
     button!(window, ID(3, 3), copy, "Copy") && set_clipboard!(window, state.clipboard)
     button!(window, ID(3, 4), paste, "Paste") && (state.clipboard = get_clipboard(window))
@@ -399,7 +399,7 @@ function drop_page!(app::App, at)
                                                             state.drag_status)
     # The text field takes dropped text where it is let go, and files as their paths.
     place, name = named(window, rows, "Field")
-    state.drop_field = text_field!(window, DROP_FIELD, place, state.drop_field; name)
+    state.drop_field = text_field!(window, DROP_FIELD, place, state.drop_field; name)[]
 
     # The places to drop on, filling what is left; the last is inside the third.
     first, second, third = split_rows(rows.area, 3; gap = 0.015)
@@ -468,13 +468,13 @@ function window_page!(app::App, at)
 
     # The background color can be assigned at any time.
     place, name = named(window, rows, "Red")
-    state.red = slider!(window, ID(4, 1), place, state.red, (0.0, 1.0); name)
+    state.red = slider!(window, ID(4, 1), place, state.red, (0.0, 1.0); name)[]
     place, name = named(window, rows, "Green")
-    state.green = slider!(window, ID(4, 2), place, state.green, (0.0, 1.0); name)
+    state.green = slider!(window, ID(4, 2), place, state.green, (0.0, 1.0); name)[]
     place, name = named(window, rows, "Blue")
-    state.blue = slider!(window, ID(4, 3), place, state.blue, (0.0, 1.0); name)
+    state.blue = slider!(window, ID(4, 3), place, state.blue, (0.0, 1.0); name)[]
     window.background = RGBA{Float32}(state.red, state.green, state.blue, 1)
-    state.show_scene = checkbox!(window, ID(4, 4), row!(rows), "Draw the 3D scene behind", state.show_scene)
+    state.show_scene = checkbox!(window, ID(4, 4), row!(rows), "Draw the 3D scene behind", state.show_scene)[]
 
     # More than one window can be open; each has its own events and frames.
     first, second = split_columns(row!(rows), 2; gap = 0.01)
@@ -577,7 +577,7 @@ function step!(app::App)
 
     at = layout(window)
     state.page = choice!(window, ID(0, 1), at.tabs, state.page, PAGES;
-                         format = page -> uppercasefirst(string(page)), name = "Page")
+                         format = page -> uppercasefirst(string(page)), name = "Page")[]
     background!(window, at.panel)
     page = state.page
     page === :widgets ? widgets_page!(app, at) :

@@ -128,13 +128,13 @@ function interface!(app::App)
         label!(window, name, text)
         return control
     end
-    state.speed = slider!(window, SPEED, named("Speed"), state.speed, 0:0.25:4; name = "Speed")
-    state.distance = slider!(window, DISTANCE, named("Distance"), state.distance, (2.5, 50.0); name = "Distance")
+    state.speed = slider!(window, SPEED, named("Speed"), state.speed, 0:0.25:4; name = "Speed")[]
+    state.distance = slider!(window, DISTANCE, named("Distance"), state.distance, (2.5, 50.0); name = "Distance")[]
     # Clicking the swatch opens a popup over the rest of the interface.
-    state.color = color_picker!(window, COLOR, named("Color"), state.color; name = "Color")
-    state.title = text_field!(window, TITLE, named("Title"), state.title; name = "Title")
+    state.color = color_picker!(window, COLOR, named("Color"), state.color; name = "Color")[]
+    state.title = text_field!(window, TITLE, named("Title"), state.title; name = "Title")[]
     paused, reset = split_columns(row!(rows), 2; gap)
-    state.paused = checkbox!(window, PAUSED, paused, "Paused", state.paused)
+    state.paused = checkbox!(window, PAUSED, paused, "Paused", state.paused)[]
     if button!(window, RESET, reset, "Reset view")
         state.angle, state.distance, state.speed, state.yaw, state.pitch = 0.0, 5.0, 1.0, 0.0, 0.0
     end

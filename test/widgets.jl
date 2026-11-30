@@ -110,7 +110,7 @@ end
     button!(window, ID(1), rect, "a")
     # Every widget needs an identity of its own within a frame ...
     @test_throws ArgumentError button!(window, ID(1), rect, "b")
-    @test_throws ArgumentError slider!(window, ID(1), rect, 1, 0:3)
+    @test_throws ArgumentError slider!(window, ID(1), rect, 1, 0:3)[]
     @test_throws ArgumentError begin_scroll!(window, ID(1), rect, 0)
     button!(window, ID(1, 1), rect, "d")
     button!(window, ID(0), rect, "e")               # all zeros is an ID like any other
@@ -337,7 +337,7 @@ end
     window = headless(size = (240, 200))
     rect = placed(window, 20, 20, 150, 26)
     state = Ref(false)
-    draw() = gui_frame(() -> (state[] = checkbox!(window, ID(1), rect, "Enabled", state[])), window)
+    draw() = gui_frame(() -> (state[] = checkbox!(window, ID(1), rect, "Enabled", state[])[]), window)
     @test draw() === false
     click!(window, 150, 33)                    # anywhere in the rectangle
     @test draw() === true
@@ -350,7 +350,7 @@ end
     @test draw() === true
     # Any size of rectangle is fine, down to nothing.
     for size in ((7.5, 7.5), (300, 3), (0, 0))
-        @test gui_frame(() -> checkbox!(window, ID(2), placed(window, 20, 60, size...), "x", true), window)
+        @test gui_frame(() -> checkbox!(window, ID(2), placed(window, 20, 60, size...), "x", true)[], window)
     end
     close(window)
 end
@@ -360,7 +360,7 @@ end
     rect = placed(window, 20, 20, 100, 26)
     value = Ref{Any}(5)
     range = Ref{Any}(0:10)
-    draw() = gui_frame(() -> (value[] = slider!(window, ID(1), rect, value[], range[])), window)
+    draw() = gui_frame(() -> (value[] = slider!(window, ID(1), rect, value[], range[])[]), window)
     @test draw() === 5
     y = 33
     at(fraction) = 20 + fraction * 100
@@ -444,7 +444,7 @@ end
     # The value is shown with `format`.
     text = Ref("")
     gui_frame(window) do
-        slider!(window, ID(2), rect, 0.5, (0, 1); format = v -> (text[] = "$(round(Int, 100v))%"))
+        slider!(window, ID(2), rect, 0.5, (0, 1); format = v -> (text[] = "$(round(Int, 100v))%"))[]
     end
     @test text[] == "50%"
     close(window)
@@ -455,7 +455,7 @@ end
     rect = placed(window, 20, 20, 120, 26)
     options = (:orbit, :pan, :zoom)
     value = Ref{Any}(:orbit)
-    draw() = gui_frame(() -> (value[] = choice!(window, ID(1), rect, value[], options)), window)
+    draw() = gui_frame(() -> (value[] = choice!(window, ID(1), rect, value[], options)[]), window)
     @test draw() === :orbit                    # also with the mouse nowhere
     y = 33
     segment(i) = 20 + (i - 0.5) * 40
@@ -493,10 +493,10 @@ end
     # Vectors and other element types work, and `format` labels the options.
     seen = String[]
     @test gui_frame(window) do
-        choice!(window, ID(2), rect, 2, [1, 2, 4]; format = n -> (push!(seen, "$(n)x"); "$(n)x"))
+        choice!(window, ID(2), rect, 2, [1, 2, 4]; format = n -> (push!(seen, "$(n)x"); "$(n)x"))[]
     end === 2
     @test seen == ["1x", "2x", "4x"]
-    @test gui_frame(() -> choice!(window, ID(3), rect, 1, ()), window) === 1
+    @test gui_frame(() -> choice!(window, ID(3), rect, 1, ())[], window) === 1
     close(window)
 end
 
@@ -505,7 +505,7 @@ end
     window.gui.style.double_click = 0          # no double clicks here
     rect = placed(window, 20, 20, 110, 26)
     text = Ref("abc")
-    draw() = gui_frame(() -> (text[] = text_field!(window, ID(1), rect, text[])), window)
+    draw() = gui_frame(() -> (text[] = text_field!(window, ID(1), rect, text[])[]), window)
     @test draw() == "abc" && !wants_keyboard(window) && window.text_input === nothing
     x, y = 120, 33                             # far to the right of the text
 
@@ -610,8 +610,8 @@ end
     # Tab moves between fields, each with its own text.
     other = Ref("")
     both() = gui_frame(window) do
-        text[] = text_field!(window, ID(1), rect, text[])
-        other[] = text_field!(window, ID(2), placed(window, 20, 60, 110, 26), other[])
+        text[] = text_field!(window, ID(1), rect, text[])[]
+        other[] = text_field!(window, ID(2), placed(window, 20, 60, 110, 26), other[])[]
     end
     text[] = ""
     click!(window, x, y)
@@ -639,7 +639,7 @@ end
     style.double_click = 0
     rect = placed(window, 20, 20, 200, 26)
     text = Ref("hello brave world")
-    draw() = gui_frame(() -> (text[] = text_field!(window, ID(1), rect, text[])), window)
+    draw() = gui_frame(() -> (text[] = text_field!(window, ID(1), rect, text[])[]), window)
     x, y = 210, 33
     command, words = COMMAND, WORDS
     # Press `button` while `modifier` is held.
@@ -978,7 +978,7 @@ end
     # From a text field to the label with Tab and back: text input only in the field.
     field_text = "edit"
     both() = gui_frame(window) do
-        field_text = text_field!(window, ID(2), placed(window, 20, 60, 200, 26), field_text)
+        field_text = text_field!(window, ID(2), placed(window, 20, 60, 200, 26), field_text)[]
         selectable_label!(window, ID(1), rect, text)
     end
     both()
@@ -1265,7 +1265,7 @@ end
 
     # When widgets stop being drawn, nothing stays pressed, focused or in text input.
     text = Ref("")
-    field() = gui_frame(() -> (text[] = text_field!(window, ID(1), placed(window, 20, 20, 150, 30), text[])), window)
+    field() = gui_frame(() -> (text[] = text_field!(window, ID(1), placed(window, 20, 20, 150, 30), text[])[]), window)
     field()
     click!(window, 100, 35)
     field()
@@ -1317,7 +1317,7 @@ end
     function frame(ask)
         begin_drawing!(window)
         background!(window, panel)
-        text = text_field!(window, ID(1), field, text)
+        text = text_field!(window, ID(1), field, text)[]
         answer = ask()
         end_drawing!(window)
         return answer
@@ -1426,7 +1426,7 @@ end
     function frame()
         begin_drawing!(window)
         clicked = button!(window, ID(1), placed(window, 10, 10, 80, 20), "Go")
-        name = text_field!(window, ID(2), placed(window, 10, 40, 80, 20), name)
+        name = text_field!(window, ID(2), placed(window, 10, 40, 80, 20), name)[]
         # Half of this one is out of the window.
         corner = button!(window, ID(3), placed(window, 180, 70, 40, 20), "Corner")
         end_drawing!(window)
@@ -1477,7 +1477,7 @@ end
         # Covers a corner of FILES, and a button is drawn over all of it.
         both = drop_target!(window, BOTH, placed(window, 50, 50, 100, 50); text = true, paths = true)
         button!(window, ID(9), placed(window, 50, 50, 100, 50), "Over")
-        name = text_field!(window, FIELD, placed(window, 0, 60, 40, 20), name)    # in FILES
+        name = text_field!(window, FIELD, placed(window, 0, 60, 40, 20), name)[]    # in FILES
         cover && drop_target!(window, ID(6), placed(window, 0, 0, 200, 100))
         end_drawing!(window)
         return (; files, text, both)
@@ -1748,7 +1748,7 @@ end
     rect = placed(window, 20, 20, 100, 26)
     level = 5
     frame(ask = () -> nothing) = gui_frame(window) do
-        level = slider!(window, ID(1), rect, level, 0:10)
+        level = slider!(window, ID(1), rect, level, 0:10)[]
         ask()
     end
     frame()
@@ -1774,13 +1774,130 @@ end
     close(window)
 end
 
+@testset "widget results" begin
+    result = WidgetResult(3, true, false)
+    @test result[] === 3 && result.value === 3 && result.edit_done && !result.in_edit
+
+    window = headless(size = (300, 400))
+    SLIDER, CHECK, FIELD, PICKER, CHOICE = ID(1), ID(3), ID(4), ID(5), ID(6)
+    level, ticked, name, mode = 5, false, "ab", :a
+    color = RGB{Float32}(1, 0, 0)
+    show_field = true
+    results = Dict{ID,WidgetResult}()
+    function frame()
+        empty!(results)
+        begin_drawing!(window)
+        level = (results[SLIDER] = slider!(window, SLIDER, placed(window, 20, 20, 100, 26), level, 0:10))[]
+        ticked = (results[CHECK] = checkbox!(window, CHECK, placed(window, 20, 90, 100, 20), "Tick", ticked))[]
+        if show_field
+            name = (results[FIELD] = text_field!(window, FIELD, placed(window, 150, 20, 120, 26), name))[]
+        end
+        color = (results[PICKER] = color_picker!(window, PICKER, placed(window, 150, 60, 60, 24), color))[]
+        mode = (results[CHOICE] = choice!(window, CHOICE, placed(window, 20, 120, 120, 24), mode, (:a, :b, :c)))[]
+        end_drawing!(window)
+    end
+    done(id) = (frame(); results[id].edit_done)
+    editing(id) = results[id].in_edit
+    frame()
+    @test results[SLIDER] == WidgetResult(5, false, false)
+
+    # A slider's drag is in an edit while it is held, and done when it is let
+    # go, with its last value, once.
+    press!(window, 70, 33)
+    @test !done(SLIDER) && editing(SLIDER) && level == 5
+    feed_mouse_position!(window, 102, 33)
+    @test !done(SLIDER) && editing(SLIDER) && level == 8
+    release!(window)
+    @test done(SLIDER) && !editing(SLIDER) && level == 8
+    @test !done(SLIDER)
+    # Held and let go without moving it changes nothing, so is not done.
+    press!(window, 102, 33)
+    frame()
+    release!(window)
+    @test !done(SLIDER) && level == 8
+    # A step of an arrow key, and a `use_*!`, are edits done at once.
+    key!(window, Buttons.key_tab)
+    @test !done(SLIDER)
+    key!(window, Buttons.key_right)
+    @test done(SLIDER) && !editing(SLIDER) && level == 9
+    key!(window, Buttons.key_escape)
+    @test !done(SLIDER)
+    use_slider!(window, SLIDER, 3)
+    @test done(SLIDER) && level == 3
+    use_slider!(window, SLIDER, 3)                  # what it already is
+    @test !done(SLIDER) && level == 3
+    # Locking the mouse ends a drag, in the first locked frame.
+    press!(window, 70, 33)
+    frame()
+    feed_mouse_position!(window, 102, 33)
+    frame()
+    lock_mouse!(window, true)
+    @test done(SLIDER) && level == 8
+    lock_mouse!(window, false)
+    release!(window)
+    @test !done(SLIDER)
+
+    # A checkbox and a choice: a click that changes them, not one that does not.
+    click!(window, 25, 100)
+    @test done(CHECK) && !editing(CHECK) && ticked
+    click!(window, 80, 132)
+    @test done(CHOICE) && !editing(CHOICE) && mode == :b
+    click!(window, 80, 132)                         # the option it already is
+    @test !done(CHOICE) && mode == :b
+
+    # A text field is in an edit while it has focus, done when it is left
+    # after typing.
+    click!(window, 260, 33)
+    @test !done(FIELD) && editing(FIELD)
+    feed_text!(window, "c")
+    @test !done(FIELD) && editing(FIELD) && name == "abc"
+    key!(window, Buttons.key_enter)
+    @test done(FIELD) && !editing(FIELD) && name == "abc"
+    @test !done(FIELD)
+    click!(window, 260, 33)                         # left without typing
+    frame()
+    key!(window, Buttons.key_enter)
+    @test !done(FIELD) && name == "abc"
+    click!(window, 260, 33)
+    frame()
+    feed_text!(window, "d")
+    frame()
+    key!(window, Buttons.key_tab)
+    @test done(FIELD) && name == "abcd"
+    key!(window, Buttons.key_escape)                # Tab went on to the color picker
+    frame()
+    # One that stops being drawn in an edit loses it: drawn again, its edit
+    # is neither going on nor done.
+    click!(window, 260, 33)
+    frame()
+    feed_text!(window, "e")
+    frame()
+    show_field = false
+    frame()
+    show_field = true
+    @test !done(FIELD) && !editing(FIELD) && name == "abcde"
+
+    # A color picker is in an edit while its popup is open, done when it
+    # closes after a color was chosen in it; chosen without it, at once.
+    click!(window, 180, 72)
+    @test !done(PICKER) && editing(PICKER)
+    use_color_picker!(window, PICKER, colorant"teal")
+    @test !done(PICKER) && editing(PICKER) && color == convert(RGB{Float32}, colorant"teal")
+    key!(window, Buttons.key_escape)
+    @test done(PICKER) && !editing(PICKER)
+    @test !done(PICKER)
+    use_color_picker!(window, PICKER, colorant"red")
+    @test done(PICKER) && color == RGB{Float32}(1, 0, 0)
+    close(window)
+end
+
 @testset "Escape leaves a widget reached with Tab" begin
     window = headless(size = (200, 100))
     level = 1
     function frame(ask = () -> nothing)
         begin_drawing!(window)
         button!(window, ID(1), placed(window, 10, 10, 80, 20), "Go")
-        level = slider!(window, ID(2), placed(window, 10, 40, 80, 20), level, 0:3)
+        level = slider!(window, ID(2), placed(window, 10, 40, 80, 20), level, 0:3)[]
         answer = ask()
         end_drawing!(window)
         return answer
@@ -1809,7 +1926,7 @@ end
     function frame(ask = () -> nothing)
         begin_drawing!(window)
         answer = ask()
-        draw_picker && (color = color_picker!(window, ID(1), placed(window, 10, 10, 100, 24), color))
+        draw_picker && (color = color_picker!(window, ID(1), placed(window, 10, 10, 100, 24), color)[])
         # Drawn after the picker, where its popup opens.
         button!(window, ID(2), placed(window, 10, 40, 300, 270), "Under") && (clicks += 1)
         end_drawing!(window)
@@ -1910,7 +2027,7 @@ end
 
     # Alpha is kept as it is.
     begin_drawing!(window)
-    @test color_picker!(window, ID(1), placed(window, 10, 10, 100, 24), RGBA(1, 0, 0, 0.5)) ===
+    @test color_picker!(window, ID(1), placed(window, 10, 10, 100, 24), RGBA(1, 0, 0, 0.5))[] ===
           RGBA{Float32}(1, 0, 0, 0.5)
     end_drawing!(window)
     close(window)
@@ -2011,13 +2128,13 @@ end
         if drawn
             row(i) = placed(window, 10, 10 + 30 * (i - 1), 200, 24)
             button!(window, ID(1), row(1), "Go") && (clicks += 1)
-            checked = checkbox!(window, ID(2), row(2), "Check", checked)
+            checked = checkbox!(window, ID(2), row(2), "Check", checked)[]
             # Widgets that show no text saying what they are for take a name.
-            level = slider!(window, ID(3), row(3), level, 0:3; name = "Level")
-            amount = slider!(window, ID(4), row(4), amount, (0, 1); name = "Amount")
-            mode = choice!(window, ID(5), row(5), mode, (:a, :b); name = "Mode")
-            text = text_field!(window, ID(6), row(6), text; name = "Text")
-            color = color_picker!(window, ID(7), row(7), color; name = "Color")
+            level = slider!(window, ID(3), row(3), level, 0:3; name = "Level")[]
+            amount = slider!(window, ID(4), row(4), amount, (0, 1); name = "Amount")[]
+            mode = choice!(window, ID(5), row(5), mode, (:a, :b); name = "Mode")[]
+            text = text_field!(window, ID(6), row(6), text; name = "Text")[]
+            color = color_picker!(window, ID(7), row(7), color; name = "Color")[]
             offset = scroll!(window, ID(8), placed(window, 220, 10, 70, 90), offset; name = "List") do rows
                 for i in 1:20
                     label!(window, row!(rows), "Item $i")

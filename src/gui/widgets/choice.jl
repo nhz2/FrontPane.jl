@@ -1,12 +1,13 @@
 # `choice!`: one of a few options, side by side.
 
 """
-    choice!(window, id::ID, rect, value, options; format = string, name = "")
+    choice!(window, id::ID, rect, value, options; format = string, name = "") -> WidgetResult
 
 A row of buttons filling `rect`, one for each of `options` (a tuple or
-vector), of which the one equal to `value` is lit. Returns the new value:
-`value`, or the option the user clicked, or moved to with the Left and Right
-keys while it has keyboard focus.
+vector), of which the one equal to `value` is lit. Returns a
+[`WidgetResult`](@ref) whose value is the new value: `value`, or the option
+the user clicked, or moved to with the Left and Right keys while it has
+keyboard focus. Each change is an edit done at once.
 
 Use it to pick one of a few alternatives that are all worth seeing at once.
 `format` turns an option into the text shown for it.
@@ -15,7 +16,7 @@ Use it to pick one of a few alternatives that are all worth seeing at once.
 to the eye. It is for screen readers, which FrontPane does not support yet.
 
 ```julia
-mode = choice!(window, ID(VIEW, 2), rect, mode, (:orbit, :pan, :zoom); name = "Mode")
+mode = choice!(window, ID(VIEW, 2), rect, mode, (:orbit, :pan, :zoom); name = "Mode")[]
 ```
 """
 function choice!(window::Window, id::ID, rect::Rect, value,
@@ -33,6 +34,7 @@ function choice!(window::Window, id::ID, rect::Rect, value,
     under_mouse = count == 0 || segment <= 0 || !(hovered || held) || isnan(gui.mouse[1]) ? 0 :
                   clamp(floor(Int, (gui.mouse[1] - rect.x) / segment) + 1, 1, count)
     selected = something(findfirst(isequal(value), options), 0)
+    given = selected
     if clicked && under_mouse != 0
         selected = under_mouse
     elseif focused && count > 0
@@ -48,6 +50,7 @@ function choice!(window::Window, id::ID, rect::Rect, value,
         selected = chosen
     end
     selected != 0 && (value = options[selected])
+    edit_done = selected != given           # each change is an edit of its own
     hovered && (gui.cursor = Cursors.hand)
 
     _draw_box!(window, rect, style.widget; focused)
@@ -66,7 +69,7 @@ function choice!(window::Window, id::ID, rect::Rect, value,
         _draw_label!(window, string(format(option)), PixelRect(x0, rect.y, x1 - x0, rect.height), style.text;
                      align = :center)
     end
-    return value
+    return WidgetResult(value, edit_done, false)
 end
 
 """

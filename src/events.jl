@@ -225,7 +225,7 @@ index when widgets are made in a loop:
 const SETTINGS = 1
 button!(window, ID(SETTINGS, 1), rect, "Reset")
 for (i, layer) in enumerate(layers)
-    layer.visible = checkbox!(window, ID(SETTINGS, 2, i), rows[i], layer.name, layer.visible)
+    layer.visible = checkbox!(window, ID(SETTINGS, 2, i), rows[i], layer.name, layer.visible)[]
 end
 ```
 

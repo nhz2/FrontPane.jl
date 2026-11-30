@@ -288,10 +288,10 @@ area = inset(area, 0.01, 0.015)
 row, area = cut_top(area, 0.05; gap = 0.012) # take a row off the top
 name, control = cut_left(row, 0.1; gap = 0.01)
 label!(window, name, "Speed")
-speed = slider!(window, ID(CONTROLS, 1), control, speed, 0:0.25:4; name = "Speed")
+speed = slider!(window, ID(CONTROLS, 1), control, speed, 0:0.25:4; name = "Speed")[]
 
 row, area = cut_top(area, 0.05; gap = 0.012)
-paused = checkbox!(window, ID(CONTROLS, 2), row, "Paused", paused)
+paused = checkbox!(window, ID(CONTROLS, 2), row, "Paused", paused)[]
 
 row, area = cut_top(area, 0.05; gap = 0.012)
 button!(window, ID(CONTROLS, 3), row, "Reset") && reset!(camera)
@@ -303,11 +303,11 @@ end_drawing!(window)
 | `label!(window, rect, text; align)` | Text in a rectangle. |
 | `selectable_label!(window, id, rect, text; align)` | Text like a label's that can be selected and copied, but not changed. |
 | `button!(window, id, rect, label)` | `true` in the frame it is clicked. |
-| `checkbox!(window, id, rect, label, checked)` | Returns the new state. |
+| `checkbox!(window, id, rect, label, checked)` | On or off. |
 | `slider!(window, id, rect, value, range; name)` | `range` is a range (the result is one of its elements) or `(low, high)`. |
 | `choice!(window, id, rect, value, options; name)` | One of a few options, all visible. |
 | `text_field!(window, id, rect, text; name)` | One line of editable text, with selection and the clipboard. |
-| `color_picker!(window, id, rect, color; name)` | A swatch that opens a popup with a color wheel (a ring of hues around a saturation/value square) and a hex field. Returns the new color. |
+| `color_picker!(window, id, rect, color; name)` | A swatch that opens a popup with a color wheel (a ring of hues around a saturation/value square) and a hex field. |
 | `push_overlay!(window)` / `pop_overlay!(window)` | What is drawn between them goes over the rest of the frame, for the eye and the mouse: for popups, menus and tooltips. Overlays nest. |
 | `background!(window, rect)` | A rounded surface behind a group of widgets; the mouse on it belongs to the interface. |
 | `scroll!(window, id, area, offset) do rows ... end` | Content of any height, laid out in `rows`, with a bar to drag and the wheel to scroll it. Returns the new offset. `begin_scroll!` / `end_scroll!` do the same without a function. |
@@ -373,6 +373,26 @@ that the slider in this frame is the one that was being dragged in the last.
 That is its `ID`: four integers of your choosing, for example a number for the
 group, one for the widget, and two left for loop indices. Two widgets in one
 frame may not share an `ID`.
+
+**What widgets return.** A button returns `true` in the frame it is
+clicked. The widgets with a value, from the checkbox to the color picker,
+return a `WidgetResult`: `result[]` is the new value, and two fields say how
+the user is changing it. `in_edit` is `true` while the user is in the middle
+of a change that takes several frames: holding a slider, typing in a text
+field that has focus, choosing in a color picker's open popup. `edit_done`
+is `true` in the frame such an edit ends, if it changed the value: a slider
+let go after being moved, a text field left after typing, a popup closed
+after choosing. A change made in one step, such as a click on a checkbox or
+choice or an arrow key on a slider, is done in the frame it is made. A
+slider being dragged returns a new value in every frame; `edit_done` is the
+moment to record an undo step, or to do something too slow to do in every
+frame:
+
+```julia
+result = slider!(window, ID(MESH, 1), row, resolution, 8:8:256; name = "Resolution")
+resolution = result[]
+result.edit_done && rebuild_mesh!(scene, resolution)
+```
 
 **Sharing input with a 3D view.** During a frame, these give the application
 the input the interface does not take:

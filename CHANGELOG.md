@@ -16,6 +16,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- `checkbox!`, `slider!`, `choice!`, `text_field!` and `color_picker!`
+  return a `WidgetResult` instead of the value: `result[]` is the value, and
+  `result.in_edit` and `result.edit_done` say whether the user is in the
+  middle of changing it (holding a slider, typing in a text field) and
+  whether they finished an edit that changed it in this frame, for undo
+  steps and for work too slow to do while a slider is dragged. Add `[]` to keep the old behavior:
+  `speed = slider!(...)[]`. `button!` still returns a `Bool`.
 - `draw_image!(window, texture, rect)` is now `draw_texture!(window, texture,
   rect)`. `draw_image!` is only for a matrix of colors, drawn unscaled at
   `(x, y)`. `draw_texture!` takes a `crop`, the part of the texture to draw.
