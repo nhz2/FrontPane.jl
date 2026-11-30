@@ -166,9 +166,11 @@ function _begin_gui_frame!(window::Window)
     gui.tabbed = false
     if locked
         # While the mouse is locked, the interface takes no input at all: no
-        # widget has the keyboard, so every key is the application's.
+        # widget has the keyboard, so every key is the application's, and a
+        # drag in progress ends here, before the widget is drawn.
         gui.focus = NO_ID
         gui.popup = NO_ID
+        gui.active = NO_ID
     elseif tabs > 0 && !isempty(order)
         backward = _shift_held(window.buttons)
         index = something(findfirst(==(gui.focus), order), backward ? 1 : 0)

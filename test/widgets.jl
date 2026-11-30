@@ -1743,6 +1743,37 @@ end
     @test_throws ArgumentError lock_mouse!(window, false)
 end
 
+@testset "locking the mouse ends a drag" begin
+    window = headless(size = (200, 100))
+    rect = placed(window, 20, 20, 100, 26)
+    level = 5
+    frame(ask = () -> nothing) = gui_frame(window) do
+        level = slider!(window, ID(1), rect, level, 0:10)
+        ask()
+    end
+    frame()
+    press!(window, 70, 33)
+    feed_mouse_position!(window, 102, 33)
+    frame()
+    @test level == 8 && window.gui.active == ID(1) && window.cursor === Cursors.resize_horizontal
+
+    # Locked mid-drag, with the button still down: in the first locked frame
+    # the slider is no longer held, and keeps the value it was dragged to.
+    frame(() -> lock_mouse!(window, true))
+    feed_locked_motion!(window, -30, 0)
+    frame(() -> @test window.gui.active == FrontPane.NO_ID)
+    @test level == 8 && window.cursor === Cursors.arrow
+    # Let go of the lock with the button still down: the drag does not come back.
+    lock_mouse!(window, false)
+    feed_mouse_position!(window, 30, 33)
+    frame()
+    @test level == 8 && window.gui.active == FrontPane.NO_ID
+    release!(window)
+    frame()
+    @test level == 8
+    close(window)
+end
+
 @testset "Escape leaves a widget reached with Tab" begin
     window = headless(size = (200, 100))
     level = 1
