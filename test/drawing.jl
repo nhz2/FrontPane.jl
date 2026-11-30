@@ -747,6 +747,18 @@ end
     end_drawing!(window)
     @test all(pixel -> close_to(pixel, RGBA(0.735, 0, 0, 1); tolerance = 3 / 255), screenshot(window))
 
+    # Part of a texture: a quarter of it, a half, and past its edge, where
+    # the edge texels repeat.
+    begin_drawing!(window)
+    draw_texture!(window, quarters, PixelRect(0, 0, 5, 5); crop = PixelRect(1, 0, 1, 1))
+    draw_texture!(window, quarters, PixelRect(0, 5, 10, 5); crop = PixelRect(0, 1, 2, 1))
+    draw_texture!(window, quarters, PixelRect(10, 0, 10, 10); crop = PixelRect(1, 1, 2, 2))
+    end_drawing!(window)
+    image = screenshot(window)
+    @test all(==(green), image[1:5, 1:5]) && all(==(black), image[1:5, 6:10])
+    @test all(==(blue), image[6:10, 1:5]) && all(==(white), image[6:10, 6:10])
+    @test all(==(white), image[:, 11:20])
+
     # Drawn to, and shown in the interface, in one frame.
     begin_drawing!(window)
     draw_texture!(window, target, PixelRect(0, 0, 20, 10))

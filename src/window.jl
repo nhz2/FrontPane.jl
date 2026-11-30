@@ -1475,10 +1475,19 @@ function draw_image!(window::Window, image::AbstractMatrix{<:Colorant}, x::Real,
 end
 
 """
-    draw_texture!(window, texture::GPUTexture, rect::PixelRect; opacity = 1)
+    draw_texture!(window, texture::GPUTexture, rect::PixelRect; crop, opacity = 1)
 
 Draw a [`GPUTexture`](@ref) stretched over `rect`, which is in pixels, with
 the texture's own `filter`. `opacity` scales the alpha of the whole texture.
+
+`crop` is the part of the texture to draw, a [`PixelRect`](@ref) in texels;
+the whole texture, `PixelRect(0, 0, texture.width, texture.height)`, unless
+given. With it, one texture can hold many pictures, such as a sheet of icons,
+each drawn on its own; give each some space around it if the texture's
+`filter` is `:linear` or it has mipmaps, which mix in the texels next to the
+edge. Beyond the
+texture's edges, a texture made with `repeat = true` repeats, and others
+repeat their edge texels.
 
 Nothing is copied: the texture is looked up when the frame is drawn, with
 what it holds then. A texture that was drawn to earlier in the same frame
@@ -1488,7 +1497,9 @@ must stay open until the frame has been handed over.
 Like images, triangles and text, textures are drawn in the order of the
 calls, are clipped by [`push_clip!`](@ref), and appear on top of the 3D scene.
 """
-function draw_texture!(window::Window, texture::GPUTexture, rect::PixelRect; opacity::Real = 1)
+function draw_texture!(window::Window, texture::GPUTexture, rect::PixelRect;
+                       crop::PixelRect = PixelRect(0, 0, texture.width, texture.height),
+                       opacity::Real = 1)
     _check_drawing(window)
     texture.open || throw(ArgumentError("the texture is closed"))
     texture.graphics === window.graphics || throw(ArgumentError("the texture belongs to another window"))
@@ -1497,9 +1508,12 @@ function draw_texture!(window::Window, texture::GPUTexture, rect::PixelRect; opa
     mode = texture.target ? PREMULTIPLIED_MODE : STRAIGHT_MODE
     _reserve_batch!(window, 6; texture = Int32(texture.index), mode) || return window   # clipped away entirely
     left, top, right, bottom = rect.x, rect.y, rect.x + rect.width, rect.y + rect.height
+    # The texture coordinates of a texture of the application's own run from 0 to 1.
+    u0, v0 = crop.x / texture.width, crop.y / texture.height
+    u1, v1 = (crop.x + crop.width) / texture.width, (crop.y + crop.height) / texture.height
     color = RGBA{Float32}(1, 1, 1, clamp(Float32(opacity), 0, 1))
-    a, b = Vertex(left, top, 0, 0, color), Vertex(right, top, 1, 0, color)
-    c, d = Vertex(right, bottom, 1, 1, color), Vertex(left, bottom, 0, 1, color)
+    a, b = Vertex(left, top, u0, v0, color), Vertex(right, top, u1, v0, color)
+    c, d = Vertex(right, bottom, u1, v1, color), Vertex(left, bottom, u0, v1, color)
     push!(window.vertices, a, b, c, a, c, d)
     return window
 end

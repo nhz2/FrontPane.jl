@@ -56,7 +56,7 @@ application that also draws with Vulkan ends the frame differently; see
 | `begin_drawing!(window)` | Start a frame; updates `window.size` (pixels) and `window.scale`, which then stay fixed for the frame. |
 | `append_texture!(window, image)` | Add a grayscale image to the window's texture; returns the `PixelRect` of texels it occupies. |
 | `draw_image!(window, image, x, y)` | Draw a color image, one element per pixel, at a pixel offset. Copied for this frame only. |
-| `draw_texture!(window, texture, rect)` | Draw a `GPUTexture` stretched over a `PixelRect`, such as a 3D view rendered to it. Not copied. |
+| `draw_texture!(window, texture, rect; crop)` | Draw a `GPUTexture`, or the `crop` of it, stretched over a `PixelRect`: a 3D view rendered to it, or a picture uploaded once. Not copied. |
 | `draw_rect!(window, rect, color; radius)` | A filled rectangle with smooth rounded corners. |
 | `push_clip!(window, PixelRect(x, y, w, h))` / `pop_clip!(window)` | Nested clip rectangles. |
 | `draw_tri!(window, a, b, c)` | A triangle of `Vertex(x, y, u, v, color)`. Also accepts a vector of vertices. |

@@ -108,10 +108,11 @@ end
 Scene(window::Window) =
     Scene(GPUPipeline(window, VERTEX_SHADER, FRAGMENT_SHADER), GPUBuffer(window, CORNERS))
 
-# Draw the cube turned by `angle`, in the window's render pass, on the command
-# buffer of the frame.
-function draw_scene(scene::Scene, window::Window, command_buffer, angle)
-    constants = Constants(cube_transform(window.size..., angle), scene.corners.address, 0, cube_light(angle))
+# Draw the cube turned by `angle`, in the render pass in progress on the
+# command buffer of the frame, which draws to `width` × `height` pixels: the
+# window's own, or one to a texture.
+function draw_scene(scene::Scene, width, height, command_buffer, angle)
+    constants = Constants(cube_transform(width, height, angle), scene.corners.address, 0, cube_light(angle))
     draw_pipeline!(command_buffer, scene.pipeline, constants; vertices = length(CORNERS))
     return
 end

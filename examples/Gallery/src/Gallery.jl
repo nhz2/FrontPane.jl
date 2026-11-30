@@ -3,7 +3,8 @@
 
 One window that shows everything FrontPane does, a page at a time: every
 widget, the drawing functions, what the window reports about input, and the
-window itself. A cube drawn with Vulkan (`src/cube.jl`) turns behind it all.
+window itself. A cube drawn with Vulkan (`src/cube.jl`) turns behind it all,
+and on the drawing page in a panel too, drawn to a texture.
 
 Run it with `Gallery.main()`, or `julia --project=examples/Gallery -m Gallery`.
 The pages are picked at the top; Escape or closing the window quits.
@@ -84,8 +85,8 @@ end
     App(window)
 
 The gallery running in `window`: the window, the scene behind it and the
-[`State`](@ref). The scene and the checkerboard belong to the window and are
-freed with it; the second window, while it is open, is closed with
+[`State`](@ref). The scene, the checkerboard and the texture the cube is drawn
+to belong to the window and are freed with it; the second window, while it is open, is closed with
 [`close_other!`](@ref).
 """
 mutable struct App
@@ -94,6 +95,7 @@ mutable struct App
     const state::State
     const texture::PixelRect                # where the checkerboard is in the window's atlas
     const plasma::Matrix{RGBA{N0f8}}        # an image that is made anew every frame
+    const view::GPUTexture                  # the cube, for the panel on the drawing page
     const device_name::String
     other::Union{Nothing,Window}            # the second window, while it is open
 end
@@ -105,8 +107,12 @@ function App(window::Window)
     # Vulkan's C API, with the handles the window exposes.
     properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(window, window.physical_device)
     name = String(UInt8[c % UInt8 for c in properties.deviceName if c != 0])
+    # A texture to draw the cube to. It is drawn in the interface smaller than
+    # it is, which smooths the cube's edges, and it keeps its size when the
+    # panel changes size: it is only stretched.
+    view = GPUTexture(window, 512, 512)
     return App(window, Scene(window), State(), texture,
-               fill(RGBA{N0f8}(0, 0, 0, 1), 96, 96), name, nothing)
+               fill(RGBA{N0f8}(0, 0, 0, 1), 96, 96), view, name, nothing)
 end
 
 """
@@ -254,7 +260,7 @@ function drawing_page!(app::App, at)
 
     # A color image made anew every frame, drawn pixel for pixel.
     rows = Rows(at.right, row_height(window); gap = 0.012)
-    label!(window, row!(rows), "An image that changes every frame, and clipping.")
+    label!(window, row!(rows), "Images, clipping, and a 3D view in a texture.")
     area = pixel_rect(window, rows.area)
     plasma, time = app.plasma, state.time
     for column in axes(plasma, 2), row in axes(plasma, 1)
@@ -274,6 +280,16 @@ function drawing_page!(app::App, at)
         draw_rect!(window, PixelRect(stripes.x + 20index, stripes.y, 10, stripes.height), colorant"gold")
     end
     pop_clip!(window)
+
+    # A panel with the cube in it: drawn to a texture with Vulkan (see
+    # `step!`), and shown here in the order of the interface, so that it is
+    # clipped and faded like the rest of it.
+    top = stripes.y + stripes.height + 20
+    side = min(area.width, area.y + area.height - top)
+    if side > 32
+        panel = PixelRect(area.x, top, side, side)
+        draw_texture!(window, app.view, panel; opacity = state.opacity)
+    end
     return
 end
 
@@ -569,13 +585,19 @@ function step!(app::App)
     page === :input ? input_page!(app, at) :
     page === :drop ? drop_page!(app, at) : window_page!(app, at)
 
-    # The frame: the cube if it is wanted, and the interface over it.
+    # The frame: the cube, and the interface over it. On the drawing page the
+    # cube is also drawn to a texture first, which the interface shows in a panel.
     commands = begin_commands!(window)
     shown = commands !== nothing           # dropped: the window is hidden, or was just resized
     if commands !== nothing
+        if page === :drawing
+            begin_pass!(commands, app.view; background = RGB(0.1, 0.1, 0.16))
+            draw_scene(app.scene, app.view.width, app.view.height, commands.command_buffer, state.angle)
+            end_pass!(commands)
+        end
         begin_pass!(commands)
         state.show_scene &&
-            draw_scene(app.scene, window, commands.command_buffer, state.angle)
+            draw_scene(app.scene, window.size..., commands.command_buffer, state.angle)
         draw_gui!(commands)
         submit_commands!(commands)
     end

@@ -27,6 +27,17 @@ using Base.ScopedValues: @with
         end
     end
 
+    @testset "the cube in a panel" begin
+        show!(:drawing)
+        image = screenshot(window)
+        # Drawn to a texture and shown in the right column, below the stripes.
+        cube = count(pixel -> red(pixel) > 0.3 && red(pixel) > 2green(pixel), image[400:end, 500:end])
+        @test cube > 10_000
+        # And behind the page too, where it shows through the panel: the
+        # middle of the window is not the panel's own color.
+        @test image[200, 495] != image[650, 40]
+    end
+
     @testset "time moves only when fed" begin
         time, angle = state.time, state.angle
         step!(app)
