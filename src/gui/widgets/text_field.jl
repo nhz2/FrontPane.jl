@@ -236,15 +236,15 @@ function _line_input!(window::Window, widget::ID, inner::PixelRect, text::String
                 key = event.button
                 shift, words = _shift_held(event.buttons), _word_held(event.buttons)
                 from, to = minmax(gui.anchor, gui.caret)
-                if _command_held(event.buttons) && key === Buttons.key_a
+                if _shortcut_held(event.buttons) && key === Buttons.key_a
                     gui.anchor, gui.caret = 0, length(characters)
-                elseif _command_held(event.buttons) &&
+                elseif _shortcut_held(event.buttons) &&
                        (key === Buttons.key_c || editable && key === Buttons.key_x)
                     if from != to
                         set_clipboard!(window, String(characters[from + 1:to]))
                         key === Buttons.key_x && (changed |= _delete_selection!(gui, characters))
                     end
-                elseif editable && _command_held(event.buttons) && key === Buttons.key_v
+                elseif editable && _shortcut_held(event.buttons) && key === Buttons.key_v
                     changed |= _insert_text!(gui, characters, get_clipboard(window))
                 elseif key === Buttons.key_left
                     # Without Shift, a selection collapses to its near end.

@@ -1389,6 +1389,21 @@ end
         feed_button!(window, Buttons.key_right_alt, false)
         feed_button!(window, Buttons.key_left_control, false)
         @test fields() == ID(1) && texts == ["one@", "two", "six"]
+        # Nor are AltGr's letters the field's shortcuts: AltGr+A types `ą` on
+        # a Polish keyboard rather than selecting all, and AltGr+X `ź` rather
+        # than cutting.
+        function altgr!(key, typed)
+            foreach(b -> feed_button!(window, b, true), (Buttons.key_left_control, Buttons.key_right_alt, key))
+            feed_text!(window, typed)
+            foreach(b -> feed_button!(window, b, false), (key, Buttons.key_right_alt, Buttons.key_left_control))
+        end
+        first_field()
+        altgr!(Buttons.key_a, "ą")
+        @test fields() == ID(1) && texts[1] == "oneą"
+        set_clipboard!(window, "before")
+        feed_key!(window, Buttons.key_home; holding = Buttons.key_left_shift)
+        altgr!(Buttons.key_x, "ź")
+        @test fields() == ID(1) && texts[1] == "ź" && get_clipboard(window) == "before"
     end
     # Typing, then a press on a field drawn earlier: its drag selects.
     first_field()

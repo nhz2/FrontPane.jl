@@ -267,7 +267,7 @@ end
 # Whether text in `event` comes with a shortcut, as some systems also report
 # a character for Ctrl or Cmd with a letter: then it is not typed. Ctrl with
 # Alt is AltGr (see `_altgr_held`), which does type.
-_is_shortcut_text(event::Event) = _command_held(event.buttons) && !_altgr_held(event.buttons)
+_is_shortcut_text(event::Event) = _shortcut_held(event.buttons)
 
 # Whether `buttons` hold what Windows reports AltGr as, Ctrl with Alt: on many
 # keyboards outside the US, the key that types characters such as `@`. There
@@ -295,7 +295,7 @@ function _is_application_shortcut(event::Event)
     event.tag === EventTags.button && event.pressed || return false
     button, buttons = event.button, event.buttons
     return Int(button) < _FIRST_MOUSE_BUTTON && !_is_modifier(button) && !(button in _WIDGET_SHORTCUT_KEYS) &&
-           _command_held(buttons) && !_altgr_held(buttons)
+           _shortcut_held(buttons)
 end
 
 # What the interface leaves to the application in this frame, for `pressed`
@@ -842,7 +842,12 @@ _command_held(buttons::ButtonSet) = Sys.isapple() ?
     _either_held(buttons, Buttons.key_left_control, Buttons.key_right_control)
 _word_held(buttons::ButtonSet) = Sys.isapple() ?
     _either_held(buttons, Buttons.key_left_alt, Buttons.key_right_alt) :
-    _either_held(buttons, Buttons.key_left_control, Buttons.key_right_control)
+    _control_held(buttons) && !_altgr_held(buttons)
+
+# Whether `buttons` hold the key that goes with shortcuts, Ctrl or Cmd, for a
+# shortcut: not as part of AltGr (see `_altgr_held`), which types characters.
+# Every shortcut, a widget's or the application's, goes by this.
+_shortcut_held(buttons::ButtonSet) = _command_held(buttons) && !_altgr_held(buttons)
 
 # The part of `rect` that the current clip lets through.
 function _visible(window::Window, rect::PixelRect)
