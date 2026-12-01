@@ -73,7 +73,10 @@ They are valid until the window is closed.
   submits to. Use it only from the task that owns the window; FrontPane
   submits to it only in its own functions, such as `end_drawing!`.
 - `color_format::VkFormat`: the format of the image a frame is drawn to and
-  the display shows. It is an sRGB format, so shaders write linear light.
+  the display shows, and of a [`RenderTexture`](@ref) unless it is made with
+  another: `VK_FORMAT_B8G8R8A8_SRGB`, or `VK_FORMAT_R8G8B8A8_SRGB` where the
+  window system offers only that. It is an sRGB format, so shaders write
+  linear light.
 - `depth_format::VkFormat`: the format of the depth image of the window's own
   render pass, the one [`begin_pass!`](@ref) begins.
 """
@@ -143,7 +146,7 @@ mutable struct Window
     pending::Int        # the `serial` of the frame that was begun and not ended; 0: none
     frame_serial::Int   # of the last frame that was begun
     in_pass::Bool       # a render pass that `begin_pass!` began is in progress
-    pass_target::Union{Nothing,GPUTexture}      # the texture it draws to, if it does
+    pass_target::Union{Nothing,RenderTexture}      # the texture it draws to, if it does
 end
 
 # Windows stay reachable until they are closed, so an on-screen window never
@@ -437,8 +440,9 @@ function _open_window(title::String, width::Int, height::Int, maximized::Bool, h
         queue = graphics.queue = @vkout VkQueue vkGetDeviceQueue(graphics, device, family, 0)
         # A frame that is copied to a window is laid out as the window systems
         # take one: B G R and a byte they do not look at (see `_show_pixels!`).
+        # A headless one is too, so that it is drawn as most windows are.
         color_format = !offscreen ? _pick_surface_format(graphics, physical_device, graphics.surface) :
-                       handle != C_NULL ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_R8G8B8A8_SRGB
+                       VK_FORMAT_B8G8R8A8_SRGB
         depth_format = _pick_depth_format(graphics, physical_device)
         _create_gui_objects!(graphics, family, color_format, depth_format)
         properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(graphics, physical_device)
@@ -1482,10 +1486,10 @@ function draw_image!(window::Window, image::AbstractMatrix{<:Colorant}, x::Real,
 end
 
 """
-    draw_texture!(window, texture::GPUTexture, rect::PixelRect; crop, opacity = 1)
+    draw_texture!(window, texture::AbstractGPUTexture, rect::PixelRect; crop, opacity = 1)
 
-Draw a [`GPUTexture`](@ref) stretched over `rect`, which is in pixels, with
-the texture's own `filter`. `opacity` scales the alpha of the whole texture.
+Draw a [`GPUTexture`](@ref) or a [`RenderTexture`](@ref) stretched over
+`rect`, which is in pixels, with the texture's own `filter`. `opacity` scales the alpha of the whole texture.
 
 `crop` is the part of the texture to draw, a [`PixelRect`](@ref) in texels;
 the whole texture, `PixelRect(0, 0, texture.width, texture.height)`, unless
@@ -1497,23 +1501,22 @@ texture's edges, a texture made with `repeat = true` repeats, and others
 repeat their edge texels.
 
 Nothing is copied: the texture is looked up when the frame is drawn, with
-what it holds then. A texture that was drawn to earlier in the same frame
-shows that, which puts a 3D view in a panel of the interface. The texture
+what it holds then. A `RenderTexture` that was drawn to earlier in the same
+frame shows that, which puts a 3D view in a panel of the interface. The texture
 must stay open until the frame has been handed over.
 
 Like images, triangles and text, textures are drawn in the order of the
 calls, are clipped by [`push_clip!`](@ref), and appear on top of the 3D scene.
 """
-function draw_texture!(window::Window, texture::GPUTexture, rect::PixelRect;
+function draw_texture!(window::Window, texture::AbstractGPUTexture, rect::PixelRect;
                        crop::PixelRect = PixelRect(0, 0, texture.width, texture.height),
                        opacity::Real = 1)
     _check_drawing(window)
     texture.open || throw(ArgumentError("the texture is closed"))
     texture.graphics === window.graphics || throw(ArgumentError("the texture belongs to another window"))
     (rect.width > 0 && rect.height > 0) || return
-    # What was drawn to a texture has its alpha multiplied into its colors.
-    mode = texture.target ? PREMULTIPLIED_MODE : STRAIGHT_MODE
-    _reserve_batch!(window, 6; texture = Int32(texture.index), mode) || return   # clipped away entirely
+    # Every texture has its alpha multiplied into its colors.
+    _reserve_batch!(window, 6; texture = Int32(texture.index), mode = PREMULTIPLIED_MODE) || return   # clipped away entirely
     left, top, right, bottom = rect.x, rect.y, rect.x + rect.width, rect.y + rect.height
     # The texture coordinates of a texture of the application's own run from 0 to 1.
     u0, v0 = crop.x / texture.width, crop.y / texture.height
@@ -1732,7 +1735,7 @@ end
 
 """
     begin_pass!(commands)
-    begin_pass!(commands, texture::GPUTexture; background = window.background)
+    begin_pass!(commands, texture::RenderTexture; background = window.background)
     begin_pass!(commands, info::VkChain{VkRenderingInfo})
 
 Begin a render pass on the frame's command buffer. [`end_pass!`](@ref) ends
@@ -1744,8 +1747,8 @@ the frame's depth image, and starts with the color cleared to
 to the whole window. A [`GPUPipeline`](@ref) draws in this pass unless it was
 made for other formats.
 
-The second form begins a render pass that draws to a texture instead, one
-that was made with a size (see [`GPUTexture`](@ref)): with the texture's depth
+The second form begins a render pass that draws to a [`RenderTexture`](@ref)
+instead: with the texture's depth
 image if it has one, and the viewport and the scissor set to the whole
 texture. It starts with the color cleared to `background`, or with what was
 drawn to the texture before if that is `nothing`. When the pass ends, shaders
@@ -1753,7 +1756,7 @@ can look up what was drawn, and [`draw_texture!`](@ref) can show it in the
 interface:
 
 ```julia
-view = GPUTexture(window, 512, 512)                 # once
+view = RenderTexture(window, 512, 512)              # once
 
 begin_drawing!(window)
 draw_texture!(window, view, PixelRect(20, 20, 512, 512))   # where it goes in the interface
@@ -1801,14 +1804,12 @@ function begin_pass!(commands::Commands, info::VkChain{VkRenderingInfo})
     return nothing
 end
 
-function begin_pass!(commands::Commands, texture::GPUTexture;
+function begin_pass!(commands::Commands, texture::RenderTexture;
                      background::Union{Nothing,Colorant} = commands.window.background)
     _check_no_pass(commands)
     window = commands.window
     texture.open || throw(ArgumentError("the texture is closed"))
     texture.graphics === window.graphics || throw(ArgumentError("the texture belongs to another window"))
-    texture.target || throw(ArgumentError(
-        "this texture was made from an image; one that is drawn to is made with a size, `GPUTexture(window, width, height)`"))
     cmd = commands.command_buffer
     keep = background === nothing
     color_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT

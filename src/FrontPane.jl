@@ -24,7 +24,7 @@ module FrontPane
 
 using Artifacts: Artifacts, @artifact_str
 using Base.ScopedValues: ScopedValue
-using Colors: Colors, Colorant, Color, TransparentColor, RGB, RGBA, HSV, Gray, gray, N0f8
+using Colors: Colors, Colorant, Color, TransparentColor, RGB, RGBA, BGRA, HSV, Gray, gray, N0f8
 using Colors.FixedPointNumbers: Normed
 using FreeType: FreeType
 using SHA: sha256
@@ -52,7 +52,7 @@ export open_window, begin_drawing!, end_drawing!, Commands, begin_commands!, beg
        get_clipboard_paths, set_clipboard_paths!,
        Cursor, Cursors, Gui,
        Window, Event, EventTag, EventTags, Button, Buttons, ButtonSet, Vertex, Rect, PixelRect,
-       GPUBuffer, GPUPipeline, GPUTexture, write_buffer!, write_texture!, draw_pipeline!, @glsl_str, @glsl_file,
+       GPUBuffer, GPUPipeline, AbstractGPUTexture, GPUTexture, RenderTexture, write_buffer!, write_texture!, is_srgb, draw_pipeline!, @glsl_str, @glsl_file,
        Font, JULIAMONO, DEJAVU_SANS, font_metrics, draw_text!, measure_text, measure_ink, clear_atlas!, draw_rect!,
        ID, Style, WidgetResult, label!, button!, checkbox!, slider!, choice!, text_field!, selectable_label!,
        color_picker!, begin_scroll!, end_scroll!, scroll!, push_overlay!, pop_overlay!, drop_target!,

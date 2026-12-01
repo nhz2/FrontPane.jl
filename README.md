@@ -53,24 +53,23 @@ application that also draws with Vulkan ends the frame differently; see
 
 | | |
 |---|---|
-| `begin_drawing!(window)` | Start a frame; updates `window.size` (pixels) and `window.scale`, which then stay fixed for the frame. |
+| `begin_drawing!(window)` | Start a frame. |
 | `append_texture!(window, image)` | Add a grayscale image to the window's texture; returns the `PixelRect` of texels it occupies. |
-| `draw_image!(window, image, x, y)` | Draw a color image, one element per pixel, at a pixel offset. Copied for this frame only. |
-| `draw_texture!(window, texture, rect; crop)` | Draw a `GPUTexture`, or the `crop` of it, stretched over a `PixelRect`: a 3D view rendered to it, or a picture uploaded once. Not copied. |
-| `draw_rect!(window, rect, color; radius)` | A filled rectangle with smooth rounded corners. |
+| `draw_image!(window, image, x, y)` | Draw a color image. |
+| `draw_texture!(window, texture, rect; crop)` | Draw a `GPUTexture` or a `RenderTexture`. |
+| `draw_rect!(window, rect, color; radius)` | A filled rectangle with rounded corners. |
 | `push_clip!(window, PixelRect(x, y, w, h))` / `pop_clip!(window)` | Nested clip rectangles. |
 | `draw_tri!(window, a, b, c)` | A triangle of `Vertex(x, y, u, v, color)`. Also accepts a vector of vertices. |
-| `end_drawing!(window)` | Hand the frame to the GPU, without waiting for it to be drawn or displayed. Returns `false` if it was dropped (minimized, or resized mid-frame). |
+| `end_drawing!(window)` | Hand the frame to the GPU and wait for it to be drawn or displayed. Returns `false` if it was dropped (minimized, or resized mid-frame). |
 
 Positions are pixels from the top-left corner, and rectangles are
 `PixelRect(x, y, width, height)`, `(x, y)` their top-left corner. Colors are any `Colors.jl` color
 and are blended in linear light. For shapes in a plain color, use texture
 coordinates `(0, 0)`.
 
-A window has one texture: a grayscale atlas that it manages itself, whose value
+A window has a grayscale atlas that it manages itself, whose value
 scales the opacity of the vertex color. Text is drawn from it, and
-`append_texture!(window, image)` adds an image of your own (icons, a colorbar
-mask, your own glyphs), indexed `image[row, column]`. It returns the rectangle
+`append_texture!(window, image)` adds an image of your own (icons, your own glyphs), indexed `image[row, column]`. It returns the rectangle
 of texels the image occupies, which is what you use for texture coordinates.
 Add an image once and keep its rectangle; everything in the atlas can be drawn
 in the same frame.
@@ -616,20 +615,26 @@ wood = GPUTexture(window, image)             # any matrix of colors, such as Fil
 draw_pipeline!(commands.command_buffer, pipeline, Constants(transform, wood.index); vertices = 36)
 ```
 
-- `GPUTexture(window, image; filter = :linear, repeat = false, mipmaps = true, srgb = true)`:
+- `GPUTexture(window, image; filter = :linear, repeat = false, mipmaps = true, srgb = true, premultiplied = false)`:
   `:nearest` shows the pixels, `repeat` tiles the picture, `mipmaps` keeps it
   from flickering where it is drawn small, and `srgb = false` is for pictures
-  that hold numbers rather than colors.
-- `write_texture!(texture, image)` replaces the picture with one of the same size.
+  that hold numbers rather than colors. The texture holds 8 bits per channel.
+- `write_texture!(texture, image; srgb, premultiplied)` replaces the picture
+  with one of the same size, of any colors.
 
-A texture can also be drawn to. `GPUTexture(window, width, height)` makes an
-empty one, and `begin_pass!(commands, texture)` begins a render pass that
-draws to it instead of to the window. Afterwards it is a texture like any
-other: for a shader of a later pass, or for the interface, where
+Shaders get every texture's colors with alpha multiplied in, in linear light.
+Images are converted to that as they are copied: `Colors.jl` colors keep alpha
+apart, and `premultiplied = true` is for images that already have it
+multiplied in, such as Cairo's.
+
+A `RenderTexture` is drawn to instead. `RenderTexture(window, width, height)`
+makes an empty one, and `begin_pass!(commands, texture)` begins a render pass
+that draws to it instead of to the window. Afterwards it is looked up like a
+`GPUTexture`: by a shader of a later pass, or by the interface, where
 `draw_texture!(window, texture, rect)` shows it. That puts a 3D view in a panel:
 
 ```julia
-view = GPUTexture(window, 512, 512)                 # once
+view = RenderTexture(window, 512, 512)              # once
 
 begin_drawing!(window)
 draw_texture!(window, view, PixelRect(20, 20, 512, 512))   # where it goes in the interface
@@ -643,6 +648,12 @@ if commands !== nothing
     submit_commands!(commands)
 end
 ```
+
+A `RenderTexture` has the window's color format, `window.color_format`, and a
+depth image, so the pipelines made for the window draw to it too.
+`format` and `depth = false` make other kinds, such as
+`VK_FORMAT_R16G16B16A16_SFLOAT` for colors brighter than white, with pipelines
+made for them.
 
 Buffers, pipelines and textures are destroyed with their window, or earlier by `close`.
 When `submit_commands!` returns, the GPU has finished the frame, so a buffer can

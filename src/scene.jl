@@ -114,19 +114,17 @@ end
 
 """
     GPUTexture(window, image::AbstractMatrix{<:Colorant}; filter = :linear, repeat = false,
-               mipmaps = true, srgb = true) -> GPUTexture
-    GPUTexture(window, width, height; filter = :linear, repeat = false,
-               format = window.color_format, depth = true) -> GPUTexture
+               mipmaps = true, srgb = true, premultiplied = false) -> GPUTexture
 
-A picture on the GPU that shaders can look colors up in. The first form makes
-a copy of `image`, `image[1, 1]` being its top-left pixel; replace the picture
-with `write_texture!(texture, image)`. The second makes a picture of a size, in
-pixels, that is drawn to: see below.
+A picture on the GPU that shaders can look colors up in: a copy of `image`,
+`image[1, 1]` being its top-left pixel. Replace the picture with
+[`write_texture!`](@ref). A picture that is drawn to on the GPU instead is a
+[`RenderTexture`](@ref).
 
 A shader gets at the texture through its number, `texture.index`, which is
 passed along with a draw call ([`draw_pipeline!`](@ref)) as the address of a
-[`GPUBuffer`](@ref) is. Every texture of the window is an element of one
-array, which a [`GPUPipeline`](@ref)'s shaders declare, in GLSL:
+[`GPUBuffer`](@ref) is. Every texture of the window, of either kind, is an
+element of one array, which a [`GPUPipeline`](@ref)'s shaders declare, in GLSL:
 
 ```glsl
 #extension GL_EXT_nonuniform_qualifier : require
@@ -143,60 +141,44 @@ top-left corner of the picture to `(1, 1)` at the bottom-right. An index that
 differs from one pixel or one vertex to the next, rather than from one draw to
 the next, is written `textures[nonuniformEXT(index)]`.
 
+A shader gets colors with their alpha multiplied in, from every texture: the
+picture is stored so. The texture holds 8 bits per channel, red, green, blue
+and alpha; `image` may be of any colors, which are converted.
+
 - `filter = :linear`: between pixels of the picture, colors are mixed.
   `:nearest` takes the nearest one, for pictures whose pixels should show.
 - `repeat = false`: outside the picture, the color of its edge goes on. With
   `true` the picture repeats.
 - `mipmaps = true`: smaller copies of the picture are made and used where it
   is drawn small, which keeps it from flickering there.
-- `srgb = true`: the picture holds colors, and a shader gets them in linear
-  light, with alpha as it is in `image`, not multiplied in. With `false` the
-  numbers reach the shader as they are, each channel from 0 to 1, for pictures
-  that hold something else, such as directions.
-
-# A texture that is drawn to
-A texture made with a size starts out transparent, and gets its picture from
-a render pass: [`begin_pass!(commands, texture)`](@ref begin_pass!) begins one
-that draws to it instead of to the window. After the pass it is a texture like
-any other, for the passes that follow, in the same frame and in later ones:
-the view of a second camera, a scene to work over with another shader, or a
-3D view to show in a panel of the interface with [`draw_texture!`](@ref).
-
-- `format = window.color_format`: what a pixel holds. The default is what the
-  window's own render pass draws to, so one [`GPUPipeline`](@ref) draws in
-  both. Another format, such as `VK_FORMAT_R16G16B16A16_SFLOAT` for colors
-  brighter than white, needs pipelines made for it.
-- `depth = true`: the pass that draws to the texture has a depth image, as the
-  window's own has, of the format `window.depth_format`. Without one, the
-  pipelines that draw to it are made with `depth_format = VK_FORMAT_UNDEFINED`.
-
-Its colors have their alpha multiplied in, as everything that is drawn has.
-A pass must not look up colors in the texture it draws to.
+- `srgb = true`: `image` holds colors, sRGB-encoded as `Colors.jl` colors are,
+  and a shader gets them in linear light. With `false` it holds numbers,
+  which reach the shader as they are, each channel from 0 to 1, for pictures
+  that hold something else, such as directions. [`is_srgb`](@ref) tells which.
+- `premultiplied = false`: `image`'s colors have their alpha apart from them,
+  as `Colors.jl` colors do. With `true` it is already multiplied in, as in
+  Cairo's images: into the sRGB-encoded colors if `srgb`.
 
 # Fields
 - `index::UInt32`: the texture's place in the array.
 - `width::Int`, `height::Int`: in pixels.
 - `handle::VkImage`, `view::VkImageView`, `format::VkFormat`: for use with
-  Vulkan's C API. The image is in the layout
-  `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`, except during a pass that draws
-  to it.
-- `depth_handle::VkImage`, `depth_view::VkImageView`, `depth_format::VkFormat`:
-  the depth image of a texture that is drawn to; null without one.
+  Vulkan's C API. `format` is `VK_FORMAT_R8G8B8A8_SRGB`, or
+  `VK_FORMAT_R8G8B8A8_UNORM` without `srgb`. The image is in the layout
+  `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`.
 
 The texture is destroyed by `close(texture)`, or with its window; its index is
 then given to a texture that is made later. A window takes a few thousand
 textures at a time, fewer on some graphics devices.
 """
 function GPUTexture(window::Window, image::AbstractMatrix{<:Colorant}; filter::Symbol = :linear,
-                    repeat::Bool = false, mipmaps::Bool = true, srgb::Bool = true)
+                    repeat::Bool = false, mipmaps::Bool = true, srgb::Bool = true,
+                    premultiplied::Bool = false)
     window.open || throw(ArgumentError("the window is closed"))
-    filter in (:linear, :nearest) ||
-        throw(ArgumentError("`filter` is `:linear` or `:nearest`, not `$(repr(filter))`"))
+    _check_filter(filter)
     height, width = size(image)
-    (width > 0 && height > 0) || throw(ArgumentError("a texture needs at least one pixel"))
-    limit = window.max_texture_size
-    max(width, height) <= limit || throw(ArgumentError(
-        "the image is $(width)×$(height) but the graphics device supports at most $limit pixels per side"))
+    _check_texture_size(window, width, height)
+    rows = _texture_rows(image, srgb, premultiplied, srgb)
     g = window.graphics
     _check_texture_room(g)
     levels = mipmaps ? ndigits(max(width, height); base = 2) : 1
@@ -205,10 +187,11 @@ function GPUTexture(window::Window, image::AbstractMatrix{<:Colorant}; filter::S
         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
         VK_IMAGE_ASPECT_COLOR_BIT; levels)
     try
-        _fill_texture!(g, handle, width, height, levels, image)
-        return _register_texture!(g, handle, memory, view, width, height, levels, format, false,
-            VkImage(C_NULL), VkDeviceMemory(C_NULL), VkImageView(C_NULL), VK_FORMAT_UNDEFINED,
-            filter === :linear, repeat)
+        _fill_texture!(g, handle, width, height, levels, rows)
+        index = _texture_index!(g, view, filter === :linear, repeat, levels > 1)
+        texture = GPUTexture(handle, memory, view, index, width, height, levels, format, g, true)
+        push!(g.textures, texture)
+        return texture
     catch
         vkDestroyImageView(g, g.device, view, C_NULL)
         vkDestroyImage(g, g.device, handle, C_NULL)
@@ -217,16 +200,70 @@ function GPUTexture(window::Window, image::AbstractMatrix{<:Colorant}; filter::S
     end
 end
 
-function GPUTexture(window::Window, width::Integer, height::Integer; filter::Symbol = :linear,
-                    repeat::Bool = false, format::VkFormat = window.color_format, depth::Bool = true)
-    window.open || throw(ArgumentError("the window is closed"))
-    filter in (:linear, :nearest) ||
-        throw(ArgumentError("`filter` is `:linear` or `:nearest`, not `$(repr(filter))`"))
+# Not `repr(filter)`, which a trimmed program (`juliac --trim`) cannot call.
+_check_filter(filter::Symbol) = filter in (:linear, :nearest) ||
+    throw(ArgumentError("`filter` is `:linear` or `:nearest`, not `:" * String(filter) * "`"))
+
+function _check_texture_size(window::Window, width::Integer, height::Integer)
     (width > 0 && height > 0) || throw(ArgumentError("a texture needs at least one pixel"))
     limit = window.max_texture_size
     max(width, height) <= limit || throw(ArgumentError(
         "the texture is to be $(width)×$(height) but the graphics device supports at most $limit pixels per side"))
+    return
+end
+
+"""
+    RenderTexture(window, width, height; format = window.color_format, depth = true,
+                  filter = :linear, repeat = false) -> RenderTexture
+
+A picture on the GPU of `width` by `height` pixels that render passes draw
+to: [`begin_pass!(commands, texture)`](@ref begin_pass!) begins one that draws
+to it instead of to the window. It starts out transparent. After the pass,
+shaders look colors up in it through `texture.index` as in a
+[`GPUTexture`](@ref), in the passes that follow, in the same frame and in
+later ones: the view of a second camera, a scene to work over with another
+shader, or a 3D view to show in a panel of the interface with
+[`draw_texture!`](@ref). A pass must not look up colors in the texture it
+draws to.
+
+Its colors have their alpha multiplied in, as everything that is drawn has,
+so it is drawn in the interface as a `GPUTexture` is.
+
+- `format = window.color_format`: what a pixel holds. The default is what the
+  window's own render pass draws to, so one [`GPUPipeline`](@ref) draws in
+  both. Another, such as `VK_FORMAT_R16G16B16A16_SFLOAT` for colors brighter
+  than white, needs pipelines made for it; it must be a color format that the
+  graphics device can draw to and look colors up in, also between pixels
+  with `filter = :linear`.
+- `depth = true`: the pass that draws to the texture has a depth image, as the
+  window's own has, of the format `window.depth_format`. Without one, the
+  pipelines that draw to it are made with `depth_format = VK_FORMAT_UNDEFINED`.
+- `filter`, `repeat`: as for a `GPUTexture`.
+
+# Fields
+- `index::UInt32`, `width::Int`, `height::Int`: as for a `GPUTexture`.
+- `handle::VkImage`, `view::VkImageView`, `format::VkFormat`: for use with
+  Vulkan's C API. The image is in the layout
+  `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`, except during a pass that draws
+  to it.
+- `depth_handle::VkImage`, `depth_view::VkImageView`, `depth_format::VkFormat`:
+  its depth image; null without one.
+
+It is destroyed by `close(texture)`, or with its window.
+"""
+function RenderTexture(window::Window, width::Integer, height::Integer;
+                       format::VkFormat = window.color_format, depth::Bool = true,
+                       filter::Symbol = :linear, repeat::Bool = false)
+    window.open || throw(ArgumentError("the window is closed"))
+    _check_filter(filter)
+    _check_texture_size(window, width, height)
     g = window.graphics
+    properties = @vkout VkFormatProperties vkGetPhysicalDeviceFormatProperties(g, g.physical_device, format)
+    needed = _flags(VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) | _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)
+    filter === :linear && (needed |= _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
+    properties.optimalTilingFeatures & needed == needed || throw(ArgumentError(
+        "the graphics device cannot draw to format $(Int(format)) and look colors up in it" *
+        (filter === :linear ? ", mixing them between pixels" : "")))
     _check_texture_room(g)
     device = g.device
     handle, memory, view = _create_image(g, format, width, height,
@@ -239,9 +276,11 @@ function GPUTexture(window::Window, width::Integer, height::Integer; filter::Sym
                 VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT)
         end
         _clear_texture!(g, handle)
-        return _register_texture!(g, handle, memory, view, Int(width), Int(height), 1, format, true,
-            depth_handle, depth_memory, depth_view, depth ? window.depth_format : VK_FORMAT_UNDEFINED,
-            filter === :linear, repeat)
+        index = _texture_index!(g, view, filter === :linear, repeat, false)
+        texture = RenderTexture(handle, memory, view, index, Int(width), Int(height), format,
+            depth_handle, depth_memory, depth_view, depth ? window.depth_format : VK_FORMAT_UNDEFINED, g, true)
+        push!(g.render_textures, texture)
+        return texture
     catch
         vkDestroyImageView(g, device, depth_view, C_NULL)
         vkDestroyImage(g, device, depth_handle, C_NULL)
@@ -254,36 +293,57 @@ function GPUTexture(window::Window, width::Integer, height::Integer; filter::Sym
 end
 
 """
-    write_texture!(texture::GPUTexture, image::AbstractMatrix{<:Colorant}) -> texture
+    is_srgb(texture::GPUTexture) -> Bool
 
-Replace the picture with `image`, which must have its size. Like making a
-texture, this waits for the GPU, so it is for a picture that changes now and
-then; one that changes every frame is costly this way.
+Whether the texture holds colors, which shaders get in linear light (`true`),
+or numbers, which reach them as they are (`false`). See [`GPUTexture`](@ref).
 """
-function write_texture!(texture::GPUTexture, image::AbstractMatrix{<:Colorant})
+is_srgb(texture::GPUTexture) = texture.format == VK_FORMAT_R8G8B8A8_SRGB
+
+"""
+    write_texture!(texture::GPUTexture, image::AbstractMatrix{<:Colorant};
+                   srgb = is_srgb(texture), premultiplied = false) -> texture
+
+Replace the picture with `image`, which must have its size. Its colors are
+converted as [`GPUTexture`](@ref) converts them: `srgb` and `premultiplied`
+say what they are, sRGB-encoded colors or numbers, with alpha apart or
+multiplied in. With `srgb` other than the texture's, they are decoded or
+encoded to what it holds. The smaller copies of a texture with mipmaps are
+made again.
+
+Like making a texture, this waits for the GPU, so it is for a picture that
+changes now and then; one that changes every frame is costly this way.
+"""
+function write_texture!(texture::GPUTexture, image::AbstractMatrix{<:Colorant};
+                        srgb::Bool = is_srgb(texture), premultiplied::Bool = false)
     texture.open || throw(ArgumentError("the texture is closed"))
     size(image) == (texture.height, texture.width) || throw(ArgumentError(
         "the image is $(size(image, 2))×$(size(image, 1)) but the texture is $(texture.width)×$(texture.height)"))
+    rows = _texture_rows(image, srgb, premultiplied, is_srgb(texture))
     _fill_texture!(texture.graphics::Graphics, texture.handle, texture.width, texture.height,
-                   texture.levels, image)
+                   texture.levels, rows)
     return texture
 end
 
 Base.isopen(buffer::GPUBuffer) = buffer.open
 Base.isopen(pipeline::GPUPipeline) = pipeline.open
-Base.isopen(texture::GPUTexture) = texture.open
+Base.isopen(texture::AbstractGPUTexture) = texture.open
 
-function Base.close(texture::GPUTexture)
+function Base.close(texture::AbstractGPUTexture)
     texture.open || return nothing
     g = texture.graphics::Graphics
-    filter!(other -> other !== texture, g.textures)
+    filter!(other -> other !== texture, _textures(g, texture))
     return _destroy(texture)
 end
+
+# Where the window keeps textures of the kind of `texture`, to destroy them with it.
+_textures(g::Graphics, ::GPUTexture) = g.textures
+_textures(g::Graphics, ::RenderTexture) = g.render_textures
 
 """
     close(buffer::GPUBuffer)
     close(pipeline::GPUPipeline)
-    close(texture::GPUTexture)
+    close(texture::AbstractGPUTexture)
 
 Destroy it. Closing the window does this for whatever is left, so it is only
 needed for what an application replaces while it runs.

@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- `RenderTexture(window, width, height; format, depth, filter, repeat)`: a
+  texture that render passes draw to, and `AbstractGPUTexture`, which it and
+  `GPUTexture` are. Its `format` can be any color format the graphics device
+  can draw to and look colors up in, checked when it is made, such as
+  `VK_FORMAT_R16G16B16A16_SFLOAT` for colors brighter than white.
+- `is_srgb(texture)`: whether a `GPUTexture` holds colors or numbers.
+- `GPUTexture(window, image; premultiplied)` and `write_texture!(texture,
+  image; srgb, premultiplied)` say what the image's colors are: with alpha
+  apart (`Colors.jl`'s colors) or multiplied in (Cairo's), and sRGB-encoded
+  or numbers.
 - `hovered(window, id)`: whether the mouse is over the widget `id`, as the
   widget itself sees it, known before the widget is drawn in a frame as well
   as after. For tooltips, hints and highlighting what a widget stands for.
@@ -19,6 +29,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- A texture that is drawn to is a `RenderTexture`: `GPUTexture(window, width,
+  height)` is now `RenderTexture(window, width, height)`, and
+  `begin_pass!(commands, texture)` takes only a `RenderTexture`. A
+  `GPUTexture` is made from an image only.
+- Every texture holds colors with alpha multiplied in, in linear light, and
+  shaders get them so; `draw_texture!` draws every texture so. A `GPUTexture`'s
+  image is converted as it is copied. The smaller copies of a texture with
+  mipmaps no longer darken its edges where it is transparent.
+- `write_texture!` takes only a `GPUTexture`, of any colors, which it
+  converts, and no longer copies what is given into a texture that is drawn
+  to as if that held 8-bit RGBA.
+- A headless window's `color_format` is `VK_FORMAT_B8G8R8A8_SRGB`, which most
+  windows have, rather than `VK_FORMAT_R8G8B8A8_SRGB`. `screenshot` returns
+  the same colors.
 - `checkbox!`, `slider!`, `choice!`, `text_field!` and `color_picker!`
   return a `WidgetResult` instead of the value: `result[]` is the value, and
   `result.in_edit` and `result.edit_done` say whether the user is in the
@@ -182,6 +206,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   would.
 - `FrontPane.memory_type` finds the index of a memory type for memory of an
   application's own.
+
+### Fixed
+
+- A frame that was ended with `begin_commands!` and then dropped by the next
+  `begin_drawing!` no longer loses the glyphs added in it: the atlas is
+  uploaded again with the next frame.
+- Making a texture no longer fails `juliac --trim`'s verification: the error
+  for a `filter` other than `:linear` or `:nearest` called `repr`.
 
 ### Removed
 

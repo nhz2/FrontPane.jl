@@ -147,7 +147,16 @@ end
 # the two types has to be named before it exists.
 abstract type AbstractGraphics end
 
-mutable struct GPUTexture
+"""
+    AbstractGPUTexture
+
+A picture on the GPU that shaders look colors up in, by its `index`: a
+[`GPUTexture`](@ref), filled from the CPU, or a [`RenderTexture`](@ref),
+drawn to on the GPU. Its colors have their alpha multiplied in.
+"""
+abstract type AbstractGPUTexture end
+
+mutable struct GPUTexture <: AbstractGPUTexture
     const handle::VkImage
     const memory::VkDeviceMemory
     const view::VkImageView
@@ -155,8 +164,19 @@ mutable struct GPUTexture
     const width::Int
     const height::Int
     const levels::Int                   # 1 without mipmaps
+    const format::VkFormat              # `VK_FORMAT_R8G8B8A8_SRGB` or `_UNORM`
+    const graphics::AbstractGraphics
+    open::Bool
+end
+
+mutable struct RenderTexture <: AbstractGPUTexture
+    const handle::VkImage
+    const memory::VkDeviceMemory
+    const view::VkImageView
+    const index::UInt32
+    const width::Int
+    const height::Int
     const format::VkFormat
-    const target::Bool                  # it can be drawn to
     const depth_handle::VkImage         # the depth image to draw to it with; null if none
     const depth_memory::VkDeviceMemory
     const depth_view::VkImageView
@@ -230,7 +250,8 @@ Base.@kwdef mutable struct Graphics <: AbstractGraphics
     pipelines::Vector{GPUPipeline} = GPUPipeline[]
     # One array of textures that every shader sees, in which a texture is
     # known by its index: the interface's own two, then the application's.
-    textures::Vector{GPUTexture} = GPUTexture[] # the application's
+    textures::Vector{GPUTexture} = GPUTexture[]                   # the application's
+    render_textures::Vector{RenderTexture} = RenderTexture[]      # the application's
     texture_capacity::Int = 0                   # the length of the array
     texture_used::Int = RESERVED_TEXTURES       # indices below this have been handed out
     texture_free::Vector{UInt32} = UInt32[]     # those that were given back
@@ -877,15 +898,43 @@ function _run_commands(record::F, g::Graphics) where {F}
     return
 end
 
-# Copy `pixels` into the image, make the smaller copies of it that the
-# further levels hold, and wait for the GPU to have done so.
+# One pixel of an image as a `GPUTexture` holds it: alpha multiplied into the
+# color in linear light, then sRGB-encoded if the texture is (`srgb_out`).
+# `srgb` and `premultiplied` say what the pixel is; premultiplied sRGB colors
+# are taken to have been multiplied while encoded, as Cairo's are.
+function _texel_rgba(color::Colorant, srgb::Bool, premultiplied::Bool, srgb_out::Bool)
+    c = convert(RGBA{Float32}, color)
+    a = isnan(c.alpha) ? 0.0f0 : clamp(c.alpha, 0.0f0, 1.0f0)
+    r, g, b = c.r, c.g, c.b
+    if !(a == 1 && srgb == srgb_out)        # otherwise there is nothing to multiply or encode
+        a == 0 && return RGBA{N0f8}(0, 0, 0, 0)
+        premultiplied && ((r, g, b) = (r / a, g / a, b / a))
+        linear(x) = srgb ? _srgb_to_linear(clamp(x, 0.0f0, 1.0f0)) : x
+        stored(x) = srgb_out ? _linear_to_srgb(clamp(x, 0.0f0, 1.0f0)) : x
+        r, g, b = stored(linear(r) * a), stored(linear(g) * a), stored(linear(b) * a)
+    end
+    n(x) = reinterpret(N0f8, _channel(x))
+    return RGBA{N0f8}(n(r), n(g), n(b), n(a))
+end
+
+# The pixels of `image` as `_texel_rgba` makes them, row after row as the GPU
+# takes them.
+function _texture_rows(image::AbstractMatrix{<:Colorant}, srgb::Bool, premultiplied::Bool, srgb_out::Bool)
+    rows = Matrix{RGBA{N0f8}}(undef, size(image, 2), size(image, 1))
+    for (r, row) in enumerate(axes(image, 1)), (c, column) in enumerate(axes(image, 2))
+        @inbounds rows[c, r] = _texel_rgba(image[row, column], srgb, premultiplied, srgb_out)
+    end
+    return rows
+end
+
+# Copy `rows`, a texture's pixels row after row, into the image, make the
+# smaller copies of it that the further levels hold, and wait for the GPU to
+# have done so.
 function _fill_texture!(g::Graphics, image::VkImage, width::Int, height::Int, levels::Int,
-                        pixels::AbstractMatrix{<:Colorant})
-    bytes = UInt8[]
-    _append_rgba!(bytes, pixels)
-    staging = HostBuffer(g, length(bytes), VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
+                        rows::Matrix{RGBA{N0f8}})
+    staging = HostBuffer(g, sizeof(rows), VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
     try
-        _copy_to_mapped!(staging.pointer, bytes)
+        _copy_to_mapped!(staging.pointer, rows)
         _run_commands(g) do cmd
             transfer = VK_PIPELINE_STAGE_TRANSFER_BIT
             _transition!(g, cmd, image, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -949,18 +998,12 @@ function _write_texture!(g::Graphics, index::Integer, view::VkImageView, sampler
     return
 end
 
-# Give a texture its place in the array that shaders see.
-function _register_texture!(g::Graphics, handle::VkImage, memory::VkDeviceMemory, view::VkImageView,
-                            width::Int, height::Int, levels::Int, format::VkFormat, target::Bool,
-                            depth_handle::VkImage, depth_memory::VkDeviceMemory, depth_view::VkImageView,
-                            depth_format::VkFormat, linear::Bool, repeat::Bool)
-    sampler = _texture_sampler!(g, linear, repeat, levels > 1)
+# Give a texture's view a place in the array that shaders see, and return it.
+function _texture_index!(g::Graphics, view::VkImageView, linear::Bool, repeat::Bool, mipmapped::Bool)
+    sampler = _texture_sampler!(g, linear, repeat, mipmapped)
     index = isempty(g.texture_free) ? UInt32((g.texture_used += 1) - 1) : pop!(g.texture_free)
     _write_texture!(g, index, view, sampler)
-    texture = GPUTexture(handle, memory, view, index, width, height, levels, format, target,
-                         depth_handle, depth_memory, depth_view, depth_format, g, true)
-    push!(g.textures, texture)
-    return texture
+    return index
 end
 
 function _check_texture_room(g::Graphics)
@@ -969,16 +1012,18 @@ function _check_texture_room(g::Graphics)
     return
 end
 
-function _destroy(texture::GPUTexture)
+function _destroy(texture::AbstractGPUTexture)
     texture.open || return nothing
     texture.open = false
     g = texture.graphics::Graphics
     vkDestroyImageView(g, g.device, texture.view, C_NULL)
     vkDestroyImage(g, g.device, texture.handle, C_NULL)
     vkFreeMemory(g, g.device, texture.memory, C_NULL)
-    vkDestroyImageView(g, g.device, texture.depth_view, C_NULL)
-    vkDestroyImage(g, g.device, texture.depth_handle, C_NULL)
-    vkFreeMemory(g, g.device, texture.depth_memory, C_NULL)
+    if texture isa RenderTexture
+        vkDestroyImageView(g, g.device, texture.depth_view, C_NULL)
+        vkDestroyImage(g, g.device, texture.depth_handle, C_NULL)
+        vkFreeMemory(g, g.device, texture.depth_memory, C_NULL)
+    end
     push!(g.texture_free, texture.index)        # for the next texture
     return nothing
 end
@@ -993,9 +1038,11 @@ function _release!(g::Graphics)
         foreach(_destroy, g.buffers)
         foreach(_destroy, g.pipelines)
         foreach(_destroy, g.textures)
+        foreach(_destroy, g.render_textures)
         empty!(g.buffers)
         empty!(g.pipelines)
         empty!(g.textures)
+        empty!(g.render_textures)
         for sampler in values(g.texture_samplers)
             vkDestroySampler(g, device, sampler, C_NULL)
         end
@@ -1632,6 +1679,7 @@ function _recover_slot!(w, slot::FrameSlot, acquired::Bool)
 end
 
 _srgb_to_linear(c::Float32) = c <= 0.04045f0 ? c / 12.92f0 : ((c + 0.055f0) / 1.055f0)^2.4f0
+_linear_to_srgb(c::Float32) = c <= 0.0031308f0 ? 12.92f0 * c : 1.055f0 * c^(1 / 2.4f0) - 0.055f0
 
 function _linear_premultiplied(color::RGBA{Float32})
     a = clamp(color.alpha, 0.0f0, 1.0f0)
@@ -1666,7 +1714,11 @@ function _read_pixels(w)
             submitted || _recover_slot!(w, slot, false)
         end
         _wait_fence(w, slot)
-        # The GPU image is row-major RGBA; Julia images are indexed [row, column].
+        # The GPU image is row after row; Julia images are indexed [row, column].
+        if w.color_format == VK_FORMAT_B8G8R8A8_SRGB
+            rows = _copy_from_c!(Matrix{BGRA{N0f8}}(undef, width, height), readback.pointer)
+            return permutedims(RGBA{N0f8}.(rows))
+        end
         rows = _copy_from_c!(Matrix{RGBA{N0f8}}(undef, width, height), readback.pointer)
         return permutedims(rows)
     finally

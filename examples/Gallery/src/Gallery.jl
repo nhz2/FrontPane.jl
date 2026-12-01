@@ -95,7 +95,7 @@ mutable struct App
     const state::State
     const texture::PixelRect                # where the checkerboard is in the window's atlas
     const plasma::Matrix{RGBA{N0f8}}        # an image that is made anew every frame
-    const view::GPUTexture                  # the cube, for the panel on the drawing page
+    const view::RenderTexture               # the cube, for the panel on the drawing page
     const device_name::String
     other::Union{Nothing,Window}            # the second window, while it is open
 end
@@ -110,7 +110,7 @@ function App(window::Window)
     # A texture to draw the cube to. It is drawn in the interface smaller than
     # it is, which smooths the cube's edges, and it keeps its size when the
     # panel changes size: it is only stretched.
-    view = GPUTexture(window, 512, 512)
+    view = RenderTexture(window, 512, 512)
     return App(window, Scene(window), State(), texture,
                fill(RGBA{N0f8}(0, 0, 0, 1), 96, 96), view, name, nothing)
 end

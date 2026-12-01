@@ -288,7 +288,7 @@ end
     window = headless(size = (40, 20))
     @test window.device isa VkDevice && !isnull(window.device)
     @test window.queue isa VkQueue && window.queue_family_index >= 0
-    @test window.color_format == VK_FORMAT_R8G8B8A8_SRGB
+    @test window.color_format == VK_FORMAT_B8G8R8A8_SRGB           # as most windows are
     @test_throws ArgumentError begin_commands!(window)             # not in a frame
     begin_drawing!(window)
     rect!(window, 0, 0, 10, 20, WHITE)
@@ -613,12 +613,14 @@ end
     plain = GPUTexture(window, quarters; filter = :nearest, mipmaps = false)
     @test plain.index == 2 && (plain.width, plain.height) == (2, 2) && isopen(plain)
     @test !isnull(plain.handle) && !isnull(plain.view) && plain.format == VK_FORMAT_R8G8B8A8_SRGB
+    @test plain isa GPUTexture && plain isa AbstractGPUTexture && is_srgb(plain)
     @test quartered(shot(plain), red, green, blue, white)
 
-    # A second one, of other colors and another kind, next to it.
-    other = GPUTexture(window, RGB{Float32}[0 1; 1 0]; filter = :nearest, repeat = true)
-    @test other.index == 3
+    # A second one, of other colors, of another type, converted, and of
+    # another kind, next to it.
     black = RGBA{N0f8}(0, 0, 0, 1)
+    other = GPUTexture(window, RGB{Float32}[0 1; 1 0]; filter = :nearest, repeat = true)
+    @test other.index == 3 && other.format == VK_FORMAT_R8G8B8A8_SRGB
     @test quartered(shot(other), black, white, white, black)
     @test quartered(shot(plain), red, green, blue, white)
     # It repeats: twice the coordinates show four of it, so each quarter of
@@ -639,10 +641,37 @@ end
     @test write_texture!(smooth, fill(green, 2, 2)) === smooth
     @test all(==(green), shot(smooth; level = 1)) && all(==(green), shot(smooth))
     @test_throws ArgumentError write_texture!(smooth, fill(green, 3, 2))
+    # Of any colors, which are converted.
+    write_texture!(smooth, fill(BGRA{N0f8}(blue), 2, 2))
+    @test all(==(blue), shot(smooth))
+    write_texture!(smooth, fill(Gray(1.0), 2, 2))
+    @test all(==(white), shot(smooth))
+
+    # Shaders get colors with alpha multiplied in, in linear light: half of
+    # red is the sRGB encoding of 0.5, 0.735. An image that has it multiplied
+    # in already says so, multiplied into the encoded colors.
+    clear(r, g, b, a) = RGBA{N0f8}(r, g, b, a)
+    function texel(texture)                     # what the shader sees, as stored
+        begin_drawing!(window)
+        commands = begin_commands!(window)
+        begin_pass!(commands)
+        draw_pipeline!(commands.command_buffer, pipeline, PictureConstants(texture.index, 0, 1); vertices = 3)
+        submit_commands!(commands)
+        return screenshot(window)[1, 1]
+    end
+    half = GPUTexture(window, fill(clear(1, 0, 0, 0.5), 1, 1); mipmaps = false)
+    @test close_to(texel(half), RGBA(0.735, 0, 0, 0.5); tolerance = 2 / 255)
+    write_texture!(half, fill(clear(0.5, 0, 0, 0.5), 1, 1); premultiplied = true)
+    @test close_to(texel(half), RGBA(0.735, 0, 0, 0.5); tolerance = 2 / 255)
+    write_texture!(half, fill(RGBA(0.214, 0, 0, 1), 1, 1); srgb = false)     # linear light, encoded
+    @test close_to(texel(half), RGBA(0.5, 0, 0, 1); tolerance = 2 / 255)
+    write_texture!(half, fill(clear(1, 0, 0, 0), 1, 1))                     # nothing there, no color
+    @test texel(half) == clear(0, 0, 0, 0)
+    @test_throws ArgumentError write_texture!(half, fill(red, 2, 2))
 
     # Numbers that are not colors reach the shader as they are.
     data = GPUTexture(window, fill(RGBA{N0f8}(0.5, 0.5, 0.5, 1), 1, 1); srgb = false)
-    @test data.format == VK_FORMAT_R8G8B8A8_UNORM
+    @test data.format == VK_FORMAT_R8G8B8A8_UNORM && !is_srgb(data)
     @test all(pixel -> close_to(pixel, RGBA(0.735, 0.735, 0.735, 1); tolerance = 3 / 255), shot(data))
 
     # A texture made while a frame is being recorded can be drawn in it.
@@ -695,11 +724,12 @@ end
         return screenshot(window)
     end
 
-    target = GPUTexture(window, 8, 4; filter = :nearest)
+    target = RenderTexture(window, 8, 4; filter = :nearest)
     @test target.index == 3 && (target.width, target.height) == (8, 4) && isopen(target)
     @test target.format == window.color_format && !isnull(target.depth_view)
+    @test target isa AbstractGPUTexture
     @test target.depth_format == window.depth_format
-    @test isnull(quarters.depth_view)
+    @test !hasproperty(quarters, :depth_view)                         # only drawn-to textures have one
     @test all(==(nothing_there), shot(Returns(nothing), target))        # transparent until drawn to
 
     # Drawn to and shown in the same frame.
@@ -763,6 +793,13 @@ end
     @test all(==(blue), image[6:10, 1:5]) && all(==(white), image[6:10, 6:10])
     @test all(==(white), image[:, 11:20])
 
+    # A picture with alpha, in the interface: half of red over black is half
+    # of red in linear light, 0.735 when encoded.
+    begin_drawing!(window)
+    draw_texture!(window, GPUTexture(window, fill(RGBA(1, 0, 0, 0.5), 1, 1)), PixelRect(0, 0, 20, 10))
+    end_drawing!(window)
+    @test all(pixel -> close_to(pixel, RGBA(0.735, 0, 0, 1); tolerance = 3 / 255), screenshot(window))
+
     # Drawn to, and shown in the interface, in one frame.
     begin_drawing!(window)
     draw_texture!(window, target, PixelRect(0, 0, 20, 10))
@@ -776,7 +813,7 @@ end
     @test quartered(screenshot(window), red, green, blue, white)
 
     # Without a depth image, and of another format: the pipelines say so.
-    bright = GPUTexture(window, 4, 4; filter = :nearest, format = VK_FORMAT_R16G16B16A16_SFLOAT, depth = false)
+    bright = RenderTexture(window, 4, 4; filter = :nearest, format = VK_FORMAT_R16G16B16A16_SFLOAT, depth = false)
     @test isnull(bright.depth_view) && bright.depth_format == VK_FORMAT_UNDEFINED
     to_bright = GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; depth = false,
                             color_format = bright.format, depth_format = VK_FORMAT_UNDEFINED)
@@ -789,14 +826,16 @@ end
 
     # What cannot be done.
     begin_drawing!(window)
-    @test_throws ArgumentError draw_texture!(window, GPUTexture(headless(size = (4, 4)), 2, 2), PixelRect(0, 0, 1, 1))
+    @test_throws ArgumentError draw_texture!(window, RenderTexture(headless(size = (4, 4)), 2, 2), PixelRect(0, 0, 1, 1))
     commands = begin_commands!(window)
-    @test_throws ArgumentError begin_pass!(commands, quarters)          # made from an image
+    @test_throws MethodError begin_pass!(commands, quarters)            # made from an image
     close(bright)
     @test_throws ArgumentError begin_pass!(commands, bright)
     submit_commands!(commands)
-    @test_throws ArgumentError GPUTexture(window, 0, 4)
-    @test_throws ArgumentError GPUTexture(window, 4, 4; filter = :cubic)
+    @test_throws MethodError write_texture!(target, fill(red, 4, 8))     # it is drawn to
+    @test_throws ArgumentError RenderTexture(window, 0, 4)
+    @test_throws ArgumentError RenderTexture(window, 4, 4; filter = :cubic)
+    @test_throws ArgumentError RenderTexture(window, 4, 4; format = window.depth_format)   # not a color
     close(window)
     @test !isopen(target)
 end
