@@ -9,8 +9,6 @@ can be assigned.
 - `font_size` and `padding` (between a widget's edge and its text) are
   lengths in units that are multiplied by
   `window.scale`, so that widgets look the same on every display.
-- `double_click`: two clicks less than this many nanoseconds apart count as a
-  double click; `0` turns double clicks off.
 - `scrollbar_width`: how wide the bar of a scroll area is, in the same units.
 - Colors: `panel` (for backgrounds you draw behind groups of widgets),
   `widget`, `hover`, `accent`, `selection` (behind selected text), `field`,
@@ -20,15 +18,6 @@ Base.@kwdef mutable struct Style
     font_size::Float64 = 14
     padding::Float64 = 6
     scrollbar_width::Float64 = 10
-    # TODO: read the double-click time from the OS instead, and take it out of
-    # the style: it is the user's setting (often lengthened for accessibility),
-    # not how widgets look. Windows: `GetDoubleClickTime` (500 ms by default);
-    # macOS: `NSEvent.doubleClickInterval`; GNOME: `double-click` in
-    # `org.gnome.desktop.peripherals.mouse` (400 ms), or the XSETTINGS
-    # `Net/DoubleClickTime` on X11; KDE: `DoubleClickInterval` in kdeglobals.
-    # The same goes for the distance two clicks may be apart (4 pixels now, in
-    # `text_field.jl`; `SM_CXDOUBLECLK` on Windows).
-    double_click::Int64 = 400_000_000
     panel::RGBA{Float32} = RGBA{Float32}(0.11, 0.12, 0.15, 0.94)
     widget::RGBA{Float32} = RGBA{Float32}(0.22, 0.24, 0.29, 1)
     hover::RGBA{Float32} = RGBA{Float32}(0.29, 0.32, 0.39, 1)
@@ -134,6 +123,18 @@ The user-interface state of a window, reached as `window.gui`.
 
 - `font::Font`: the font text is drawn with when none is given. Assignable.
 - `style::Style`: how widgets look. Assignable, as are its fields.
+- `double_click_time::Int64`: two clicks less than this many nanoseconds
+  apart count as a double click; `0` turns double clicks off. Assignable.
+- `double_click_distance::Float64`: ... and no farther apart than this, in
+  each direction, in units multiplied by `window.scale`. Assignable.
+
+A window on the screen starts with the user's settings for these, as the
+window system has them when it opens: the double-click time and distance on
+Windows, the double-click time on macOS, the XSETTINGS `Net/DoubleClickTime`
+and `Net/DoubleClickDistance` on X11, and on Wayland the
+`org.gnome.desktop.peripherals.mouse` `double-click` time, read through the
+XDG desktop portal (Plasma keeps it in step with its own). Whatever is not
+known, and everything for a headless window, is 400 ms and 4 units.
 
 The rest is internal: which widget is being pressed, which has focus, where
 the widgets of the last frame were, and the window's glyph atlas.
@@ -142,6 +143,8 @@ Base.@kwdef mutable struct Gui
     # Each field has its starting value here; a new one needs nothing else.
     font::Font
     style::Style = Style()
+    double_click_time::Int64 = DOUBLE_CLICK_TIME
+    double_click_distance::Float64 = DOUBLE_CLICK_DISTANCE
     const atlas::GlyphAtlas = GlyphAtlas()
 
     # Input: what the widgets make of `window.frame_events`.

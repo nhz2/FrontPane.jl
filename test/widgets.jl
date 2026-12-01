@@ -502,7 +502,7 @@ end
 
 @testset "text field" begin
     window = headless(size = (240, 200))
-    window.gui.style.double_click = 0          # no double clicks here
+    window.gui.double_click_time = 0           # no double clicks here
     rect = placed(window, 20, 20, 110, 26)
     text = Ref("abc")
     draw() = gui_frame(() -> (text[] = text_field!(window, ID(1), rect, text[])[]), window)
@@ -636,7 +636,7 @@ end
 @testset "selection and clipboard" begin
     window = headless(size = (240, 200))
     style = window.gui.style
-    style.double_click = 0
+    window.gui.double_click_time = 0
     rect = placed(window, 20, 20, 200, 26)
     text = Ref("hello brave world")
     draw() = gui_frame(() -> (text[] = text_field!(window, ID(1), rect, text[])[]), window)
@@ -787,7 +787,7 @@ end
     @test draw() == "ii-iii"
 
     # Two clicks in quick succession select a word, three everything.
-    style.double_click = Style().double_click    # the default, 400 ms; the clock stands still
+    window.gui.double_click_time = FrontPane.DOUBLE_CLICK_TIME     # the default, 400 ms; the clock stands still
     text[] = "one two three"
     width = measure_text(window.gui.font, text[]; size = 14)[1]
     key!(window, Buttons.key_end)
@@ -808,14 +808,28 @@ end
     click!(window, middle, y)                    # and on
     draw()
     @test selected() == "one two three"
-    feed_time!(window, style.double_click)       # a click this long after the last is a new one
+    feed_time!(window, window.gui.double_click_time)       # a click this long after the last is a new one
     click!(window, middle, y)
     draw()
     @test selected() == ""
-    feed_time!(window, style.double_click - 1)   # and one just short of that adds to it
+    feed_time!(window, window.gui.double_click_time - 1)   # and one just short of that adds to it
     click!(window, middle, y)
     draw()
     @test selected() == "two"
+    # So does one as far away as the double-click distance, and no farther.
+    window.gui.double_click_distance = 3
+    feed_time!(window, window.gui.double_click_time)
+    click!(window, middle, y)
+    draw()
+    click!(window, middle + 3, y - 3)
+    draw()
+    @test selected() == "two"
+    feed_time!(window, window.gui.double_click_time)
+    click!(window, middle, y)
+    draw()
+    click!(window, middle + 4, y)
+    draw()
+    @test selected() == ""
 
     # Selected text is drawn on a highlight.
     chord!(command, Buttons.key_a)
@@ -831,7 +845,7 @@ end
 
 @testset "selectable label" begin
     window = headless(size = (240, 120))
-    window.gui.style.double_click = 0
+    window.gui.double_click_time = 0
     rect = placed(window, 20, 20, 200, 26)
     text = "hello brave world"
     align = :left
@@ -903,7 +917,7 @@ end
     @test !wants_keyboard(window)
 
     # A double click selects a word, and Tab arrives with everything selected.
-    window.gui.style.double_click = Style().double_click
+    window.gui.double_click_time = FrontPane.DOUBLE_CLICK_TIME
     middle = 20 + measure_text(window.gui.font, "hello br"; size = 14)[1]
     click!(window, middle, y)
     draw()
@@ -1228,7 +1242,7 @@ end
     text = "one two"
     field() = gui_frame(() -> (text = text_field!(window, ID(4), a, text)[]), window)
     field()
-    window.gui.style.double_click = Style().double_click
+    window.gui.double_click_time = FrontPane.DOUBLE_CLICK_TIME
     middle = 20 + window.gui.style.padding + measure_text(window.gui.font, "one tw"; size = 14)[1]
     click!(window, middle, 35)
     click!(window, middle, 35)

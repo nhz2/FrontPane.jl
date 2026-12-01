@@ -119,13 +119,13 @@ function _fold_left_button!(window::Window)
     gui.released_hold, gui.pressed_widget = NO_ID, NO_ID
     gui.left_pressed = gui.left_released_after_press = gui.mouse_held_by_widget = false
     window.mouse_locked && return
-    near = _px(window, 4)
+    near = _px(window, gui.double_click_distance)
     mouse = gui.mouse
     under = gui.hovered === nothing ? NO_ID : gui.hovered.id
     for event in window.frame_events
         (event.tag === EventTags.button && event.button === Buttons.mouse_left && !event.locked) || continue
         if event.pressed
-            again = under == gui.click_target && event.time - gui.click_time < gui.style.double_click &&
+            again = under == gui.click_target && event.time - gui.click_time < gui.double_click_time &&
                     abs(mouse[1] - gui.click_at[1]) <= near && abs(mouse[2] - gui.click_at[2]) <= near
             gui.click_count = again ? gui.click_count + 1 : 1
             gui.click_target, gui.click_time, gui.click_at = under, event.time, mouse

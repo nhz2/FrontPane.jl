@@ -242,7 +242,7 @@ Every time in FrontPane is on it, and in nanoseconds:
 | `window.dt` | Since the previous frame began. `window.dt / 1e9` is in seconds. |
 | `event.time` | When the event arrived. |
 | `wait_events!(window, deadline)`, `sleep_until(window, deadline)` | Wait until the clock reaches `deadline`. |
-| `window.gui.style.double_click` | How close two clicks must be to make a double click. |
+| `window.gui.double_click_time` | How close two clicks must be to make a double click: the user's setting, from the OS. |
 
 ```julia
 begin_drawing!(window)

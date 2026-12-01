@@ -45,6 +45,7 @@ const RIM_TYPEMOUSE = 0x00000000
 const MOUSE_MOVE_ABSOLUTE, MOUSE_VIRTUAL_DESKTOP, MOUSE_ATTRIBUTES_CHANGED = 0x0001, 0x0002, 0x0004
 const SM_CXSCREEN, SM_CYSCREEN = 0, 1
 const SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN = 76, 77, 78, 79
+const SM_CXDOUBLECLK, SM_CYDOUBLECLK = 36, 37
 
 # Which device to get raw input from: usage page 1 ("generic desktop") and
 # usage 2 is the mouse. 16 bytes: two USHORTs, a DWORD, an HWND.
@@ -208,6 +209,17 @@ function _start_backend(::Type{Win32Backend}, platform::Platform)
 end
 
 _vulkan_extensions(::Win32Backend) = ["VK_KHR_surface", "VK_KHR_win32_surface"]
+
+# The double-click time, and the rectangle a second click must be in,
+# centered on the first: its size at 96 DPI, which is in units of the scale.
+function _double_click(::Win32Backend)
+    milliseconds = ccall((:GetDoubleClickTime, user32), UInt32, ())
+    width = ccall((:GetSystemMetricsForDpi, user32), Cint, (Cint, UInt32), SM_CXDOUBLECLK, 96)
+    height = ccall((:GetSystemMetricsForDpi, user32), Cint, (Cint, UInt32), SM_CYDOUBLECLK, 96)
+    time = milliseconds > 0 ? Int64(milliseconds) * 1_000_000 : DOUBLE_CLICK_TIME
+    distance = width > 0 && height > 0 ? max(width, height) / 2 : DOUBLE_CLICK_DISTANCE
+    return (time, distance)
+end
 
 function _stop!(backend::Win32Backend, platform::Platform)
     backend.blank == C_NULL || ccall((:DestroyCursor, user32), Cint, (Ptr{Cvoid},), backend.blank)

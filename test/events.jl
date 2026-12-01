@@ -353,3 +353,38 @@ end
     begin_drawing!(window); @test end_drawing!(window)
     close(window)
 end
+
+@static if FrontPane.X11_OR_WAYLAND
+    @testset "double-click settings" begin
+        # XSETTINGS, in either byte order: two integers, with a string and a
+        # color between them.
+        function xsettings(little::Bool)
+            number(value, size) = (bytes = [(UInt32(value) >> 8i) % UInt8 for i in 0:size-1];
+                                   little ? bytes : reverse(bytes))
+            padded(text) = vcat(Vector{UInt8}(codeunits(text)), zeros(UInt8, (4 - ncodeunits(text) % 4) % 4))
+            setting(type, name, value) = vcat(type, 0x00, number(ncodeunits(name), 2), padded(name),
+                                              number(9, 4), value)
+            return vcat(little ? 0x00 : 0x01, zeros(UInt8, 3), number(7, 4), number(4, 4),
+                        setting(0x00, "Net/DoubleClickTime", number(650, 4)),
+                        setting(0x01, "Net/ThemeName", vcat(number(6, 4), padded("Breeze"))),
+                        setting(0x02, "Gtk/Color", zeros(UInt8, 8)),
+                        setting(0x00, "Net/DoubleClickDistance", number(reinterpret(UInt32, Int32(-6)), 4)))
+        end
+        for little in (true, false)
+            @test FrontPane._xsettings_integers(xsettings(little)) ==
+                  Dict("Net/DoubleClickTime" => 650, "Net/DoubleClickDistance" => -6)
+            # What is cut short is left out.
+            @test FrontPane._xsettings_integers(xsettings(little)[1:end-2]) == Dict("Net/DoubleClickTime" => 650)
+        end
+        @test isempty(FrontPane._xsettings_integers(UInt8[0, 0, 0]))
+
+        # The portal's answer: an integer in a variant in a variant, in either byte order.
+        variant(little) = vcat(0x01, UInt8('v'), 0x00, 0x01, UInt8('i'), 0x00, 0x00, 0x00,
+                               little ? [0xe8, 0x03, 0x00, 0x00] : [0x00, 0x00, 0x03, 0xe8])
+        @test FrontPane._dbus_variant_integer(variant(true), 0, 12, true) == 1000
+        @test FrontPane._dbus_variant_integer(variant(false), 0, 12, false) == 1000
+        @test FrontPane._dbus_variant_integer(variant(true), 0, 11, true) === nothing
+        @test FrontPane._dbus_variant_integer(UInt8[0x01, UInt8('s'), 0x00, 0x00, 0, 0, 0, 0, 0], 0, 9, true) === nothing
+        @test FrontPane._dbus_unescape("/run/a%20b%zz%4") == codeunits("/run/a b%zz%4")
+    end
+end

@@ -396,11 +396,14 @@ function _open_window(title::String, width::Int, height::Int, maximized::Bool, h
     platform = headless ? nothing : _platform()
     inbox = Inbox(width, height, headless)
     handle = C_NULL
+    double_click = (DOUBLE_CLICK_TIME, DOUBLE_CLICK_DISTANCE)
     graphics = Graphics()
     window = nothing
     try
         if platform !== nothing
-            handle = _request(platform, :create; title, width, height, maximized, inbox).handle
+            created = _request(platform, :create; title, width, height, maximized, inbox)
+            handle = created.handle
+            double_click = created.double_click
         end
         # The software renderer draws offscreen, also for a window on the
         # screen: its frames are copied there (see `_show_frame!`).
@@ -449,7 +452,8 @@ function _open_window(title::String, width::Int, height::Int, maximized::Bool, h
 
         window = Window(Event[], Event[], ButtonSet(), (NaN, NaN), true,
             _unpack_size(@atomic inbox.framebuffer), (@atomic inbox.scale), Int64(0), Int64(0),
-            background, Cursors.arrow, nothing, Gui(font),
+            background, Cursors.arrow, nothing,
+            Gui(; font, double_click_time = double_click[1], double_click_distance = double_click[2]),
             graphics.instance, physical_device, device, queue, family,
             color_format, depth_format,
             inbox, handle, true,

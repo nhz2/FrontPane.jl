@@ -1289,6 +1289,13 @@ end
 
 _vulkan_extensions(::CocoaBackend) = ["VK_KHR_surface", "VK_EXT_metal_surface"]
 
+# macOS has a double-click time, in seconds, and no distance.
+function _double_click(::CocoaBackend)
+    seconds = @msg Cdouble _objc_class("NSEvent") "doubleClickInterval"
+    time = isfinite(seconds) && 0 < seconds < 60 ? round(Int64, seconds * 1e9) : DOUBLE_CLICK_TIME
+    return (time, DOUBLE_CLICK_DISTANCE)
+end
+
 # The next event if there is one before `date`, taken off the queue.
 _cocoa_next_event(backend::CocoaBackend, date::id) =
     @msg id backend.application "nextEventMatchingMask:untilDate:inMode:dequeue:" #=

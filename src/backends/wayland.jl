@@ -1062,6 +1062,15 @@ function _start_backend(::Type{WaylandBackend}, platform::Platform)
 end
 
 _vulkan_extensions(::WaylandBackend) = ["VK_KHR_surface", "VK_KHR_wayland_surface"]
+
+# Wayland does not carry the double-click time. GNOME's setting does, read
+# through the desktop portal; Plasma keeps it the same as its own. There is
+# no distance.
+function _double_click(::WaylandBackend)
+    milliseconds = _portal_integer("org.gnome.desktop.peripherals.mouse", "double-click")
+    time = milliseconds !== nothing && milliseconds > 0 ? milliseconds * 1_000_000 : DOUBLE_CLICK_TIME
+    return (time, DOUBLE_CLICK_DISTANCE)
+end
 _event_descriptor(backend::WaylandBackend) = Int(backend.connection)
 # A held key is due to repeat.
 _next_deadline(backend::WaylandBackend) =

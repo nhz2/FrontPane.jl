@@ -298,6 +298,79 @@ function _start_backend(::Type{X11Backend}, platform::Platform)
 end
 
 _vulkan_extensions(::X11Backend) = ["VK_KHR_surface", "VK_KHR_xlib_surface"]
+
+# The double-click settings are the XSETTINGS `Net/DoubleClickTime` (in
+# milliseconds) and `Net/DoubleClickDistance` (in pixels, taken as units of
+# the scale), which the settings daemon of GNOME or Plasma, or xsettingsd,
+# publishes: the property `_XSETTINGS_SETTINGS` of the window that owns the
+# selection `_XSETTINGS_S<screen>`.
+function _double_click(backend::X11Backend)
+    display = backend.display
+    screen = ccall((:XDefaultScreen, libX11), Cint, (Ptr{Cvoid},), display)
+    owner = ccall((:XGetSelectionOwner, libX11), XID, (Ptr{Cvoid}, XAtom),
+                  display, _x11_atom(display, "_XSETTINGS_S$screen"))
+    settings = Dict{String,Int32}()
+    if owner != 0
+        property = _x11_atom(display, "_XSETTINGS_SETTINGS")
+        type, format = Ref{XAtom}(0), Ref{Cint}(0)
+        count, remaining = Ref{Culong}(0), Ref{Culong}(0)
+        data = Ref{Ptr{UInt8}}(C_NULL)
+        # If the owner has just gone, this fails and leaves `data` empty.
+        ccall((:XGetWindowProperty, libX11), Cint,
+              (Ptr{Cvoid}, XID, XAtom, Clong, Clong, Cint, XAtom,
+               Ptr{XAtom}, Ptr{Cint}, Ptr{Culong}, Ptr{Culong}, Ptr{Ptr{UInt8}}),
+              display, owner, property, 0, 65536, 0, 0, type, format, count, remaining, data)
+        if data[] != C_NULL
+            format[] == 8 && (settings = _xsettings_integers(unsafe_wrap(Array, data[], Int(count[]))))
+            ccall((:XFree, libX11), Cint, (Ptr{Cvoid},), data[])
+        end
+    end
+    milliseconds = get(settings, "Net/DoubleClickTime", Int32(0))
+    pixels = get(settings, "Net/DoubleClickDistance", Int32(-1))
+    return (milliseconds > 0 ? Int64(milliseconds) * 1_000_000 : DOUBLE_CLICK_TIME,
+            pixels >= 0 ? Float64(pixels) : DOUBLE_CLICK_DISTANCE)
+end
+
+# The settings of type integer in an `_XSETTINGS_SETTINGS` property, by name.
+# It is: the byte order (0 for least significant byte first), 3 bytes of
+# padding, a 4-byte serial and the number of settings, then each setting: its
+# type (0 integer, 1 string, 2 color), a byte of padding, the length of its
+# name in 2 bytes, the name padded to 4 bytes, a 4-byte serial and the value:
+# 4 bytes for an integer, a 4-byte length and the text padded to 4 bytes for a
+# string, 4 times 2 bytes for a color.
+function _xsettings_integers(bytes::AbstractVector{UInt8})
+    found = Dict{String,Int32}()
+    length(bytes) >= 12 || return found
+    little = bytes[1] == 0x00
+    function number(at, size)       # unsigned, of `size` bytes from `at`
+        value = UInt32(0)
+        for i in 0:size-1
+            value = value << 8 | bytes[little ? at + size - 1 - i : at + i]
+        end
+        return value
+    end
+    padded(n) = (n + 3) & ~3
+    at = 13
+    for _ in 1:number(9, 4)
+        at + 3 <= length(bytes) || break
+        type, name_length = bytes[at], Int(number(at + 2, 2))
+        name_at = at + 4
+        at = name_at + padded(name_length) + 4
+        if type == 0x00
+            at + 3 <= length(bytes) || break
+            found[String(bytes[name_at:name_at+name_length-1])] = reinterpret(Int32, number(at, 4))
+            at += 4
+        elseif type == 0x01
+            at + 3 <= length(bytes) || break
+            at += 4 + padded(Int(number(at, 4)))
+        elseif type == 0x02
+            at += 8
+        else
+            break
+        end
+    end
+    return found
+end
 _event_descriptor(backend::X11Backend) = Int(backend.connection)
 # Nothing but the server makes work here, except what is tried again until
 # it takes: see `_process_events!`.

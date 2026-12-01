@@ -72,6 +72,7 @@ include("events.jl")
 include("platform.jl")
 @static if X11_OR_WAYLAND
     include("backends/x11.jl")
+    include("backends/dbus.jl")
     include("backends/wayland.jl")
 elseif Sys.iswindows()
     include("backends/win32.jl")

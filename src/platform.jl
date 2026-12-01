@@ -85,9 +85,22 @@ A window system. Each subtype has methods for:
   wants the mouse locked to the window, or no longer (see "Locking the mouse"
   below). `at` is where the pointer is to be put back on release, in pixels.
   Optional: without it, the lock never takes effect.
+- `_double_click(backend) -> (time, distance)`: the user's double-click
+  setting, read again for each new window: how many nanoseconds apart two
+  clicks may be, and how far, in units of the display scale. Optional: where
+  the window system does not say, `DOUBLE_CLICK_TIME` and
+  `DOUBLE_CLICK_DISTANCE`.
 - `_stop!(backend, platform)`: disconnect; all windows are already destroyed.
 """
 abstract type Backend end
+
+# How close two clicks must be to make a double click where the window
+# system does not say: GNOME's time, and a distance in units of the display
+# scale.
+const DOUBLE_CLICK_TIME = Int64(400_000_000)
+const DOUBLE_CLICK_DISTANCE = 4.0
+
+_double_click(::Backend) = (DOUBLE_CLICK_TIME, DOUBLE_CLICK_DISTANCE)
 
 # Whether the window system must be driven from the process's main thread.
 # A `Ref` only so that the tests can exercise that driver on other systems;
@@ -115,6 +128,7 @@ mutable struct Request
     surface::VkSurfaceKHR           # out for :surface
     text::String                    # out for :get_clipboard
     paths::Vector{String}           # in for :set_clipboard_paths, out for :get_clipboard_paths
+    double_click::Tuple{Int64,Float64}  # out for :create: see `_double_click`
     error::Union{Nothing,String}
     cause::Any                      # the exception behind `error`, if it was unexpected
     const done::Waker
@@ -230,6 +244,7 @@ function _execute!(platform::Platform, request::Request)
         else
             backend = platform.backend::Backend
             if op === :create
+                request.double_click = _double_click(backend)
                 _create_window!(backend, platform, request)
                 request.error === nothing &&
                     (platform.inboxes[request.handle] = request.inbox::Inbox)
@@ -759,7 +774,7 @@ Request(op::Symbol; title::String = "", width::Integer = 0, height::Integer = 0,
         vk::Union{Nothing,VulkanFunctions} = nothing, pixels::Ptr{Cvoid} = C_NULL,
         handle::Ptr{Cvoid} = C_NULL, paths::Vector{String} = _NO_PATHS) =
     Request(op, title, width, height, maximized, inbox, instance, vk, pixels, handle, VkSurfaceKHR(C_NULL), "",
-            paths, nothing, nothing, Waker())
+            paths, (DOUBLE_CLICK_TIME, DOUBLE_CLICK_DISTANCE), nothing, nothing, Waker())
 
 function _request(platform::Platform, op::Symbol; title::String = "", width::Integer = 0,
                   height::Integer = 0, maximized::Bool = false,
