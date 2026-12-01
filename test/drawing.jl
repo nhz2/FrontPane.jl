@@ -191,6 +191,27 @@ end
     end_drawing!(window)
     @test screenshot(window) == colorful
 
+    # A translucent background gives colors with straight alpha, like any
+    # `Colors.jl` color, which `draw_image!` takes back as they are.
+    window.background = RGBA(1, 0.5, 0, 0.5)
+    begin_drawing!(window)
+    end_drawing!(window)
+    translucent = screenshot(window)
+    @test all(pixel -> close_to(pixel, RGBA(1, 0.5, 0, 0.5)), translucent)
+    window.background = colorant"black"
+    begin_drawing!(window)
+    draw_image!(window, translucent, 0, 0)
+    end_drawing!(window)
+    over_black = screenshot(window)
+    begin_drawing!(window)
+    draw_image!(window, fill(RGBA(1, 0.5, 0, 0.5), 20, 40), 0, 0)
+    end_drawing!(window)
+    @test all(close_to.(over_black, screenshot(window)))
+    window.background = RGBA(0, 0, 0, 0)
+    begin_drawing!(window)
+    end_drawing!(window)
+    @test all(==(RGBA{N0f8}(0, 0, 0, 0)), screenshot(window))
+
     # Other color types, alpha, and opacity. Blending is in linear light.
     window.background = colorant"white"
     begin_drawing!(window)
@@ -649,24 +670,26 @@ end
 
     # Shaders get colors with alpha multiplied in, in linear light: half of
     # red is the sRGB encoding of 0.5, 0.735. An image that has it multiplied
-    # in already says so, multiplied into the encoded colors.
+    # in already says so, multiplied into the encoded colors. Blended over
+    # the black background, the frame holds just what the shader sees.
     clear(r, g, b, a) = RGBA{N0f8}(r, g, b, a)
+    blending = GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; depth = false, blend = true)
     function texel(texture)                     # what the shader sees, as stored
         begin_drawing!(window)
         commands = begin_commands!(window)
         begin_pass!(commands)
-        draw_pipeline!(commands.command_buffer, pipeline, PictureConstants(texture.index, 0, 1); vertices = 3)
+        draw_pipeline!(commands.command_buffer, blending, PictureConstants(texture.index, 0, 1); vertices = 3)
         submit_commands!(commands)
         return screenshot(window)[1, 1]
     end
     half = GPUTexture(window, fill(clear(1, 0, 0, 0.5), 1, 1); mipmaps = false)
-    @test close_to(texel(half), RGBA(0.735, 0, 0, 0.5); tolerance = 2 / 255)
+    @test close_to(texel(half), RGBA(0.735, 0, 0, 1); tolerance = 2 / 255)
     write_texture!(half, fill(clear(0.5, 0, 0, 0.5), 1, 1); premultiplied = true)
-    @test close_to(texel(half), RGBA(0.735, 0, 0, 0.5); tolerance = 2 / 255)
+    @test close_to(texel(half), RGBA(0.735, 0, 0, 1); tolerance = 2 / 255)
     write_texture!(half, fill(RGBA(0.214, 0, 0, 1), 1, 1); srgb = false)     # linear light, encoded
     @test close_to(texel(half), RGBA(0.5, 0, 0, 1); tolerance = 2 / 255)
     write_texture!(half, fill(clear(1, 0, 0, 0), 1, 1))                     # nothing there, no color
-    @test texel(half) == clear(0, 0, 0, 0)
+    @test texel(half) == clear(0, 0, 0, 1)
     @test_throws ArgumentError write_texture!(half, fill(red, 2, 2))
 
     # Numbers that are not colors reach the shader as they are.

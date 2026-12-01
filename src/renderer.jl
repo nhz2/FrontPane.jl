@@ -1690,6 +1690,18 @@ end
 # ---------------------------------------------------------------------------
 # Reading back an offscreen frame.
 
+# A pixel of the frame as a `Colors.jl` color. The frame holds colors with
+# their alpha multiplied in, in linear light, then sRGB-encoded; the alpha is
+# taken out again. Opaque pixels, nearly all of them, are left exactly as they
+# are, and so are fully transparent ones, which are black.
+function _straight_alpha(pixel::Union{RGBA{N0f8},BGRA{N0f8}})
+    a = pixel.alpha
+    (a == 1 || a == 0) && return RGBA{N0f8}(pixel.r, pixel.g, pixel.b, a)
+    af = Float32(a)
+    channel(c) = reinterpret(N0f8, _channel(_linear_to_srgb(min(_srgb_to_linear(Float32(c)) / af, 1.0f0))))
+    return RGBA{N0f8}(channel(pixel.r), channel(pixel.g), channel(pixel.b), a)
+end
+
 function _read_pixels(w)
     target = w.target
     (target === nothing || !target.rendered) && error(
@@ -1717,10 +1729,10 @@ function _read_pixels(w)
         # The GPU image is row after row; Julia images are indexed [row, column].
         if w.color_format == VK_FORMAT_B8G8R8A8_SRGB
             rows = _copy_from_c!(Matrix{BGRA{N0f8}}(undef, width, height), readback.pointer)
-            return permutedims(RGBA{N0f8}.(rows))
+            return permutedims(_straight_alpha.(rows))
         end
         rows = _copy_from_c!(Matrix{RGBA{N0f8}}(undef, width, height), readback.pointer)
-        return permutedims(rows)
+        return permutedims(map!(_straight_alpha, rows, rows))
     finally
         _destroy(g, readback)
     end
