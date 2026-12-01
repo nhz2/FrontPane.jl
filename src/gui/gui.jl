@@ -155,6 +155,7 @@ Base.@kwdef mutable struct Gui
     left_released_after_press::Bool = false     # ... and came up after that press
     pressed_widget::ID = NO_ID                  # what the press was on, or NO_ID
     press_buttons::ButtonSet = ButtonSet()      # the buttons held after the press, for its modifiers
+    mouse_held_by_widget::Bool = false          # a widget was held, or pressed, in this frame
     # Double and triple clicks: 2 if the last press was soon after another on
     # the same thing and near it, in this frame or an earlier one, 3 if that
     # one was also, and so on; 1 otherwise. Of the last press seen, which may

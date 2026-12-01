@@ -75,7 +75,9 @@ function slider!(window::Window, id::ID, rect::Rect, value,
     position = _slider_position(value, range)
     # Compared as positions: a value given between the elements of a range is
     # moved to the nearest one, which is not the user's doing.
-    edit_done = _edit_done!(gui, id; value_changed = position != given, in_edit = held)
+    # Let go and taken again in one frame, the edit that was let go is done.
+    edit_done = _edit_done!(gui, id; value_changed = position != given, in_edit = held,
+                            ended = gui.released_hold == id)
     (hovered || held) && (gui.cursor = Cursors.resize_horizontal)
 
     # Unlike the other widgets, a slider has rounded corners, which tell it apart.

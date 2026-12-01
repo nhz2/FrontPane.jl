@@ -116,18 +116,14 @@ function text_field!(window::Window, id::ID, rect::Rect, text::String; name::Str
     style = gui.style
     inner = inset(field, _px(window, style.padding), 0)
     given = text
-    # Before `_interact!`, so that the focus a drop gives counts in this frame.
-    # The keyboard knows of that focus from the next frame on, so that keys
-    # typed after a drop go to the field (see `_fold_keyboard!`).
+    # What is dropped on it gives it the focus, as a click does (see
+    # `_fold_keyboard!`), and goes in with its keys (see `_line_input!`).
     target = drop_target!(window, id, rect; text = true)
     push!(gui.drop_targets_taking_focus, id)
-    for drop in target.drops
-        text = _drop_text!(window, id, inner, text, drop.text, drop.position[1])
-    end
     hovered, held, _ = _interact!(window, id, field; focus_on_click = true)
     use = _take_use!(gui, id, :text_field)
     use === nothing || (text = use.text)
-    result, focused = _line_input!(window, id, inner, text, hovered, held; editable = true)
+    result, focused = _line_input!(window, id, inner, text, hovered, held; editable = true, takes_drops = true)
     edit_done = _edit_done!(gui, id; value_changed = result != given, in_edit = focused)
     # Something that would go in is being dragged over it: outlined as with
     # focus, which a drop gives it.
@@ -135,24 +131,6 @@ function text_field!(window::Window, id::ID, rect::Rect, text::String; name::Str
                outline = hovered ? style.hover : style.border)
     _draw_line!(window, inner, result, focused; editable = true)
     return WidgetResult(result, edit_done, focused)
-end
-
-# Text dropped on the field `id` at `x` goes in at the nearest character
-# boundary, and the field gets focus with the caret after it. Returns the new text.
-function _drop_text!(window::Window, id::ID, inner::PixelRect, text::String, dropped::String, x::Float64)
-    gui = window.gui
-    if gui.caret_owner != id        # as when focus arrives, but without selecting everything
-        gui.caret_owner = id
-        gui.text_offset = 0
-        gui.dragging_text = false
-        gui.composing = ""
-    end
-    _set_focus!(gui, id)
-    stops = text_pens!(gui.positions, gui.font, text, font_size_key(_font_px(window)))
-    gui.anchor = gui.caret = _nearest_boundary(stops, x - inner.x + gui.text_offset)
-    characters = collect(text)
-    _insert_text!(gui, characters, dropped)
-    return String(characters)
 end
 
 # How far text `width` wide is moved to the right to align it in `room`; 0 if
@@ -167,22 +145,29 @@ end
 # for `text_field!` and `selectable_label!`: the caret, the selection, the
 # clipboard and, if it is `editable`, the editing. Returns the new text and
 # whether the line has focus at the end. `hovered` and `held` are from
-# `_interact!`, and `align` is how the text is aligned when it fits.
+# `_interact!`, and `align` is how the text is aligned when it fits. A line
+# that `takes_drops` takes the text dropped on its drop target, which has its ID.
 function _line_input!(window::Window, widget::ID, inner::PixelRect, text::String, hovered::Bool,
-                      held::Bool; editable::Bool, align::Symbol = :left)
+                      held::Bool; editable::Bool, align::Symbol = :left, takes_drops::Bool = false)
     gui = window.gui
     focused = gui.focus == widget
     size = _font_px(window)
     result = text
 
-    # Its keys (see `_fold_keyboard!`), if the frame's go to it. If it no
-    # longer has the focus, they were typed before a move, and it takes them
-    # with the caret as it was as the frame began (as if it had just got the
-    # focus, if it had not had it then); whatever line has the caret now keeps it.
-    leaving = !focused && gui.key_widget == widget
-    if focused || leaving
+    # What it has to do in this frame: its keys (see `_fold_keyboard!`), a
+    # press, text dropped on it (a text field's). The caret is shared by every
+    # line of text, and belongs to the one with the focus at the end of the
+    # frame. Another line with something to do, which the focus has moved on
+    # from by now (a key, a press or a drop, then Tab), does it on the caret it
+    # had as the frame began, or as if it had just got the focus, and leaves
+    # the caret as it found it.
+    keys = _key_event_indices_for(window, widget)
+    pressed = _left_pressed_on(gui, widget)
+    events = window.frame_events
+    dropped = takes_drops && any(event -> event.tag === EventTags.drop_text && event.target == widget, events)
+    if focused || pressed || dropped || !isempty(keys)
         now = _caret_state(gui)
-        leaving && _set_caret_state!(gui, gui.caret_before)
+        focused || _set_caret_state!(gui, gui.caret_before)
         characters = collect(text)
         changed = false
         if gui.caret_owner != widget         # focus just arrived: everything is selected
@@ -197,15 +182,16 @@ function _line_input!(window::Window, widget::ID, inner::PixelRect, text::String
         end
         gui.caret = clamp(gui.caret, 0, length(characters))
         gui.anchor = clamp(gui.anchor, 0, length(characters))
+        offset = focused ? gui.text_offset : 0.0
 
         # The mouse. Its position is NaN while it is outside the window.
-        pressed = _left_pressed_on(gui, widget)
         x = gui.mouse[1]
-        if focused && (pressed || gui.dragging_text && _left_down_on_during_frame(gui, widget)) && !isnan(x)
+        dragging = focused && gui.dragging_text && _left_down_on_during_frame(gui, widget)
+        if (pressed || dragging) && !isnan(x)
             # The character boundary nearest to the mouse.
             stops = text_pens!(gui.positions, window.gui.font, text, font_size_key(size))
             shift = _align_shift(last(stops), inner.width, align)
-            nearest = _nearest_boundary(stops, x - inner.x + gui.text_offset - shift)
+            nearest = _nearest_boundary(stops, x - inner.x + offset - shift)
             if pressed
                 if gui.click_count == 2
                     gui.anchor, gui.caret = _word_start(characters, nearest), _word_end(characters, nearest)
@@ -217,20 +203,29 @@ function _line_input!(window::Window, widget::ID, inner::PixelRect, text::String
                     _shift_held(gui.press_buttons) || (gui.anchor = nearest)
                 end
                 # Dragging extends a selection that a single click started.
-                gui.dragging_text = gui.click_count == 1
+                focused && (gui.dragging_text = gui.click_count == 1)
             else
                 gui.caret = nearest
             end
         end
-        held || (gui.dragging_text = false)
+        focused && !held && (gui.dragging_text = false)
 
-        # The keyboard, in the order things were typed.
-        for index in _key_event_indices_for(window, widget)
-            event = window.frame_events[index]
-            if event.tag === EventTags.text
-                # Some systems also report a character for Ctrl or Cmd with a letter.
-                editable && !_command_held(event.buttons) &&
-                    (changed |= _insert_text!(gui, characters, event.text))
+        # Its keys and what is dropped on it, in the order they came.
+        for index in (dropped ? (1:length(events)) : keys)
+            event = events[index]
+            if event.tag === EventTags.drop_text
+                # It goes in where it is dropped, with the caret after it.
+                if event.target == widget && editable
+                    stops = text_pens!(gui.positions, gui.font, String(characters), font_size_key(size))
+                    shift = _align_shift(last(stops), inner.width, align)
+                    gui.anchor = gui.caret = _nearest_boundary(stops, event.position[1] - inner.x + offset - shift)
+                    changed |= _insert_text!(gui, characters, event.text)
+                end
+            elseif !(index in keys)
+                continue
+            elseif event.tag === EventTags.text
+                # Text that comes with a shortcut is not typed (see `_is_shortcut_text`).
+                editable && !_is_shortcut_text(event) && (changed |= _insert_text!(gui, characters, event.text))
             elseif event.tag === EventTags.composition
                 if editable
                     # What an input method composes takes the place of what is selected.
@@ -276,16 +271,12 @@ function _line_input!(window::Window, widget::ID, inner::PixelRect, text::String
                         gui.anchor = words ? _word_end(characters, gui.caret) : gui.caret + 1
                         changed |= _delete_selection!(gui, characters)
                     end
-                elseif (key === Buttons.key_enter || key === Buttons.key_kp_enter ||
-                        key === Buttons.key_escape) && !event.repeat
-                    focused && _set_focus!(gui, NO_ID)
-                    focused = false
-                    break                       # what follows is not for this widget
                 end
+                # Enter and Escape leave the line, as moves of the focus (see `_fold_keyboard!`).
             end
         end
         changed && (result = String(characters))
-        leaving && _set_caret_state!(gui, now)
+        focused || _set_caret_state!(gui, now)
     end
     # Once the widget is left, the caret is forgotten: coming back by Tab starts
     # with everything selected again.

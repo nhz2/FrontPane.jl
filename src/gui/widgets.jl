@@ -117,7 +117,7 @@ function _fold_left_button!(window::Window)
     gui = window.gui
     held = gui.active
     gui.released_hold, gui.pressed_widget = NO_ID, NO_ID
-    gui.left_pressed = gui.left_released_after_press = false
+    gui.left_pressed = gui.left_released_after_press = gui.mouse_held_by_widget = false
     window.mouse_locked && return
     near = _px(window, 4)
     mouse = gui.mouse
@@ -140,6 +140,7 @@ function _fold_left_button!(window::Window)
         gui.pressed_widget = under
         gui.active = NO_ID      # what was held before is no longer: its release, if not seen, was lost
     end
+    gui.mouse_held_by_widget = held != NO_ID || (gui.left_pressed && under != NO_ID)
     return
 end
 
@@ -169,8 +170,13 @@ end
 # away from whatever it is not on, to what it is on if that takes the focus
 # from a click (see `_interact!`). A drop moves it to the drop target's
 # widget, if that takes the focus with a drop, as a text field does (see
-# `drop_targets_taking_focus`). Anything that leaves the focus where it is
-# moves nothing.
+# `drop_targets_taking_focus`). Escape moves it away from the widget that has
+# it, and Enter from a text field or selectable label (which take the focus
+# from a click), to no widget; but while a popup is open, Escape closes the
+# popup, unless a text field in it has the focus. Anything that leaves the
+# focus where it is moves nothing. While a popup is open, the focus is on its
+# widget, in it or nowhere: if Tab took it elsewhere in the frame the popup
+# opened, it comes back to the popup's widget.
 function _fold_keyboard!(window::Window)
     gui = window.gui
     events = window.frame_events
@@ -180,7 +186,10 @@ function _fold_keyboard!(window::Window)
     gui.tabbed = false
     order = gui.focusable_before
     # While a popup is open, Tab stays inside it.
-    gui.popup == NO_ID || (order = filter(_in_popup, order))
+    if gui.popup != NO_ID
+        order = filter(_in_popup, order)
+        gui.focus == NO_ID || gui.focus == gui.popup || _in_popup(gui.focus) || (gui.focus = gui.popup)
+    end
     focus = gui.focus
     run_start = 1                       # of the keys typed where the focus is now
     owner, owner_start, owner_end = focus, 0, 0     # where the last key was typed; 0: no key yet
@@ -189,6 +198,11 @@ function _fold_keyboard!(window::Window)
         moved = focus
         if tag === EventTags.drop_text || tag === EventTags.drop_paths
             event.target in gui.drop_targets_taking_focus_before && (moved = event.target)
+        elseif _is_application_shortcut(event)
+            continue                        # neither a key nor a move: the application's
+        elseif tag === EventTags.button && event.pressed && !event.repeat && !event.locked &&
+               focus != NO_ID && _leaves_focus(gui, focus, event.button)
+            moved = NO_ID
         elseif tag === EventTags.button && event.pressed && event.button === Buttons.mouse_left
             region = gui.hovered            # where the mouse is (see `_fold_left_button!`)
             if !event.locked && !(region !== nothing && region.id == focus)
@@ -219,16 +233,46 @@ function _fold_keyboard!(window::Window)
     return
 end
 
+# Whether pressing `button` moves the focus away from the widget `focus`, to no
+# widget (see `_fold_keyboard!`): Escape does from any, unless a popup is open
+# and `focus` is not a line of text, when Escape closes the popup; Enter does
+# from a line of text.
+function _leaves_focus(gui::Gui, focus::ID, button::Button)
+    if button === Buttons.key_escape
+        return gui.popup == NO_ID || _focus_on_click(gui, focus)
+    elseif button === Buttons.key_enter || button === Buttons.key_kp_enter
+        return _focus_on_click(gui, focus)
+    end
+    return false
+end
+
+# Whether the widget `id` takes the focus from a click, as lines of text do,
+# as of the last frame.
+_focus_on_click(gui::Gui, id::ID) =
+    any(region -> region.id == id && region.focus_on_click, gui.mouse_taking_regions_before)
+
 # Whether `event` is a key for `_fold_keyboard!`: a press of a key other than
 # a modifier, text, or what an input method composes. A shortcut that is the
-# application's wherever it is typed is not one either.
+# application's wherever it is typed is not one, nor is text that comes with
+# a shortcut, nor an input method ending what it composed.
 function _is_key(event::Event)
     tag = event.tag
-    (tag === EventTags.text || tag === EventTags.composition) && return true
+    tag === EventTags.text && return !_is_shortcut_text(event)
+    tag === EventTags.composition && return !isempty(event.text)
     tag === EventTags.button && event.pressed || return false
     button = event.button
     return Int(button) < _FIRST_MOUSE_BUTTON && !_is_modifier(button) && !_is_application_shortcut(event)
 end
+
+# Whether text in `event` comes with a shortcut, as some systems also report
+# a character for Ctrl or Cmd with a letter: then it is not typed. Ctrl with
+# Alt is AltGr (see `_altgr_held`), which does type.
+_is_shortcut_text(event::Event) = _command_held(event.buttons) && !_altgr_held(event.buttons)
+
+# Whether `buttons` hold what Windows reports AltGr as, Ctrl with Alt: on many
+# keyboards outside the US, the key that types characters such as `@`. There
+# is no AltGr on macOS, where Ctrl with Option is a shortcut like any other.
+_altgr_held(buttons::ButtonSet) = !Sys.isapple() && _control_held(buttons) && _alt_held(buttons)
 
 _is_modifier(button::Button) =
     button in (Buttons.key_left_shift, Buttons.key_right_shift, Buttons.key_left_control,
@@ -251,13 +295,13 @@ function _is_application_shortcut(event::Event)
     event.tag === EventTags.button && event.pressed || return false
     button, buttons = event.button, event.buttons
     return Int(button) < _FIRST_MOUSE_BUTTON && !_is_modifier(button) && !(button in _WIDGET_SHORTCUT_KEYS) &&
-           _command_held(buttons) && !(_control_held(buttons) && _alt_held(buttons))
+           _command_held(buttons) && !_altgr_held(buttons)
 end
 
 # What the interface leaves to the application in this frame, for `pressed`
 # and `shortcut_pressed`, worked out at its start so that they answer the same
 # wherever they are called in it: the presses of mouse buttons while the mouse
-# is not over the interface, or is locked, and the presses of keys that the
+# is the application's (see `_mouse_for_application`), and the presses of keys that the
 # frame's keys are the application's for (see `_fold_keyboard!`), or that are
 # its shortcuts (see `_is_application_shortcut`), unless a popup is open.
 # Repeats are left out.
@@ -265,12 +309,12 @@ function _fold_application_presses!(window::Window)
     gui = window.gui
     presses = ButtonSet()
     empty!(gui.application_key_presses)
-    over = !window.mouse_locked && _on_interface(window, gui.mouse)
+    mouse = _mouse_for_application(window)
     for (index, event) in pairs(window.frame_events)
         (event.tag === EventTags.button && event.pressed && !event.repeat) || continue
         button = event.button
         if Int(button) >= _FIRST_MOUSE_BUTTON
-            event.locked || !over || continue
+            event.locked || mouse || continue
         else
             gui.popup_open_at_start && continue
             _is_application_shortcut(event) || (gui.key_widget == NO_ID && index in gui.key_run) || continue
@@ -288,6 +332,15 @@ end
 _key_event_indices_for(window::Window, id::ID) =
     id != NO_ID && window.gui.key_widget == id ? window.gui.key_run : (1:0)
 
+
+# Whether the mouse is the application's in this frame: it is locked, or it is
+# not over the interface (as of the last frame, where the frame's input left
+# it), no widget is held, and no popup is open, which has the whole mouse.
+function _mouse_for_application(window::Window)
+    gui = window.gui
+    window.mouse_locked && return true
+    return !gui.mouse_held_by_widget && !gui.popup_open_at_start && !_on_interface(window, gui.mouse)
+end
 
 # Whether the left button went down on the widget `id` in this frame. After
 # the widget's `_interact!`, only if it was drawn under the mouse.
@@ -326,7 +379,7 @@ end
 # mouse wherever it goes.
 function _hovered(gui::Gui, id::ID)
     region = gui.hovered
-    return id != NO_ID && region !== nothing && region.id == id &&
+    return id != NO_ID && region !== nothing && region.id == id && !gui.scene_drag &&
            (gui.active == NO_ID || gui.active == id)
 end
 
@@ -474,7 +527,7 @@ function _end_gui_frame!(window::Window)
     # What the mouse is over, until the next frame works it out again where
     # the mouse is then (see `hovered`).
     gui.hovered = _region_at(gui.mouse_taking_regions, gui.mouse)
-    gui.wants_mouse = gui.active != NO_ID || gui.hovered !== nothing
+    gui.wants_mouse = !gui.scene_drag && (gui.active != NO_ID || gui.hovered !== nothing)
     gui.wants_keyboard = gui.focus != NO_ID || gui.popup != NO_ID
     return
 end
@@ -512,11 +565,14 @@ function _open_popup!(gui::Gui, id::ID, state::PopupState; focused::Bool)
     return
 end
 
-# Close the popup of the widget `id`, which is drawn in this frame.
-function _close_popup!(gui::Gui, id::ID)
+# Close the popup of the widget `id`, which is drawn in this frame. Closed
+# from the keyboard (`restore`), one that was opened from the keyboard gives
+# the focus back to its widget; closed by a click, the focus is where the
+# click put it.
+function _close_popup!(gui::Gui, id::ID; restore::Bool)
     gui.popup = NO_ID
     gui.popup_state = NoPopup()
-    if gui.popup_restore_focus
+    if restore && gui.popup_restore_focus
         _set_focus!(gui, id)
         gui.seen_focus = true
     elseif _in_popup(gui.focus)
@@ -844,11 +900,6 @@ function _interact!(window::Window, id::ID, rect::PixelRect; focus_on_click::Boo
         end
     end
     gui.active == id && (gui.seen_active = true)
-    # Escape leaves a widget that was reached with Tab, as it leaves a text
-    # field (which handles its keys in order itself, so is not done here).
-    if !focus_on_click && gui.focus == id && _key_presses_for(window, id, Buttons.key_escape) > 0
-        _set_focus!(gui, NO_ID)
-    end
     if gui.focus == id
         gui.seen_focus = true
         # A scroll area shows the focused widget when Tab moves to it.
@@ -869,9 +920,15 @@ end
 # not in an edit is done at once. An edit is often ended before the widget is
 # called, by Tab, a click on another widget or locking the mouse, so the
 # edits in progress are remembered here, not worked out from those.
-function _edit_done!(gui::Gui, id::ID; value_changed::Bool, in_edit::Bool)
+function _edit_done!(gui::Gui, id::ID; value_changed::Bool, in_edit::Bool, ended::Bool = false)
     value_changed_in_edit = gui.value_changed_in_edit
-    if in_edit
+    if ended && haskey(value_changed_in_edit, id)
+        # Let go and taken again in one frame: the frame's change is the end
+        # of the edit that is done, and the new one starts unchanged.
+        done = pop!(value_changed_in_edit, id) | value_changed
+        in_edit && (value_changed_in_edit[id] = false)
+        return done
+    elseif in_edit
         value_changed_in_edit[id] = get(value_changed_in_edit, id, false) | value_changed
         return false
     elseif haskey(value_changed_in_edit, id)
@@ -1283,8 +1340,9 @@ How far the mouse wheel or touchpad scrolled in this frame's input, leaving out
 what was scrolled over a scroll area (see [`scroll!`](@ref)); `(0, 0)` if
 nothing was. One notch of a wheel is 1, and positive `dy` is the wheel turning
 away from the user (see `scroll` under [`Event`](@ref)). Other widgets do not
-use the wheel, so scrolling over them is included. Call it between
-[`begin_drawing!`](@ref) and [`end_drawing!`](@ref).
+use the wheel, so scrolling over them is included, but not while a widget is
+held, such as a slider being dragged, or a popup is open, which have the whole
+mouse. Call it between [`begin_drawing!`](@ref) and [`end_drawing!`](@ref).
 
 ```julia
 _, dy = scrolled(window)
@@ -1293,9 +1351,13 @@ zoom *= 1.1^dy
 """
 function scrolled(window::Window)
     _check_drawing(window)
+    gui = window.gui
+    # Not over a scroll area, while no widget is held and no popup is open.
+    application_wheel = !gui.mouse_held_by_widget && !gui.popup_open_at_start &&
+                        _wheel_owner_at(window, gui.mouse) == NO_ID
     dx = dy = 0.0
     for event in window.frame_events
-        if event.tag === EventTags.scroll && (event.locked || _wheel_owner_at(window, window.gui.mouse) == NO_ID)
+        if event.tag === EventTags.scroll && (event.locked || application_wheel)
             dx, dy = dx + event.scroll[1], dy + event.scroll[2]
         end
     end

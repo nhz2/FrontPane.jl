@@ -125,12 +125,11 @@ function color_picker!(window::Window, id::ID, rect::Rect, color::Colorant; name
     was_open = gui.popup == id
     hovered, held, clicked = _interact!(window, id, rect)
     focused = gui.focus == id
-    if _key_presses_for(window, id, Buttons.key_enter) + _key_presses_for(window, id, Buttons.key_space) > 0
-        clicked = true
-    end
+    by_key = _key_presses_for(window, id, Buttons.key_enter) + _key_presses_for(window, id, Buttons.key_space) > 0
+    clicked |= by_key
     if clicked
         if was_open
-            _close_popup!(gui, id)
+            _close_popup!(gui, id; restore = by_key)
         else
             # Opening a popup closes any other.
             _open_popup!(gui, id, PickerPopup(_to_hsv(current, (0.0f0, 0.0f0, 0.0f0)),
@@ -200,17 +199,6 @@ function _color_popup!(window::Window, id::ID, anchor::PixelRect, current::RGB{F
         y = above >= 0 ? above : max(0.0, window_height - height)
     end
     panel = PixelRect(x, y, width, height)
-
-    # A press outside the popup, or Escape, closes it, and then it is not
-    # drawn, so that the next frame's input is not kept from what is under
-    # it. Escape in the hex field only leaves the field: the popup has the
-    # whole keyboard, so the frame's keys are its own unless they are the field's.
-    if (was_open && gui.left_pressed && !_contains(panel, gui.mouse)) ||
-       (gui.key_widget != _PICKER_HEX && _key_presses_in_run(window, Buttons.key_escape) > 0)
-        _close_popup!(gui, id)
-        return current
-    end
-
     wheel = PixelRect(x + pad, y + pad, diameter, diameter)
     cx, cy = wheel.x + diameter / 2, wheel.y + diameter / 2
     outer = diameter / 2
@@ -221,8 +209,17 @@ function _color_popup!(window::Window, id::ID, anchor::PixelRect, current::RGB{F
                               gap = gap)
     background = RGBA{Float32}(style.panel.r, style.panel.g, style.panel.b, 1)
 
-    push_overlay!(window)
-    try
+    # A press outside the popup, or Escape, closes it, and then it is not
+    # drawn, so that the next frame's input is not kept from what is under
+    # it; but what its parts were given in the frame before that still counts,
+    # as if they were drawn: the end of a drag, keys typed in the hex field.
+    # Escape in the hex field only leaves the field (see `_fold_keyboard!`).
+    by_click = was_open && gui.left_pressed && !_contains(panel, gui.mouse)
+    by_key = gui.key_widget != _PICKER_HEX && _key_presses_in_run(window, Buttons.key_escape) > 0
+    closing = by_click || by_key
+
+    if !closing
+        push_overlay!(window)
         # Nothing under the popup takes the mouse while it is open: a click
         # anywhere else only closes it.
         _add_region!(gui, NO_ID, PixelRect(0, 0, window_width, window_height))
@@ -237,11 +234,13 @@ function _color_popup!(window::Window, id::ID, anchor::PixelRect, current::RGB{F
         end
         draw_rect!(window, panel, style.border)
         draw_rect!(window, inset(panel, max(1.0, _px(window, 1))), background)
-
+    end
+    try
         # The ring: the hue is the angle around the middle, red to the right
         # and counterclockwise from there, as on a color wheel. The whole
         # wheel takes the mouse, except for the square, which is drawn over it.
-        over, pressing, _ = _interact!(window, _PICKER_HUE, wheel)
+        over = pressing = false
+        closing || ((over, pressing, _) = _interact!(window, _PICKER_HUE, wheel))
         if _left_down_on_during_frame(gui, _PICKER_HUE) && !isnan(gui.mouse[1])
             h = Float32(mod(rad2deg(atan(cy - gui.mouse[2], gui.mouse[1] - cx)), 360))
             chosen = _from_hsv(h, s, v)
@@ -256,7 +255,8 @@ function _color_popup!(window::Window, id::ID, anchor::PixelRect, current::RGB{F
         (over || pressing) && (gui.cursor = Cursors.hand)
 
         # The square: saturation across, value up, for the hue on the ring.
-        over, pressing, _ = _interact!(window, _PICKER_SV, square)
+        over = pressing = false
+        closing || ((over, pressing, _) = _interact!(window, _PICKER_SV, square))
         if _left_down_on_during_frame(gui, _PICKER_SV) && !isnan(gui.mouse[1]) && side > 0
             s = Float32(clamp((gui.mouse[1] - square.x) / side, 0, 1))
             v = Float32(1 - clamp((gui.mouse[2] - square.y) / side, 0, 1))
@@ -273,8 +273,10 @@ function _color_popup!(window::Window, id::ID, anchor::PixelRect, current::RGB{F
         (over || pressing) && (gui.cursor = Cursors.crosshair)
 
         # The new color beside the original, which takes the color back.
-        over, _, back = _interact!(window, _PICKER_ORIGINAL,
-                                   PixelRect(preview.x + preview.width / 2, preview.y, preview.width / 2, preview.height))
+        over = back = false
+        closing || ((over, _, back) = _interact!(window, _PICKER_ORIGINAL,
+                                                 PixelRect(preview.x + preview.width / 2, preview.y,
+                                                           preview.width / 2, preview.height)))
         if back || _key_presses_for(window, _PICKER_ORIGINAL, Buttons.key_enter) +
                    _key_presses_for(window, _PICKER_ORIGINAL, Buttons.key_space) > 0
             (h, s, v) = _to_hsv(state.original, (h, s, v))
@@ -285,10 +287,16 @@ function _color_popup!(window::Window, id::ID, anchor::PixelRect, current::RGB{F
         # The hex code. While it is typed, the text is kept as typed, and the
         # color follows whenever it is a whole code. It is being typed if the
         # field had the keyboard as the frame began; otherwise it starts from
-        # the color, also when the field gets the focus in this frame.
+        # the color, also when the field gets the focus in this frame. A press
+        # on the ring or the square comes after what was typed: it moves the
+        # focus away from the field.
         shown = gui.focus_before == _PICKER_HEX ? state.text : _hex(something(chosen, current))
-        typed = text_field!(window, _PICKER_HEX, relative_rect(window, field), shown)[]
-        if typed != shown               # typed, before or after the focus moved, or dropped
+        typed = closing ?
+            first(_line_input!(window, _PICKER_HEX, inset(field, _px(window, style.padding), 0), shown,
+                               false, false; editable = true)) :
+            text_field!(window, _PICKER_HEX, relative_rect(window, field), shown)[]
+        if typed != shown &&            # typed, before or after the focus moved, or dropped
+           !(_left_down_on_during_frame(gui, _PICKER_HUE) || _left_down_on_during_frame(gui, _PICKER_SV))
             parsed = _parse_hex(typed)
             if parsed !== nothing
                 (h, s, v) = _to_hsv(parsed, (h, s, v))
@@ -297,10 +305,15 @@ function _color_popup!(window::Window, id::ID, anchor::PixelRect, current::RGB{F
         end
         gui.focus == _PICKER_HEX && (state.text = typed)
 
-        _draw_picker!(window, cx, cy, inner, outer, square, preview, h, s, v,
-                      something(chosen, current), state.original)
+        closing || _draw_picker!(window, cx, cy, inner, outer, square, preview, h, s, v,
+                                 something(chosen, current), state.original)
     finally
-        pop_overlay!(window)
+        closing || pop_overlay!(window)
+    end
+    if closing
+        # From the keyboard, the focus goes back to the swatch if it was there.
+        _close_popup!(gui, id; restore = by_key)
+        return something(chosen, current)
     end
     state.hsv = (h, s, v)
     state.color = something(chosen, current)

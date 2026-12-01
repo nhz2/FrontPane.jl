@@ -1334,6 +1334,237 @@ end
     close(window)
 end
 
+# More of the keyboard in a frame: what a line of text does after the focus
+# has moved on from it, Escape and Enter as moves of the focus, and text that
+# comes with a shortcut.
+@testset "the keyboard in a frame: more" begin
+    window = headless(size = (240, 200))
+    texts = ["one", "two", "six"]
+    function fields()
+        gui_frame(window) do
+            for i in 1:3
+                texts[i] = text_field!(window, ID(i), placed(window, 20, 20 + 40(i - 1), 100, 26), texts[i])[]
+            end
+            return window.gui.focus
+        end
+    end
+    function first_field()                      # the caret at the end of the first field's "one"
+        texts .= ["one", "two", "six"]
+        feed_time!(window, 1_000_000_000)       # long enough after the last click not to add to it
+        click!(window, 119, 33)
+        fields(); fields()
+    end
+    fields()
+
+    # A drop moves the focus, and Tab after it moves it on.
+    first_field()
+    feed_drop!(window, "D", ID(2))
+    key!(window, Buttons.key_tab)
+    @test fields() == ID(3) && texts == ["one", "twoD", "six"]
+    # A click, typing, then Tab: the typing goes where the click put the caret.
+    first_field()
+    click!(window, 20 + 6 + measure_text(window.gui.font, "t"; size = 14)[1], 73)
+    feed_text!(window, "X")
+    key!(window, Buttons.key_tab)
+    @test fields() == ID(3) && texts == ["one", "tXwo", "six"]
+    # Text that comes with a shortcut is not typed, nor does it take the keys
+    # from where they were typed.
+    first_field()
+    feed_text!(window, "ab")
+    key!(window, Buttons.key_tab)
+    feed_button!(window, COMMAND, true)
+    feed_button!(window, Buttons.key_s, true)
+    feed_text!(window, "s")                     # as some systems also report
+    feed_button!(window, Buttons.key_s, false)
+    feed_button!(window, COMMAND, false)
+    @test fields() == ID(2) && texts == ["oneab", "two", "six"]
+    if !Sys.isapple()
+        # Ctrl with Alt is AltGr, as Windows reports it: that types.
+        first_field()
+        feed_button!(window, Buttons.key_left_control, true)
+        feed_button!(window, Buttons.key_right_alt, true)
+        feed_button!(window, Buttons.key_q, true)
+        feed_text!(window, "@")
+        feed_button!(window, Buttons.key_q, false)
+        feed_button!(window, Buttons.key_right_alt, false)
+        feed_button!(window, Buttons.key_left_control, false)
+        @test fields() == ID(1) && texts == ["one@", "two", "six"]
+    end
+    # Typing, then a press on a field drawn earlier: its drag selects.
+    first_field()
+    feed_time!(window, 1_000_000_000)
+    click!(window, 119, 113)                    # the last field, the caret after its "six"
+    fields()
+    feed_text!(window, "x")
+    press!(window, 21, 33)
+    fields()
+    feed_mouse_position!(window, 119, 33)
+    fields()
+    release!(window)
+    @test fields() == ID(1) && texts == ["one", "two", "sixx"] && (window.gui.anchor, window.gui.caret) == (0, 3)
+
+    # Escape leaves a widget, and Enter a text field, in the order they came:
+    # what follows is the application's.
+    value, clicked = 5, false
+    function others(ask = () -> nothing)
+        gui_frame(window) do
+            texts[1] = text_field!(window, ID(1), placed(window, 20, 20, 100, 26), texts[1])[]
+            clicked = button!(window, ID(4), placed(window, 140, 20, 80, 26), "Go")
+            value = slider!(window, ID(5), placed(window, 140, 60, 80, 26), value, 0:10)[]
+            return ask()
+        end
+    end
+    others(); click!(window, 200, 180); others()
+    key!(window, Buttons.key_tab); key!(window, Buttons.key_tab); others()
+    @test window.gui.focus == ID(4)
+    key!(window, Buttons.key_escape)
+    key!(window, Buttons.key_enter)
+    @test !others(() -> pressed(window, Buttons.key_escape)) && !clicked && window.gui.focus == FrontPane.NO_ID
+    key!(window, Buttons.key_tab); key!(window, Buttons.key_tab); key!(window, Buttons.key_tab); others()
+    @test window.gui.focus == ID(5)
+    key!(window, Buttons.key_escape)
+    key!(window, Buttons.key_right)
+    @test others(() -> pressed(window, Buttons.key_right)) && value == 5
+    texts[1] = "hello"
+    click!(window, 70, 33); others()
+    key!(window, Buttons.key_escape)
+    key!(window, Buttons.key_x)
+    feed_text!(window, "x")
+    @test others(() -> pressed(window, Buttons.key_x)) && texts[1] == "hello"
+    click!(window, 70, 33); others()
+    key!(window, Buttons.key_enter)
+    key!(window, Buttons.key_y)
+    feed_text!(window, "y")
+    @test others(() -> pressed(window, Buttons.key_y)) && texts[1] == "hello" && window.gui.focus == FrontPane.NO_ID
+    close(window)
+end
+
+# More of the mouse in a frame: who has it while the scene is dragged, or a
+# widget held, and edits that end and start in one frame.
+@testset "the mouse in a frame: more" begin
+    window = headless(size = (400, 300))
+    value = 5
+    results = Dict{Symbol,Any}()
+    function frame(ask = () -> nothing)
+        gui_frame(window) do
+            results[:button] = button!(window, ID(1), placed(window, 20, 20, 100, 30), "B")
+            results[:slider] = slider!(window, ID(2), placed(window, 20, 60, 100, 30), value, 0:10)
+            value = results[:slider][]
+            return ask()
+        end
+    end
+    frame()
+    # Dragging the scene over a widget does not light it up.
+    press!(window, 300, 250)
+    frame()
+    feed_mouse_position!(window, 70, 35)
+    @test frame(() -> (dragged(window), hovered(window, ID(1)))) == ((-230, -215), false)
+    @test !wants_mouse(window) && window.cursor === Cursors.arrow
+    release!(window)
+    frame()
+    @test hovered(window, ID(1))
+    # While a widget is held, the other buttons and the wheel are not the
+    # application's, wherever the mouse is.
+    press!(window, 70, 75)
+    frame()
+    feed_mouse_position!(window, 300, 250)
+    feed_button!(window, Buttons.mouse_right, true)
+    feed_button!(window, Buttons.mouse_right, false)
+    feed_scroll!(window, 0, 2)
+    @test frame(() -> (pressed(window, Buttons.mouse_right), scrolled(window))) == (false, (0, 0))
+    release!(window)
+    frame()
+    # A slider let go and taken again in one frame: the edit let go is done,
+    # and another has begun.
+    press!(window, 40, 75)
+    frame()
+    feed_mouse_position!(window, 60, 75)
+    release!(window)
+    press!(window, 100, 75)
+    frame()
+    @test results[:slider] == WidgetResult(8, true, true)
+    release!(window)
+    frame()
+    @test results[:slider] == WidgetResult(8, false, false)
+    close(window)
+end
+
+# A color picker's popup within a frame: the focus stays with it while it is
+# open, what its parts were given before it closes still counts, and it has
+# the whole mouse.
+@testset "color picker in a frame" begin
+    (; _PICKER_SV, _PICKER_HUE, _PICKER_HEX, NO_ID) = FrontPane
+    window = headless(size = (520, 520))
+    color, outside = RGB{Float32}(1, 0, 0), "z"
+    function frame(ask = () -> nothing)
+        gui_frame(window) do
+            color = color_picker!(window, ID(1), placed(window, 20, 20, 100, 30), color)[]
+            button!(window, ID(2), placed(window, 250, 20, 100, 30), "B")
+            outside = text_field!(window, ID(3), placed(window, 250, 70, 100, 30), outside)[]
+            return ask()
+        end
+    end
+    part(id) = Dict(region.id => region.rect for region in window.gui.mouse_taking_regions)[id]
+    frame()
+
+    # Opened with Enter and Tab in the same frame: the focus comes back to the
+    # swatch, and keys do not reach what is outside the popup.
+    key!(window, Buttons.key_tab); frame()
+    key!(window, Buttons.key_enter)
+    key!(window, Buttons.key_tab); frame()
+    frame()
+    @test window.gui.popup == ID(1) && window.gui.focus == ID(1)
+    feed_text!(window, "Q"); frame()
+    @test outside == "z"
+    # Escape closes it, giving the focus back to the swatch; a click outside
+    # closes it, and leaves the focus where the click put it: nowhere.
+    key!(window, Buttons.key_escape); frame()
+    @test window.gui.popup == NO_ID && window.gui.focus == ID(1)
+    key!(window, Buttons.key_space); frame(); frame()
+    click!(window, 450, 450); frame()
+    @test window.gui.popup == NO_ID && window.gui.focus == NO_ID
+
+    # The wheel is not the application's while it is open.
+    feed_click!(window, ID(1)); frame(); frame()
+    feed_mouse_position!(window, 500, 500)
+    feed_scroll!(window, 0, 1)
+    @test frame(() -> scrolled(window)) == (0, 0)
+
+    # A click on the square after typing in the hex field, in one frame: the
+    # click comes last.
+    feed_click!(window, _PICKER_HEX); frame()
+    feed_key!(window, Buttons.key_a; holding = COMMAND)
+    feed_text!(window, "#00f"); frame()
+    @test color == RGB{Float32}(0, 0, 1)
+    square = part(_PICKER_SV)
+    feed_key!(window, Buttons.key_a; holding = COMMAND)
+    feed_text!(window, "#ff0000")               # a whole code: red, were it last
+    click!(window, square.x + 1, square.y + square.height - 1); frame()     # no saturation, no value: black
+    @test all(<(0.02), (color.r, color.g, color.b))
+
+    # What the parts were given before it closes still counts: the end of a
+    # drag before Escape, and the hex code typed before a click outside.
+    ring = part(_PICKER_HUE)
+    press!(window, ring.x + ring.width - 5, ring.y + ring.height / 2); frame()
+    feed_click!(window, _PICKER_HEX); frame()
+    feed_key!(window, Buttons.key_a; holding = COMMAND)
+    feed_text!(window, "#f00"); frame()
+    @test color == RGB{Float32}(1, 0, 0)
+    press!(window, ring.x + ring.width - 5, ring.y + ring.height / 2); frame()   # red, on the right
+    feed_mouse_position!(window, ring.x + ring.width / 2, ring.y + 4)          # then the top: 90°
+    release!(window)
+    key!(window, Buttons.key_escape); frame()
+    @test window.gui.popup == NO_ID
+    @test FrontPane._to_hsv(color, (0.0f0, 0.0f0, 0.0f0))[1] ≈ 90 atol = 3
+    feed_click!(window, ID(1)); frame(); frame()
+    feed_click!(window, _PICKER_HEX); frame()
+    feed_key!(window, Buttons.key_a; holding = COMMAND)
+    feed_text!(window, "#00ff00")
+    click!(window, 500, 500); frame()
+    @test window.gui.popup == NO_ID && color == RGB{Float32}(0, 1, 0)
+    close(window)
+end
+
 # A widget that takes Tab, as an editor that indents with it would, keeps Tab
 # and Shift+Tab while it has the focus; Ctrl+Tab and Ctrl+Shift+Tab leave it.
 @testset "a widget that takes Tab" begin

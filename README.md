@@ -419,7 +419,8 @@ top of earlier ones where they overlap. `hovered(window, id)` says whether
 the mouse is over the widget `id`, before or after it is drawn, for a
 tooltip or for highlighting what it stands for in the scene.
 
-**Keyboard.** Tab and Shift+Tab move the focus. Enter or Space clicks a button
+**Keyboard.** Tab and Shift+Tab move the focus; Escape leaves the widget that
+has it, and Enter a text field. Enter or Space clicks a button
 or checkbox, Left and Right change a slider or choice. Clicking with the mouse
 only gives keyboard focus to text fields and selectable labels, so that an
 application's own shortcuts keep working after a button or slider has been used.
