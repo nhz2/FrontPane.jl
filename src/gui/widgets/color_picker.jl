@@ -200,13 +200,13 @@ function _color_popup!(window::Window, id::ID, anchor::PixelRect, current::RGB{F
         y = above >= 0 ? above : max(0.0, window_height - height)
     end
     panel = PixelRect(x, y, width, height)
-    hex_focused = gui.focus == _PICKER_HEX
 
     # A press outside the popup, or Escape, closes it, and then it is not
     # drawn, so that the next frame's input is not kept from what is under
-    # it. Escape in the hex field only leaves the field.
+    # it. Escape in the hex field only leaves the field: the popup has the
+    # whole keyboard, so the frame's keys are its own unless they are the field's.
     if (was_open && gui.left_pressed && !_contains(panel, gui.mouse)) ||
-       (!hex_focused && _key_presses_in_frame(window, Buttons.key_escape) > 0)
+       (gui.key_widget != _PICKER_HEX && _key_presses_in_run(window, Buttons.key_escape) > 0)
         _close_popup!(gui, id)
         return current
     end
@@ -283,10 +283,12 @@ function _color_popup!(window::Window, id::ID, anchor::PixelRect, current::RGB{F
         over && (gui.cursor = Cursors.hand)
 
         # The hex code. While it is typed, the text is kept as typed, and the
-        # color follows whenever it is a whole code.
-        shown = hex_focused ? state.text : _hex(something(chosen, current))
+        # color follows whenever it is a whole code. It is being typed if the
+        # field had the keyboard as the frame began; otherwise it starts from
+        # the color, also when the field gets the focus in this frame.
+        shown = gui.focus_before == _PICKER_HEX ? state.text : _hex(something(chosen, current))
         typed = text_field!(window, _PICKER_HEX, relative_rect(window, field), shown)[]
-        if hex_focused && typed != shown
+        if typed != shown               # typed, before or after the focus moved, or dropped
             parsed = _parse_hex(typed)
             if parsed !== nothing
                 (h, s, v) = _to_hsv(parsed, (h, s, v))

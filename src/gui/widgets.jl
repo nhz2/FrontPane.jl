@@ -62,25 +62,26 @@
 # ---------------------------------------------------------------------------
 # The frame.
 
-# How many times the key `button` went down in the keyboard input of the
-# widget `id` in this frame (see `_key_event_indices_for`).
+# How many times the key `button` went down in the keys of the widget `id` in
+# this frame (see `_key_event_indices_for`).
 function _key_presses_for(window::Window, id::ID, button::Button; repeats::Bool = false)
     count = 0
     for index in _key_event_indices_for(window, id)
         event = window.frame_events[index]
         if event.tag === EventTags.button && event.button === button && event.pressed &&
-           (repeats || !event.repeat)
+           (repeats || !event.repeat) && !_is_application_shortcut(event)
             count += 1
         end
     end
     return count
 end
 
-# The same in all of this frame's input: for an open popup, which has the
-# whole keyboard.
-function _key_presses_in_frame(window::Window, button::Button)
+# How many times the key `button` went down in this frame's keys, whoever they
+# go to: for an open popup, which has the whole keyboard.
+function _key_presses_in_run(window::Window, button::Button)
     count = 0
-    for event in window.frame_events
+    for index in window.gui.key_run
+        event = window.frame_events[index]
         if event.tag === EventTags.button && event.button === button && event.pressed && !event.repeat
             count += 1
         end
@@ -142,20 +143,23 @@ function _fold_left_button!(window::Window)
     return
 end
 
-# The keyboard, in a frame. Keys go to the widget with the focus, and the
-# user types into one widget at a time; moving the focus, with Tab or a press
-# of the left button, ends one thing and starts the next. As with the left
-# button, a frame holds at most the end of one and the start of the next, and
-# where a slow frame holds more, what is between them is dropped:
+# The keyboard, in a frame. Keys go to the widget with the focus, or to the
+# application if none has it, and the user types into one at a time; moving
+# the focus, with Tab, a press of the left button or a drop, ends one thing
+# and starts the next. Keys are handled as each widget is drawn, so if two
+# widgets had keys in one frame, what one did with them (copying, say) could
+# come after what the other did (pasting) although it was typed before. So:
 #
-# - What came before the first move is for what had the focus when the frame
-#   began (`keys_before`); the application's if nothing had, and no popup was
-#   open.
-# - What came after the last move is for what has the focus when it is read:
-#   where the moves took it, unless a widget has taken or left the focus
-#   since, as a text field does on Enter. The application's if nothing has
-#   had the focus since the moves, and no popup has been open.
-# - What came between is no one's.
+# A frame's keys go to one place: where the last key was typed, and only the
+# keys typed there since the focus last moved (`key_widget`, `key_run`). The
+# keys typed anywhere else in the frame are dropped. That is nearly always
+# all of them: a key and a Tab in one frame go where the key was typed, and
+# only a slow frame has keys on both sides of a move.
+#
+# A key is a press of a key other than Shift, Ctrl, Alt and Super, which only
+# change what other keys do, or text, or what an input method composes. A
+# frame without any goes to where the focus ends up, with what came after
+# its last move.
 #
 # Tab moves the focus through the widgets of the last frame, Shift+Tab (as
 # held when Tab went down) backward. A widget that takes Tab (see
@@ -163,63 +167,127 @@ end
 # only Ctrl+Tab and Ctrl+Shift+Tab move the focus away from it; they also
 # move it from any other widget. A press of the left button moves it
 # away from whatever it is not on, to what it is on if that takes the focus
-# from a click (see `_interact!`). Tab or a press that leaves the focus where
-# it is moves nothing.
+# from a click (see `_interact!`). A drop moves it to the drop target's
+# widget, if that takes the focus with a drop, as a text field does (see
+# `drop_targets_taking_focus`). Anything that leaves the focus where it is
+# moves nothing.
 function _fold_keyboard!(window::Window)
     gui = window.gui
     events = window.frame_events
-    gui.keys_before = gui.focus
-    gui.keys_free_before = gui.focus == NO_ID && gui.popup == NO_ID
+    gui.focus_before = gui.focus
     gui.caret_before = _caret_state(gui)
-    gui.first_focus_move, gui.last_focus_move = length(events) + 1, length(events)
+    gui.popup_open_at_start = gui.popup != NO_ID
     gui.tabbed = false
     order = gui.focusable_before
     # While a popup is open, Tab stays inside it.
     gui.popup == NO_ID || (order = filter(_in_popup, order))
     focus = gui.focus
+    run_start = 1                       # of the keys typed where the focus is now
+    owner, owner_start, owner_end = focus, 0, 0     # where the last key was typed; 0: no key yet
     for (index, event) in pairs(events)
-        (event.tag === EventTags.button && event.pressed && !event.locked) || continue
-        if event.button === Buttons.key_tab && !isempty(order)
-            # Kept by the widget, as its key.
-            focus in gui.tab_takers_before && !_control_held(event.buttons) && continue
+        tag = event.tag
+        moved = focus
+        if tag === EventTags.drop_text || tag === EventTags.drop_paths
+            event.target in gui.drop_targets_taking_focus_before && (moved = event.target)
+        elseif tag === EventTags.button && event.pressed && event.button === Buttons.mouse_left
+            region = gui.hovered            # where the mouse is (see `_fold_left_button!`)
+            if !event.locked && !(region !== nothing && region.id == focus)
+                moved = region !== nothing && region.focus_on_click ? region.id : NO_ID
+            end
+        elseif tag === EventTags.button && event.pressed && event.button === Buttons.key_tab &&
+               !event.locked && !isempty(order) &&
+               !(focus in gui.tab_takers_before && !_control_held(event.buttons))  # else kept, as a key
             backward = _shift_held(event.buttons)
             at = something(findfirst(==(focus), order), backward ? 1 : 0)
             moved = order[mod1(at + (backward ? -1 : 1), length(order))]
             gui.tabbed = true
-        elseif event.button === Buttons.mouse_left
-            region = gui.hovered            # where the mouse is (see `_fold_left_button!`)
-            region !== nothing && region.id == focus && continue
-            moved = region !== nothing && region.focus_on_click ? region.id : NO_ID
-        else
+        elseif _is_key(event)
+            owner, owner_start, owner_end = focus, run_start, 0
             continue
         end
         moved == focus && continue
+        owner_start > 0 && owner_end == 0 && (owner_end = index - 1)
         focus = moved
-        gui.first_focus_move == length(events) + 1 && (gui.first_focus_move = index)
-        gui.last_focus_move = index
+        run_start = index + 1
     end
+    if owner_start == 0                 # no keys: the last run, where the focus ended up
+        owner, owner_start = focus, run_start
+    end
+    owner_end == 0 && (owner_end = length(events))
+    gui.key_widget, gui.key_run = owner, owner_start:owner_end
     gui.focus = focus
-    gui.keyboard_taken = focus != NO_ID || gui.popup != NO_ID
     return
 end
 
-# The indices in this frame's input of the keyboard input of the widget `id`
-# (see `_fold_keyboard!`): what came before the focus first moved, if it had
-# the focus then, and what came after it last moved, if it has the focus now.
-function _key_event_indices_for(window::Window, id::ID)
-    gui = window.gui
-    before = id != NO_ID && gui.keys_before == id ? (1:gui.first_focus_move - 1) : (1:0)
-    after = id != NO_ID && gui.focus == id ? (gui.last_focus_move + 1:length(window.frame_events)) : (1:0)
-    return Iterators.flatten((before, after))
+# Whether `event` is a key for `_fold_keyboard!`: a press of a key other than
+# a modifier, text, or what an input method composes. A shortcut that is the
+# application's wherever it is typed is not one either.
+function _is_key(event::Event)
+    tag = event.tag
+    (tag === EventTags.text || tag === EventTags.composition) && return true
+    tag === EventTags.button && event.pressed || return false
+    button = event.button
+    return Int(button) < _FIRST_MOUSE_BUTTON && !_is_modifier(button) && !_is_application_shortcut(event)
 end
 
-# Whether the key event at `index` in this frame's input is the application's
-# (see `_fold_keyboard!`).
-function _application_key(gui::Gui, index::Int)
-    index < gui.first_focus_move && return gui.keys_free_before
-    index > gui.last_focus_move && return !gui.keyboard_taken
-    return false
+_is_modifier(button::Button) =
+    button in (Buttons.key_left_shift, Buttons.key_right_shift, Buttons.key_left_control,
+               Buttons.key_right_control, Buttons.key_left_alt, Buttons.key_right_alt,
+               Buttons.key_left_super, Buttons.key_right_super)
+
+# The keys that widgets use with Ctrl (Cmd on macOS) held: select all, copy,
+# cut, paste, moving and deleting by words, Home and End, the arrows of a
+# color picker, and Tab, which moves the focus.
+const _WIDGET_SHORTCUT_KEYS = (Buttons.key_a, Buttons.key_c, Buttons.key_x, Buttons.key_v, Buttons.key_left,
+                               Buttons.key_right, Buttons.key_up, Buttons.key_down, Buttons.key_home,
+                               Buttons.key_end, Buttons.key_backspace, Buttons.key_delete, Buttons.key_tab)
+
+# Whether `event` is a shortcut that is the application's wherever it is
+# typed, even while a widget has the keys, so that Ctrl+S saves while a text
+# field is being typed into: a key that widgets do not use with Ctrl (Cmd on
+# macOS), pressed with it. Ctrl and Alt together are AltGr on Windows, which
+# types characters (`@` on a German keyboard), so that is typing.
+function _is_application_shortcut(event::Event)
+    event.tag === EventTags.button && event.pressed || return false
+    button, buttons = event.button, event.buttons
+    return Int(button) < _FIRST_MOUSE_BUTTON && !_is_modifier(button) && !(button in _WIDGET_SHORTCUT_KEYS) &&
+           _command_held(buttons) && !(_control_held(buttons) && _alt_held(buttons))
 end
+
+# What the interface leaves to the application in this frame, for `pressed`
+# and `shortcut_pressed`, worked out at its start so that they answer the same
+# wherever they are called in it: the presses of mouse buttons while the mouse
+# is not over the interface, or is locked, and the presses of keys that the
+# frame's keys are the application's for (see `_fold_keyboard!`), or that are
+# its shortcuts (see `_is_application_shortcut`), unless a popup is open.
+# Repeats are left out.
+function _fold_application_presses!(window::Window)
+    gui = window.gui
+    presses = ButtonSet()
+    empty!(gui.application_key_presses)
+    over = !window.mouse_locked && _on_interface(window, gui.mouse)
+    for (index, event) in pairs(window.frame_events)
+        (event.tag === EventTags.button && event.pressed && !event.repeat) || continue
+        button = event.button
+        if Int(button) >= _FIRST_MOUSE_BUTTON
+            event.locked || !over || continue
+        else
+            gui.popup_open_at_start && continue
+            _is_application_shortcut(event) || (gui.key_widget == NO_ID && index in gui.key_run) || continue
+            push!(gui.application_key_presses, (button, event.buttons))
+        end
+        presses = _with(presses, Integer(button), true)
+    end
+    gui.application_presses = presses
+    return
+end
+
+# The indices in this frame's input of the keys of the widget `id` (see
+# `_fold_keyboard!`): of all of them if they go to it, of none otherwise. It
+# may no longer have the focus, if the last key was typed before a Tab.
+_key_event_indices_for(window::Window, id::ID) =
+    id != NO_ID && window.gui.key_widget == id ? window.gui.key_run : (1:0)
+
 
 # Whether the left button went down on the widget `id` in this frame. After
 # the widget's `_interact!`, only if it was drawn under the mouse.
@@ -330,6 +398,9 @@ function _begin_gui_frame!(window::Window)
     empty!(gui.tab_takers_before)
     append!(gui.tab_takers_before, gui.tab_takers)
     empty!(gui.tab_takers)
+    empty!(gui.drop_targets_taking_focus_before)
+    append!(gui.drop_targets_taking_focus_before, gui.drop_targets_taking_focus)
+    empty!(gui.drop_targets_taking_focus)
     if locked
         # While the mouse is locked, the interface takes no input at all: no
         # widget has the keyboard, so every key is the application's, and a
@@ -341,6 +412,7 @@ function _begin_gui_frame!(window::Window)
     # An open popup has the keyboard too, so that Escape closes it rather than
     # reaching the application.
     _fold_keyboard!(window)
+    _fold_application_presses!(window)
 
     # What `use_*!` asked for this frame; what no widget takes is lost.
     gui.uses, gui.next_uses = gui.next_uses, gui.uses
@@ -437,7 +509,6 @@ function _open_popup!(gui::Gui, id::ID, state::PopupState; focused::Bool)
     gui.popup = id
     gui.popup_state = state
     gui.popup_restore_focus = focused
-    gui.keyboard_taken = true
     return
 end
 
@@ -708,6 +779,8 @@ ink_box(window::Window, text::String) =
 _either_held(buttons::ButtonSet, a::Button, b::Button) = a in buttons || b in buttons
 _shift_held(buttons::ButtonSet) = _either_held(buttons, Buttons.key_left_shift, Buttons.key_right_shift)
 _control_held(buttons::ButtonSet) = _either_held(buttons, Buttons.key_left_control, Buttons.key_right_control)
+_alt_held(buttons::ButtonSet) = _either_held(buttons, Buttons.key_left_alt, Buttons.key_right_alt)
+_super_held(buttons::ButtonSet) = _either_held(buttons, Buttons.key_left_super, Buttons.key_right_super)
 _command_held(buttons::ButtonSet) = Sys.isapple() ?
     _either_held(buttons, Buttons.key_left_super, Buttons.key_right_super) :
     _either_held(buttons, Buttons.key_left_control, Buttons.key_right_control)
@@ -1113,23 +1186,33 @@ wants_keyboard(window::Window) = window.gui.wants_keyboard
     pressed(window, button::Button) -> Bool
 
 Whether `button` went down in this frame's input, and the press was not for
-the interface. Call it between [`begin_drawing!`](@ref) and
-[`end_drawing!`](@ref), like a widget.
+the interface, with any modifiers held. Call it between
+[`begin_drawing!`](@ref) and [`end_drawing!`](@ref), like a widget; it gives
+the same answer wherever it is called in the frame. For a shortcut such as
+Ctrl+S, see [`shortcut_pressed`](@ref).
 
 A key press is the interface's if a widget had keyboard focus when it was
 pressed: a text field was being typed into, a selectable label had been
 clicked, or the user was moving through the widgets with Tab (see
-[`wants_keyboard`](@ref)). Tab and clicks move the focus in the order they
-came in the frame, so keys typed before a click that leaves a text field are
-the field's, and those after it the application's. A widget that takes the
-focus in this frame by itself, as a text field does when text is dropped on
-it, takes the keys after the focus last moved once it has been drawn. Where a
-slow frame has several Tabs or clicks, what was typed between the first and
-the last is no one's. A mouse button press is the interface's if the mouse
-is over the interface (see [`over_gui`](@ref)) where this frame's input left
-it, as the widgets take it, unless the mouse is locked (see
-[`lock_mouse!`](@ref)). A key held down until it repeats counts once, when it
-went down.
+[`wants_keyboard`](@ref)); and so are all of them while a popup is open.
+Tab, clicks and drops move the focus in the order they came in the frame. A
+frame's keys go to one place, the application or a widget: where the last
+key was typed, and only those typed there since the focus last moved. So
+keys typed just before a click that leaves a text field are the field's, and
+those just after it the application's; where a slow frame has both, the
+earlier are no one's. Shift, Ctrl, Alt and Super do not count as keys for
+this; in a frame with no other key, they go where the focus ends up.
+
+Shortcuts are the exception: a key pressed with Ctrl (Cmd on macOS) is the
+application's even while a widget has the focus, unless widgets use it: A,
+C, X and V (select all, copy, cut, paste), the arrows, Home, End, Backspace,
+Delete and Tab. Ctrl and Alt together are AltGr on Windows, which types
+characters, so they are left to the widgets.
+
+A mouse button press is the interface's if the mouse is over the interface
+(see [`over_gui`](@ref)) where this frame's input left it, as the widgets take
+it, unless the mouse is locked (see [`lock_mouse!`](@ref)). A key held down
+until it repeats counts once, when it went down.
 
 ```julia
 begin_drawing!(window)
@@ -1138,16 +1221,57 @@ pressed(window, Buttons.key_escape) && should_close!(window, true)
 """
 function pressed(window::Window, button::Button)
     _check_drawing(window)
-    gui = window.gui
-    mouse = Int(button) >= _FIRST_MOUSE_BUTTON
-    for (index, event) in pairs(window.frame_events)
-        if event.tag === EventTags.button && event.button === button && event.pressed && !event.repeat
-            if mouse
-                (!event.locked && _on_interface(window, window.gui.mouse)) || return true
-            else
-                _application_key(gui, index) && return true
-            end
+    return button in window.gui.application_presses
+end
+
+"""
+    shortcut_pressed(window, key::Button; command = false, shift = false, alt = false,
+                     control = false, super = false) -> Bool
+
+Whether `key` went down in this frame's input with exactly the modifiers
+asked for held, and the press was the application's (see [`pressed`](@ref),
+which ignores modifiers). Call it between [`begin_drawing!`](@ref) and
+[`end_drawing!`](@ref).
+
+- `command`: the key that goes with shortcuts on this system: Ctrl, or Cmd
+  on macOS. Use it for shortcuts that work everywhere.
+- `shift`, `alt` (Option on macOS), `control`, `super` (Cmd on macOS, the
+  Windows key on Windows): the keys themselves, for shortcuts of one system.
+  `command` and the key it stands for cannot both be given.
+
+Either key of a pair counts, left or right. The modifiers are those held when
+`key` went down, so Ctrl+S counts even if Ctrl was let go before S in the same
+frame, and Ctrl+Shift+S is not Ctrl+S. A key held until it repeats counts
+once, when it went down.
+
+Keys are named by where they are on a US keyboard (see [`Button`](@ref)), not
+by the letter they type, so on a French keyboard `Buttons.key_z` is the key
+marked W. Shortcuts with Ctrl and Alt together collide with AltGr on many
+layouts, which types characters, and are not seen while a widget has the
+focus; better not to use them.
+
+```julia
+shortcut_pressed(window, Buttons.key_s; command = true) && save(document)
+shortcut_pressed(window, Buttons.key_z; command = true, shift = true) && redo!(document)
+```
+"""
+function shortcut_pressed(window::Window, key::Button; command::Bool = false, shift::Bool = false,
+                          alt::Bool = false, control::Bool = false, super::Bool = false)
+    _check_drawing(window)
+    (key === Buttons.none || Int(key) >= _FIRST_MOUSE_BUTTON || _is_modifier(key)) && throw(ArgumentError(
+        "`shortcut_pressed` takes a key that is not a modifier, not $(Symbol(key))"))
+    if command
+        if Sys.isapple()
+            super && throw(ArgumentError("`command` is `super` on macOS: give one or the other"))
+            super = true
+        else
+            control && throw(ArgumentError("`command` is `control` on this system: give one or the other"))
+            control = true
         end
+    end
+    for (button, buttons) in window.gui.application_key_presses
+        button === key && _shift_held(buttons) == shift && _control_held(buttons) == control &&
+            _alt_held(buttons) == alt && _super_held(buttons) == super && return true
     end
     return false
 end

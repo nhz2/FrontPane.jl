@@ -164,14 +164,14 @@ Base.@kwdef mutable struct Gui
     click_time::Int64 = 0
     click_at::Tuple{Float64,Float64} = (NaN, NaN)
 
-    # The keyboard: which widget each key of this frame's input is for,
-    # folded like the left button into the end of one thing and the start of
-    # the next (see `_fold_keyboard!`). The indices are into `window.frame_events`.
-    keys_before::ID = NO_ID             # what had the focus when the frame began
-    keys_free_before::Bool = true       # ... nothing had, and no popup was open
-    first_focus_move::Int = 1           # the first Tab or press that moved the focus; one past the end if none
-    last_focus_move::Int = 0            # the last one; the end if none
-    keyboard_taken::Bool = false        # a widget or popup had the focus at some point since then
+    # The keyboard: where this frame's keys go (see `_fold_keyboard!`).
+    focus_before::ID = NO_ID            # what had the focus when the frame began
+    key_widget::ID = NO_ID               # the widget the keys go to; NO_ID for the application
+    key_run::UnitRange{Int} = 1:0       # ... the indices in `window.frame_events` of those keys
+    popup_open_at_start::Bool = false   # a popup was open when the frame began: it has the keyboard
+    # What the interface leaves to the application (see `_fold_application_presses!`).
+    application_presses::ButtonSet = ButtonSet()   # the buttons that went down for it
+    const application_key_presses::Vector{Tuple{Button,ButtonSet}} = Tuple{Button,ButtonSet}[]  # ... keys, with the buttons held
 
     # Dragging the scene: from a press of the left button that is not on the
     # interface to its release.
@@ -188,6 +188,10 @@ Base.@kwdef mutable struct Gui
     const focusable_before::Vector{ID} = ID[]   # the same for the last frame
     const tab_takers::Vector{ID} = ID[]         # those that keep Tab for themselves (see `_interact!`)
     const tab_takers_before::Vector{ID} = ID[]  # the same for the last frame
+    # The drop targets whose widget takes the focus with what is dropped on
+    # them, as a text field does, in this frame and the last.
+    const drop_targets_taking_focus::Vector{ID} = ID[]
+    const drop_targets_taking_focus_before::Vector{ID} = ID[]
 
     # Where the interface is: a `MouseTakingRegion` for every widget and
     # everything given to `block_mouse!`, in the order drawn. What the mouse
@@ -288,6 +292,5 @@ end
 
 function _set_focus!(gui::Gui, id::ID)
     gui.focus = id
-    id == NO_ID || (gui.keyboard_taken = true)
     return
 end

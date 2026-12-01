@@ -399,9 +399,16 @@ the input the interface does not take:
 ```julia
 begin_drawing!(window)
 pressed(window, Buttons.key_space) && (paused = !paused)   # not while typing into a text field
+shortcut_pressed(window, Buttons.key_s; command = true) && save(scene)   # Ctrl+S, Cmd+S on macOS
 _, dy = scrolled(window)                                   # not over a scroll area
 dx, _ = dragged(window)                                    # from a press that was not on it
 ```
+
+`pressed` ignores modifiers; `shortcut_pressed` asks for exactly the ones
+given (`command`, which is Ctrl or Cmd on macOS, `shift`, `alt`, `control`,
+`super`), as held when the key went down. A shortcut with Ctrl (Cmd) reaches
+the application even while a text field is being typed into, unless text
+fields use it (select all, copy, cut, paste, and moving by words).
 
 The interface is the widgets, backgrounds, scroll areas and rectangles given
 to `block_mouse!`; of these, only scroll areas take the wheel. For going through `window.events` yourself,

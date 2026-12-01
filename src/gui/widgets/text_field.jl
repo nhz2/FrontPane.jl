@@ -117,7 +117,10 @@ function text_field!(window::Window, id::ID, rect::Rect, text::String; name::Str
     inner = inset(field, _px(window, style.padding), 0)
     given = text
     # Before `_interact!`, so that the focus a drop gives counts in this frame.
+    # The keyboard knows of that focus from the next frame on, so that keys
+    # typed after a drop go to the field (see `_fold_keyboard!`).
     target = drop_target!(window, id, rect; text = true)
+    push!(gui.drop_targets_taking_focus, id)
     for drop in target.drops
         text = _drop_text!(window, id, inner, text, drop.text, drop.position[1])
     end
@@ -172,11 +175,11 @@ function _line_input!(window::Window, widget::ID, inner::PixelRect, text::String
     size = _font_px(window)
     result = text
 
-    # Its keys (see `_fold_keyboard!`): those after the focus last moved if it
-    # has the focus, and those before the focus first moved if it had it then.
-    # Without the focus now, it only has the latter, which it takes with the
-    # caret as it was then; whatever line has the caret now keeps it.
-    leaving = !focused && gui.keys_before == widget
+    # Its keys (see `_fold_keyboard!`), if the frame's go to it. If it no
+    # longer has the focus, they were typed before a move, and it takes them
+    # with the caret as it was as the frame began (as if it had just got the
+    # focus, if it had not had it then); whatever line has the caret now keeps it.
+    leaving = !focused && gui.key_widget == widget
     if focused || leaving
         now = _caret_state(gui)
         leaving && _set_caret_state!(gui, gui.caret_before)
@@ -234,7 +237,7 @@ function _line_input!(window::Window, widget::ID, inner::PixelRect, text::String
                     gui.composing = filter(!iscntrl, event.text)
                     isempty(gui.composing) || (changed |= _delete_selection!(gui, characters))
                 end
-            elseif event.tag === EventTags.button && event.pressed
+            elseif event.tag === EventTags.button && event.pressed && !_is_application_shortcut(event)
                 key = event.button
                 shift, words = _shift_held(event.buttons), _word_held(event.buttons)
                 from, to = minmax(gui.anchor, gui.caret)

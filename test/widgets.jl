@@ -1237,10 +1237,10 @@ end
     close(window)
 end
 
-# The keyboard is folded the same way: moving the focus, with Tab or a click,
-# ends one thing and starts the next. What came before the first move is for
-# what had the focus, what came after the last is for where it went, and what
-# came between is dropped.
+# The keyboard: moving the focus, with Tab, a click or a drop, ends one thing
+# and starts the next. A frame's keys go to one place: where the last key was
+# typed, and only those typed there since the focus last moved. The rest are
+# dropped.
 @testset "the keyboard in a frame" begin
     window = headless(size = (240, 200))
     texts = ["a", "b", "c"]
@@ -1262,25 +1262,43 @@ end
     click!(window, 70, 33)                      # the first field, the caret after its "a"
     fields()
 
-    # Typing, Tab, typing: each field gets what was typed while it had the focus.
+    # Typing, Tab, typing: the keys after Tab go to the next field, which Tab
+    # selected all of; those before it are dropped.
     feed_text!(window, "x")
     key!(window, Buttons.key_tab)
     feed_text!(window, "y")
-    @test fields() == ID(2) && texts == ["ax", "y", "c"]      # Tab selects all, so "b" went
-    # The same with a click.
+    @test fields() == ID(2) && texts == ["a", "y", "c"]
+    # A key and then Tab: the key goes where it was typed.
     feed_text!(window, "z")
-    click!(window, 70, 113)
+    key!(window, Buttons.key_tab)
+    @test fields() == ID(3) && texts == ["a", "yz", "c"]
+    # The same with a click.
     feed_text!(window, "w")
-    @test fields() == ID(3) && texts == ["ax", "yz", "cw"]
-    # What came between two moves is dropped; the focus still moves with both.
+    click!(window, 70, 33)
+    feed_text!(window, "v")
+    @test fields() == ID(1) && texts == ["av", "yz", "c"]
+    # However many moves: the last keys, where they were typed.
     feed_text!(window, "1")
     key!(window, Buttons.key_tab)
     feed_text!(window, "2")
     key!(window, Buttons.key_tab)
     feed_text!(window, "3")
-    @test fields() == ID(2) && texts == ["ax", "3", "cw1"]
+    @test fields() == ID(3) && texts == ["av", "yz", "3"]
+    # Text dropped on a field gives it the focus, and what is typed after.
+    feed_text!(window, "p")
+    feed_drop!(window, "q", ID(1))
+    feed_text!(window, "r")
+    @test fields() == ID(1) && texts == ["avqr", "yz", "3"]
+    # Shift, Ctrl, Alt and Super are not keys: Shift pressed for the next
+    # field's first capital does not take the keys from where they were typed.
+    feed_text!(window, "s")
+    key!(window, Buttons.key_tab)
+    feed_button!(window, Buttons.key_left_shift, true)
+    @test fields() == ID(2) && texts == ["avqrs", "yz", "3"]
+    feed_button!(window, Buttons.key_left_shift, false)
 
-    # The application gets the keys no widget had the focus for.
+    # The application is one place too: it gets the keys typed while no
+    # widget had the focus, if those are the last.
     function keys()
         gui_frame(window) do
             text_field!(window, ID(1), placed(window, 20, 20, 100, 26), "")
@@ -1291,8 +1309,13 @@ end
     keys()
     key!(window, Buttons.key_q)
     key!(window, Buttons.key_tab)               # to the field
-    key!(window, Buttons.key_w)
     @test keys() == (true, false)
+    click!(window, 200, 180)
+    keys()
+    key!(window, Buttons.key_q)
+    key!(window, Buttons.key_tab)
+    key!(window, Buttons.key_w)                 # typed into the field
+    @test keys() == (false, false)
     key!(window, Buttons.key_q)
     click!(window, 200, 180)                    # away from it
     key!(window, Buttons.key_w)
@@ -1670,6 +1693,60 @@ end
     @test_throws ArgumentError pressed(window, Buttons.key_space)
     @test_throws ArgumentError scrolled(window)
     @test_throws ArgumentError dragged(window)
+    close(window)
+end
+
+# Shortcuts: a key with exactly the modifiers held when it went down.
+@testset "shortcuts" begin
+    window = headless(size = (240, 200))
+    text = "ab"
+    function frame(ask = () -> nothing)
+        gui_frame(window) do
+            text = text_field!(window, ID(1), placed(window, 20, 20, 100, 26), text)[]
+            ask()
+        end
+    end
+    s(; modifiers...) = () -> shortcut_pressed(window, Buttons.key_s; modifiers...)
+    frame()
+    feed_key!(window, Buttons.key_s; holding = COMMAND)         # Ctrl, or Cmd on macOS
+    @test frame(() -> (s(command = true)(), s()(), s(command = true, shift = true)(),
+                       pressed(window, Buttons.key_s))) == (true, false, false, true)
+    feed_key!(window, Buttons.key_s; holding = (COMMAND, Buttons.key_left_shift))
+    @test frame(() -> (s(command = true)(), s(command = true, shift = true)())) == (false, true)
+    # As held when the key went down, although let go of before it in the frame.
+    feed_button!(window, COMMAND, true)
+    feed_button!(window, Buttons.key_s, true)
+    feed_button!(window, COMMAND, false)
+    feed_button!(window, Buttons.key_s, false)
+    @test frame(s(command = true))
+    @test !frame(s(command = true))                             # only in that frame
+    feed_key!(window, Buttons.key_s)
+    @test frame(s())
+
+    # While a text field is typed into, a shortcut is still the application's,
+    # unless text fields use it.
+    click!(window, 70, 33)
+    frame()
+    feed_text!(window, "c")
+    feed_key!(window, Buttons.key_s; holding = COMMAND)
+    @test frame(s(command = true)) && text == "abc"
+    feed_key!(window, Buttons.key_a; holding = COMMAND)         # select all, then typed over
+    feed_text!(window, "x")
+    @test !frame(() -> shortcut_pressed(window, Buttons.key_a; command = true)) && text == "x"
+    feed_key!(window, Buttons.key_s)                            # a plain key is the field's
+    @test !frame(s())
+    if !Sys.isapple()
+        # Ctrl and Alt together are AltGr, which types characters: the field's.
+        feed_key!(window, Buttons.key_q; holding = (Buttons.key_left_control, Buttons.key_right_alt))
+        @test !frame(() -> shortcut_pressed(window, Buttons.key_q; command = true, alt = true))
+    end
+
+    begin_drawing!(window)
+    @test_throws ArgumentError shortcut_pressed(window, Buttons.key_left_shift)
+    @test_throws ArgumentError shortcut_pressed(window, Buttons.mouse_left)
+    @test_throws ArgumentError Sys.isapple() ? shortcut_pressed(window, Buttons.key_s; command = true, super = true) :
+                                               shortcut_pressed(window, Buttons.key_s; command = true, control = true)
+    end_drawing!(window)
     close(window)
 end
 
@@ -2234,6 +2311,22 @@ end
     @test color == RGB{Float32}(1, 0, 0)
     feed_text!(window, "f"); frame()
     @test color == RGB{Float32}(0, 0, 1)
+    # What is typed just before Tab moves on, in the same frame, counts too.
+    feed_key!(window, Buttons.key_a; holding = COMMAND)
+    feed_text!(window, "#0f0")
+    feed_key!(window, Buttons.key_tab); frame()
+    @test color == RGB{Float32}(0, 1, 0) && window.gui.focus == _PICKER_HUE
+    # The field starts from the color when it gets the focus.
+    feed_click!(window, _PICKER_HEX); frame()
+    @test (window.gui.popup_state::FrontPane.PickerPopup).text == _hex(color)
+    # Escape in the field only leaves it, with Tab after it in the same frame too.
+    feed_key!(window, Buttons.key_escape)
+    feed_key!(window, Buttons.key_tab); frame()
+    @test window.gui.popup == ID(1) && window.gui.focus == _PICKER_HUE
+    feed_click!(window, _PICKER_HEX)           # back in the field, and blue again
+    feed_key!(window, Buttons.key_a; holding = COMMAND)
+    feed_text!(window, "#00f"); frame()
+    @test color == RGB{Float32}(0, 0, 1) && window.gui.focus == _PICKER_HEX
     # Escape leaves the field and then closes the popup, without reaching the application.
     feed_key!(window, Buttons.key_escape)
     @test !frame(() -> pressed(window, Buttons.key_escape)) && window.gui.popup == ID(1)
@@ -2248,6 +2341,20 @@ end
     @test window.gui.popup == NO_ID && clicks == 0
     click!(window, 300, 300); frame()
     @test clicks == 1
+    # Keys after a click that opens the popup are the application's in that
+    # frame, wherever it asks; the popup has the keyboard from the next.
+    feed_click!(window, ID(1))
+    feed_key!(window, Buttons.key_q)
+    begin_drawing!(window)
+    before = pressed(window, Buttons.key_q)
+    color = color_picker!(window, ID(1), placed(window, 10, 10, 100, 24), color)[]
+    after = pressed(window, Buttons.key_q)
+    end_drawing!(window)
+    @test before && after && window.gui.popup == ID(1)
+    feed_key!(window, Buttons.key_q)
+    @test !frame(() -> pressed(window, Buttons.key_q))
+    feed_key!(window, Buttons.key_escape); frame()
+    @test window.gui.popup == NO_ID
 
     # From the keyboard: Enter opens, Tab goes through the popup only, the
     # arrows move the marks (ten times as far with Shift), and Escape gives the
