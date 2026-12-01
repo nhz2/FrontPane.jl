@@ -300,8 +300,8 @@ end
 _vulkan_extensions(::X11Backend) = ["VK_KHR_surface", "VK_KHR_xlib_surface"]
 
 # The double-click settings are the XSETTINGS `Net/DoubleClickTime` (in
-# milliseconds) and `Net/DoubleClickDistance` (in pixels, taken as units of
-# the scale), which the settings daemon of GNOME or Plasma, or xsettingsd,
+# milliseconds) and `Net/DoubleClickDistance` (in pixels: X's, which are
+# `backend.scale` times the units of the scale), which the settings daemon of GNOME or Plasma, or xsettingsd,
 # publishes: the property `_XSETTINGS_SETTINGS` of the window that owns the
 # selection `_XSETTINGS_S<screen>`.
 function _double_click(backend::X11Backend)
@@ -328,7 +328,7 @@ function _double_click(backend::X11Backend)
     milliseconds = get(settings, "Net/DoubleClickTime", Int32(0))
     pixels = get(settings, "Net/DoubleClickDistance", Int32(-1))
     return (milliseconds > 0 ? Int64(milliseconds) * 1_000_000 : DOUBLE_CLICK_TIME,
-            pixels >= 0 ? Float64(pixels) : DOUBLE_CLICK_DISTANCE)
+            pixels >= 0 ? pixels / backend.scale : DOUBLE_CLICK_DISTANCE)
 end
 
 # The settings of type integer in an `_XSETTINGS_SETTINGS` property, by name.

@@ -403,7 +403,7 @@ function _open_window(title::String, width::Int, height::Int, maximized::Bool, h
         if platform !== nothing
             created = _request(platform, :create; title, width, height, maximized, inbox)
             handle = created.handle
-            double_click = created.double_click
+            double_click = something(_desktop_double_click(platform.backend::Backend), created.double_click)
         end
         # The software renderer draws offscreen, also for a window on the
         # screen: its frames are copied there (see `_show_frame!`).

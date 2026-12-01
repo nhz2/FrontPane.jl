@@ -5,8 +5,10 @@
 # `Read`, whose answer is a variant (in a variant, from most portals) that
 # holds the setting. Each read makes a connection of its own and closes it.
 #
-# It is platform code (see `platform.jl`): it does not yield, and it waits for
-# the bus with `poll`, for at most `PORTAL_TIMEOUT_NS` in all.
+# It is not platform code: the task that opens a window calls it holding no
+# lock (see `_desktop_double_click`). It waits for the bus with `poll`, which
+# blocks that task's thread, for a few milliseconds, and for at most
+# `PORTAL_TIMEOUT_NS` in all.
 
 # A portal that does not answer within this, as one that is starting may not,
 # is not waited for.

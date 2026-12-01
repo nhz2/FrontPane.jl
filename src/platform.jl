@@ -90,6 +90,11 @@ A window system. Each subtype has methods for:
   clicks may be, and how far, in units of the display scale. Optional: where
   the window system does not say, `DOUBLE_CLICK_TIME` and
   `DOUBLE_CLICK_DISTANCE`.
+- `_desktop_double_click(backend) -> (time, distance)` or `nothing`: the same,
+  where the desktop has it rather than the window system. Not platform code:
+  the task that opens a window calls it outside the platform, holding no
+  lock, so that a desktop slow to answer holds up no other window. Optional:
+  `nothing`, for what `_double_click` gives.
 - `_stop!(backend, platform)`: disconnect; all windows are already destroyed.
 """
 abstract type Backend end
@@ -101,6 +106,7 @@ const DOUBLE_CLICK_TIME = Int64(400_000_000)
 const DOUBLE_CLICK_DISTANCE = 4.0
 
 _double_click(::Backend) = (DOUBLE_CLICK_TIME, DOUBLE_CLICK_DISTANCE)
+_desktop_double_click(::Backend) = nothing
 
 # Whether the window system must be driven from the process's main thread.
 # A `Ref` only so that the tests can exercise that driver on other systems;
