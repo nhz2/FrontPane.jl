@@ -1450,19 +1450,20 @@ function _wl_drag_event!(backend::WaylandBackend, opcode::Int, arguments::Ptr{Wl
         window = backend.drag_window
         window === nothing || _wl_drag_moved!(backend, window, _arg_fixed(arguments, 2), _arg_fixed(arguments, 3))
     elseif opcode == 4          # drop; `leave` follows
-        window, offer = backend.drag_window, backend.drag_offer
+        # Not `offer`, which `enter` assigns: a captured variable assigned twice is boxed.
+        window, drop_offer = backend.drag_window, backend.drag_offer
         window === nothing && return
         x, y = backend.drag_position
         text = backend.drag_text
         dropped = _drop!(window.inbox, x, y, backend.drag_files, !isempty(text),
-               () -> _files_from_uris(backend.drag_uris, String(_wl_receive(backend, offer, backend.drag_uris))),
-               () -> (string = String(_wl_receive(backend, offer, text)); isvalid(string) ? string : nothing))
+               () -> _files_from_uris(backend.drag_uris, String(_wl_receive(backend, drop_offer, backend.drag_uris))),
+               () -> (string = String(_wl_receive(backend, drop_offer, text)); isvalid(string) ? string : nothing))
         # Finishing is only allowed for a drop that was accepted, and for which
         # the compositor chose an action; anything else ends the connection.
         # A drop that gave nothing is not finished: the offer goes with the
         # `leave` that follows, which tells where it came from as much.
-        dropped && _wl_version(offer) >= 3 && !isempty(backend.drag_accepted) && backend.drag_action != 0 &&
-            _wl_send(offer, WL_DATA_OFFER_FINISH)
+        dropped && _wl_version(drop_offer) >= 3 && !isempty(backend.drag_accepted) && backend.drag_action != 0 &&
+            _wl_send(drop_offer, WL_DATA_OFFER_FINISH)
         ccall((:wl_display_flush, libwayland), Cint, (Ptr{Cvoid},), backend.display)
     end
     return
