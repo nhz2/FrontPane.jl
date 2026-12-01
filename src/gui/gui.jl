@@ -20,6 +20,14 @@ Base.@kwdef mutable struct Style
     font_size::Float64 = 14
     padding::Float64 = 6
     scrollbar_width::Float64 = 10
+    # TODO: read the double-click time from the OS instead, and take it out of
+    # the style: it is the user's setting (often lengthened for accessibility),
+    # not how widgets look. Windows: `GetDoubleClickTime` (500 ms by default);
+    # macOS: `NSEvent.doubleClickInterval`; GNOME: `double-click` in
+    # `org.gnome.desktop.peripherals.mouse` (400 ms), or the XSETTINGS
+    # `Net/DoubleClickTime` on X11; KDE: `DoubleClickInterval` in kdeglobals.
+    # The same goes for the distance two clicks may be apart (4 pixels now, in
+    # `text_field.jl`; `SM_CXDOUBLECLK` on Windows).
     double_click::Int64 = 400_000_000
     panel::RGBA{Float32} = RGBA{Float32}(0.11, 0.12, 0.15, 0.94)
     widget::RGBA{Float32} = RGBA{Float32}(0.22, 0.24, 0.29, 1)
@@ -99,6 +107,16 @@ struct MouseTakingRegion
     id::ID                      # the widget's, or NO_ID for one of no widget, such as `block_mouse!`'s
     rect::PixelRect             # the part of it that shows, in pixels
     wheel_owner::ID             # the scroll area the wheel over it goes to (see `begin_scroll!`), or NO_ID
+    focus_on_click::Bool        # a press on it gives its widget the focus (see `_interact!`)
+end
+
+# The caret of the line of text that has it (see `_line_input!`), as far as
+# its keys change it: for keeping it as it was when the frame began.
+struct CaretState
+    owner::ID
+    caret::Int
+    anchor::Int
+    composing::String
 end
 
 # What the open popup's widget keeps between frames. Each widget with a popup
@@ -129,10 +147,31 @@ Base.@kwdef mutable struct Gui
     # Input: what the widgets make of `window.frame_events`.
     mouse::Tuple{Float64,Float64} = (NaN, NaN)
     mouse_down::Bool = false
-    mouse_pressed::Bool = false         # the left button went down since the last frame
-    mouse_released::Bool = false
-    press_taken::Bool = false           # a widget has claimed this frame's press
-    keyboard_taken::Bool = false        # a widget had keyboard focus at some point in this frame
+    # The left button: what it did in this frame's input, all where the mouse
+    # is (see `_fold_left_button!`).
+    # The widget held as the frame began, if a release before any press let go of it.
+    released_hold::ID = NO_ID
+    left_pressed::Bool = false                  # it went down after that
+    left_released_after_press::Bool = false     # ... and came up after that press
+    pressed_widget::ID = NO_ID                  # what the press was on, or NO_ID
+    press_buttons::ButtonSet = ButtonSet()      # the buttons held after the press, for its modifiers
+    # Double and triple clicks: 2 if the last press was soon after another on
+    # the same thing and near it, in this frame or an earlier one, 3 if that
+    # one was also, and so on; 1 otherwise. Of the last press seen, which may
+    # be in an earlier frame, with where and when it was, and on what.
+    click_count::Int = 0
+    click_target::ID = NO_ID
+    click_time::Int64 = 0
+    click_at::Tuple{Float64,Float64} = (NaN, NaN)
+
+    # The keyboard: which widget each key of this frame's input is for,
+    # folded like the left button into the end of one thing and the start of
+    # the next (see `_fold_keyboard!`). The indices are into `window.frame_events`.
+    keys_before::ID = NO_ID             # what had the focus when the frame began
+    keys_free_before::Bool = true       # ... nothing had, and no popup was open
+    first_focus_move::Int = 1           # the first Tab or press that moved the focus; one past the end if none
+    last_focus_move::Int = 0            # the last one; the end if none
+    keyboard_taken::Bool = false        # a widget or popup had the focus at some point since then
 
     # Dragging the scene: from a press of the left button that is not on the
     # interface to its release.
@@ -147,6 +186,8 @@ Base.@kwdef mutable struct Gui
     seen_focus::Bool = false
     const focusable::Vector{ID} = ID[]          # in the order drawn, for Tab
     const focusable_before::Vector{ID} = ID[]   # the same for the last frame
+    const tab_takers::Vector{ID} = ID[]         # those that keep Tab for themselves (see `_interact!`)
+    const tab_takers_before::Vector{ID} = ID[]  # the same for the last frame
 
     # Where the interface is: a `MouseTakingRegion` for every widget and
     # everything given to `block_mouse!`, in the order drawn. What the mouse
@@ -175,13 +216,10 @@ Base.@kwdef mutable struct Gui
     caret::Int = 0                      # the caret is after this many characters
     anchor::Int = 0                     # the other end of the selection; equal to `caret` if none
     dragging_text::Bool = false         # the mouse is extending the selection
-    click_widget::ID = NO_ID            # for double and triple clicks
-    click_time::Int64 = 0
-    click_x::Float64 = 0
-    click_count::Int = 0
     text_offset::Float64 = 0            # how far the text is scrolled to the left
     composing::String = ""              # what an input method is composing at the caret
     text_field_active::Bool = false     # a focused text field was drawn this frame
+    caret_before::CaretState = CaretState(NO_ID, 0, 0, "")   # as the frame began (see `_fold_keyboard!`)
     started_text_input::Bool = false
 
     # Overlays (see `push_overlay!`): the layers of this frame, which form a
@@ -240,6 +278,13 @@ Gui(font::Font) = Gui(; font)
 
 _contains(rect::PixelRect, (x, y)::Tuple{Float64,Float64}) =
     rect.x <= x < rect.x + rect.width && rect.y <= y < rect.y + rect.height
+
+_caret_state(gui::Gui) = CaretState(gui.caret_owner, gui.caret, gui.anchor, gui.composing)
+
+function _set_caret_state!(gui::Gui, state::CaretState)
+    gui.caret_owner, gui.caret, gui.anchor, gui.composing = state.owner, state.caret, state.anchor, state.composing
+    return
+end
 
 function _set_focus!(gui::Gui, id::ID)
     gui.focus = id

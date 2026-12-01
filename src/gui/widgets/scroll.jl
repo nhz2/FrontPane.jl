@@ -63,9 +63,11 @@ function begin_scroll!(window::Window, id::ID, area::Rect, offset::Real;
     offset = min(Float64(offset), limit)
 
     line = font_metrics(gui.font, _font_px(window)).line_height
-    for event in window.frame_events
-        if event.tag === EventTags.scroll && !event.locked && _wheel_owner_at(window, event.mouse) == id
-            offset -= event.scroll[2] * 3 * line / window_height
+    if _wheel_owner_at(window, gui.mouse) == id
+        for event in window.frame_events
+            if event.tag === EventTags.scroll && !event.locked
+                offset -= event.scroll[2] * 3 * line / window_height
+            end
         end
     end
 
@@ -76,23 +78,33 @@ function begin_scroll!(window::Window, id::ID, area::Rect, offset::Real;
     hovered = _hovered(gui, id) && _contains(visible_bar, gui.mouse)
     top, length_ = _scroll_thumb(bar, view, content, clamp(offset, 0.0, limit), limit)
     travel = bar.height - length_
-    if gui.mouse_pressed && hovered && !gui.press_taken
-        gui.press_taken = true
+    # The left button, as `_interact!` takes it (see `_fold_left_button!`).
+    # A thumb held from an earlier frame follows the mouse in the frame it is let go too.
+    if gui.released_hold == id
+        at = gui.mouse[2]
+        if !isnan(gui.scroll_grab) && !isnan(at) && travel > 0
+            offset = (at - gui.scroll_grab - bar.y) / travel * limit
+        end
+        gui.active == id && (gui.active = NO_ID)
+    end
+    if _left_pressed_on(gui, id) && !_mouse_on_widget(gui, id, visible_bar)
+        gui.pressed_widget = NO_ID            # it moved away: the press landed on nothing
+    elseif _left_pressed_on(gui, id)
         gui.active = id
-        gui.focus == NO_ID || _set_focus!(gui, NO_ID)   # a click here ends anything's focus
-        if top <= gui.mouse[2] < top + length_
-            gui.scroll_grab = gui.mouse[2] - top
+        at = gui.mouse[2]
+        if top <= at < top + length_
+            gui.scroll_grab = at - top
         else                                            # above or below the thumb: a page
-            offset = clamp(offset, 0.0, limit) + (gui.mouse[2] < top ? -view : view)
+            offset = clamp(offset, 0.0, limit) + (at < top ? -view : view)
             gui.scroll_grab = NaN
         end
+        gui.left_released_after_press && (gui.active = NO_ID)
     end
     if gui.active == id
         gui.seen_active = true
         if !isnan(gui.scroll_grab) && !isnan(gui.mouse[2]) && travel > 0
             offset = (gui.mouse[2] - gui.scroll_grab - bar.y) / travel * limit
         end
-        gui.mouse_released && (gui.active = NO_ID)
     end
     use = _take_use!(gui, id, :scroll)
     if use !== nothing      # `flag`: by that much from where it is

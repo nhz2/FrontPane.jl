@@ -1138,6 +1138,209 @@ end
     close(window)
 end
 
+# The user does one thing at a time with the left button, slower than the
+# frames, so a frame holds at most the end of one thing and the start of the
+# next: a release of what was held, then a press. When a slow frame holds
+# more, the last press wins, but a widget held from before still gets its
+# release. All of it happens where the mouse is at the end of the frame.
+@testset "the left button in a frame" begin
+    window = headless(size = (240, 200))
+    a, b = placed(window, 20, 20, 100, 30), placed(window, 20, 60, 100, 30)
+    clicks = Bool[]
+    function two()
+        gui_frame(window) do
+            empty!(clicks)
+            push!(clicks, button!(window, ID(1), a, "A"), button!(window, ID(2), b, "B"))
+        end
+        return clicks
+    end
+    two()
+
+    # The mouse is where the frame's input left it: all of it happened there.
+    press!(window, 70, 180)                     # pressed off both, moved onto A, let go
+    feed_mouse_position!(window, 70, 35)
+    release!(window)
+    @test two() == [true, false]
+    click!(window, 70, 35)                      # clicked on A, moved off
+    feed_mouse_position!(window, 70, 180)
+    @test two() == [false, false]
+
+    # Of two clicks in a frame, the last is the thing.
+    click!(window, 70, 35)
+    click!(window, 70, 75)
+    @test two() == [false, true]
+    click!(window, 70, 75)                      # and a press after a click takes over
+    press!(window, 70, 35)
+    @test two() == [false, false] && window.gui.active == ID(1)
+    release!(window)
+    @test two() == [true, false]
+
+    # A widget held from an earlier frame is let go by the first release,
+    # wherever the frame goes after. That is a click, unless a later one in
+    # the frame takes its place: a frame has one click at most.
+    press!(window, 70, 35)
+    two()
+    release!(window)
+    click!(window, 70, 75)
+    @test two() == [false, true] && window.gui.active == FrontPane.NO_ID
+    press!(window, 70, 35)
+    two()
+    release!(window)
+    click!(window, 70, 180)                     # a click on nothing is the last one too
+    @test two() == [false, false]
+    press!(window, 70, 35)                      # let go and pressed again: clicked, and held
+    two()
+    release!(window)
+    press!(window, 70, 35)
+    @test two() == [true, false] && window.gui.active == ID(1)
+    release!(window)
+    @test two() == [true, false] && window.gui.active == FrontPane.NO_ID
+
+    # A drag follows the mouse in the frame it is let go too.
+    value = 0.0
+    slide() = gui_frame(() -> (value = slider!(window, ID(3), b, value, (0, 1))[]), window)
+    slide()
+    press!(window, 20, 75)
+    slide()
+    feed_mouse_position!(window, 70, 75)
+    release!(window)
+    @test slide() == 0.5
+    click!(window, 95, 75)                      # a click is a press and its release
+    @test slide() == 0.75
+
+    # Tab goes by whether Shift was down when it was pressed.
+    tabs() = gui_frame(window) do
+        button!(window, ID(1), a, "A"); button!(window, ID(2), b, "B")
+        return window.gui.focus
+    end
+    tabs()
+    key!(window, Buttons.key_tab)
+    @test tabs() == ID(1)
+    feed_button!(window, Buttons.key_left_shift, true)
+    feed_button!(window, Buttons.key_tab, true)
+    feed_button!(window, Buttons.key_left_shift, false)
+    feed_button!(window, Buttons.key_tab, false)
+    @test tabs() == ID(2)                       # backward from the first, around to the last
+    feed_key!(window, Buttons.key_tab; holding = Buttons.key_left_shift)
+    @test tabs() == ID(1)
+
+    # A double click within one frame selects a word.
+    text = "one two"
+    field() = gui_frame(() -> (text = text_field!(window, ID(4), a, text)[]), window)
+    field()
+    window.gui.style.double_click = Style().double_click
+    middle = 20 + window.gui.style.padding + measure_text(window.gui.font, "one tw"; size = 14)[1]
+    click!(window, middle, 35)
+    click!(window, middle, 35)
+    field()
+    @test (window.gui.anchor, window.gui.caret) == (4, 7)
+    close(window)
+end
+
+# The keyboard is folded the same way: moving the focus, with Tab or a click,
+# ends one thing and starts the next. What came before the first move is for
+# what had the focus, what came after the last is for where it went, and what
+# came between is dropped.
+@testset "the keyboard in a frame" begin
+    window = headless(size = (240, 200))
+    texts = ["a", "b", "c"]
+    went = Bool[]
+    function fields(; button = false)
+        gui_frame(window) do
+            for i in 1:3
+                texts[i] = text_field!(window, ID(i), placed(window, 20, 20 + 40(i - 1), 100, 26), texts[i])[]
+            end
+            empty!(went)
+            if button
+                push!(went, button!(window, ID(4), placed(window, 140, 20, 80, 26), "Go"))
+                push!(went, button!(window, ID(5), placed(window, 140, 60, 80, 26), "Stop"))
+            end
+            return window.gui.focus
+        end
+    end
+    fields()
+    click!(window, 70, 33)                      # the first field, the caret after its "a"
+    fields()
+
+    # Typing, Tab, typing: each field gets what was typed while it had the focus.
+    feed_text!(window, "x")
+    key!(window, Buttons.key_tab)
+    feed_text!(window, "y")
+    @test fields() == ID(2) && texts == ["ax", "y", "c"]      # Tab selects all, so "b" went
+    # The same with a click.
+    feed_text!(window, "z")
+    click!(window, 70, 113)
+    feed_text!(window, "w")
+    @test fields() == ID(3) && texts == ["ax", "yz", "cw"]
+    # What came between two moves is dropped; the focus still moves with both.
+    feed_text!(window, "1")
+    key!(window, Buttons.key_tab)
+    feed_text!(window, "2")
+    key!(window, Buttons.key_tab)
+    feed_text!(window, "3")
+    @test fields() == ID(2) && texts == ["ax", "3", "cw1"]
+
+    # The application gets the keys no widget had the focus for.
+    function keys()
+        gui_frame(window) do
+            text_field!(window, ID(1), placed(window, 20, 20, 100, 26), "")
+            return pressed(window, Buttons.key_q), pressed(window, Buttons.key_w)
+        end
+    end
+    click!(window, 200, 180)                    # on nothing: no focus
+    keys()
+    key!(window, Buttons.key_q)
+    key!(window, Buttons.key_tab)               # to the field
+    key!(window, Buttons.key_w)
+    @test keys() == (true, false)
+    key!(window, Buttons.key_q)
+    click!(window, 200, 180)                    # away from it
+    key!(window, Buttons.key_w)
+    @test keys() == (false, true)
+
+    # A button reached with Tab is clicked by Space before Tab moves on.
+    click!(window, 200, 180)
+    fields(button = true)
+    for _ in 1:4
+        key!(window, Buttons.key_tab)
+    end
+    @test fields(button = true) == ID(4)
+    key!(window, Buttons.key_space)
+    key!(window, Buttons.key_tab)
+    @test fields(button = true) == ID(5) && went == [true, false]
+    close(window)
+end
+
+# A widget that takes Tab, as an editor that indents with it would, keeps Tab
+# and Shift+Tab while it has the focus; Ctrl+Tab and Ctrl+Shift+Tab leave it.
+@testset "a widget that takes Tab" begin
+    window = headless(size = (240, 200))
+    tabs = 0
+    frame() = gui_frame(window) do
+        text_field!(window, ID(1), placed(window, 20, 20, 100, 26), "")
+        FrontPane._interact!(window, ID(2), pixel_rect(window, placed(window, 20, 60, 100, 26)); takes_tab = true)
+        tabs = FrontPane._key_presses_for(window, ID(2), Buttons.key_tab)
+        button!(window, ID(3), placed(window, 20, 100, 100, 26), "Go")
+        return window.gui.focus
+    end
+    frame()
+    key!(window, Buttons.key_tab)
+    @test frame() == ID(1)
+    key!(window, Buttons.key_tab)               # into it, and the next Tab is its own
+    key!(window, Buttons.key_tab)
+    @test frame() == ID(2) && tabs == 1 && wants_keyboard(window)
+    feed_key!(window, Buttons.key_tab; holding = Buttons.key_left_shift)
+    @test frame() == ID(2) && tabs == 1
+    feed_key!(window, Buttons.key_tab; holding = Buttons.key_left_control)
+    @test frame() == ID(3) && tabs == 0
+    ctrl_shift = (Buttons.key_left_control, Buttons.key_left_shift)
+    feed_key!(window, Buttons.key_tab; holding = ctrl_shift)
+    @test frame() == ID(2)
+    feed_key!(window, Buttons.key_tab; holding = ctrl_shift)
+    @test frame() == ID(1)
+    close(window)
+end
+
 @testset "scroll area" begin
     window = headless(size = (200, 200), background = colorant"white")
     style = window.gui.style
@@ -1433,6 +1636,7 @@ end
     @test frame(() -> dragged(window)) == (0, 0)
     # A press on the interface drags nothing.
     press!(window, 50, 80)
+    frame(() -> nothing)
     feed_mouse_position!(window, 150, 80)
     @test frame(() -> dragged(window)) == (0, 0)
     release!(window)

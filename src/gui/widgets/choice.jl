@@ -37,9 +37,9 @@ function choice!(window::Window, id::ID, rect::Rect, value,
     given = selected
     if clicked && under_mouse != 0
         selected = under_mouse
-    elseif focused && count > 0
-        steps = _presses(window, Buttons.key_right; repeats = true) -
-                _presses(window, Buttons.key_left; repeats = true)
+    elseif count > 0
+        steps = _key_presses_for(window, widget, Buttons.key_right; repeats = true) -
+                _key_presses_for(window, widget, Buttons.key_left; repeats = true)
         steps != 0 && (selected = clamp(max(selected, 1) + steps, 1, count))
     end
     use = _take_use!(gui, id, :choice)

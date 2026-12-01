@@ -168,40 +168,42 @@ end
 function _line_input!(window::Window, widget::ID, inner::PixelRect, text::String, hovered::Bool,
                       held::Bool; editable::Bool, align::Symbol = :left)
     gui = window.gui
-    style = gui.style
     focused = gui.focus == widget
     size = _font_px(window)
     result = text
 
-    if focused
+    # Its keys (see `_fold_keyboard!`): those after the focus last moved if it
+    # has the focus, and those before the focus first moved if it had it then.
+    # Without the focus now, it only has the latter, which it takes with the
+    # caret as it was then; whatever line has the caret now keeps it.
+    leaving = !focused && gui.keys_before == widget
+    if focused || leaving
+        now = _caret_state(gui)
+        leaving && _set_caret_state!(gui, gui.caret_before)
         characters = collect(text)
         changed = false
         if gui.caret_owner != widget         # focus just arrived: everything is selected
             gui.caret_owner = widget
             gui.anchor = 0
             gui.caret = length(characters)
-            gui.text_offset = 0
-            gui.dragging_text = false
             gui.composing = ""
+            if focused                      # what is not in a `CaretState` is the focused line's
+                gui.text_offset = 0
+                gui.dragging_text = false
+            end
         end
         gui.caret = clamp(gui.caret, 0, length(characters))
         gui.anchor = clamp(gui.anchor, 0, length(characters))
 
         # The mouse. Its position is NaN while it is outside the window.
-        pressed = hovered && gui.mouse_pressed
-        if (pressed || held && gui.dragging_text) && !isnan(gui.mouse[1])
+        pressed = _left_pressed_on(gui, widget)
+        x = gui.mouse[1]
+        if focused && (pressed || gui.dragging_text && _left_down_on_during_frame(gui, widget)) && !isnan(x)
             # The character boundary nearest to the mouse.
             stops = text_pens!(gui.positions, window.gui.font, text, font_size_key(size))
             shift = _align_shift(last(stops), inner.width, align)
-            nearest = _nearest_boundary(stops, gui.mouse[1] - inner.x + gui.text_offset - shift)
+            nearest = _nearest_boundary(stops, x - inner.x + gui.text_offset - shift)
             if pressed
-                # A click soon after the last one, in the same place, adds to it.
-                press = _last_press(window)
-                repeated = gui.click_widget == widget &&
-                           press.time - gui.click_time < style.double_click &&
-                           abs(gui.mouse[1] - gui.click_x) <= _px(window, 4)
-                gui.click_count = repeated ? gui.click_count + 1 : 1
-                gui.click_widget, gui.click_time, gui.click_x = widget, press.time, gui.mouse[1]
                 if gui.click_count == 2
                     gui.anchor, gui.caret = _word_start(characters, nearest), _word_end(characters, nearest)
                 elseif gui.click_count >= 3
@@ -209,7 +211,7 @@ function _line_input!(window::Window, widget::ID, inner::PixelRect, text::String
                 else
                     gui.caret = nearest
                     # Shift, as it was when the button went down, extends the selection.
-                    _shift_held(press.buttons) || (gui.anchor = nearest)
+                    _shift_held(gui.press_buttons) || (gui.anchor = nearest)
                 end
                 # Dragging extends a selection that a single click started.
                 gui.dragging_text = gui.click_count == 1
@@ -220,7 +222,8 @@ function _line_input!(window::Window, widget::ID, inner::PixelRect, text::String
         held || (gui.dragging_text = false)
 
         # The keyboard, in the order things were typed.
-        for event in window.frame_events
+        for index in _key_event_indices_for(window, widget)
+            event = window.frame_events[index]
             if event.tag === EventTags.text
                 # Some systems also report a character for Ctrl or Cmd with a letter.
                 editable && !_command_held(event.buttons) &&
@@ -272,20 +275,21 @@ function _line_input!(window::Window, widget::ID, inner::PixelRect, text::String
                     end
                 elseif (key === Buttons.key_enter || key === Buttons.key_kp_enter ||
                         key === Buttons.key_escape) && !event.repeat
-                    _set_focus!(gui, NO_ID)
+                    focused && _set_focus!(gui, NO_ID)
                     focused = false
                     break                       # what follows is not for this widget
                 end
             end
         end
         changed && (result = String(characters))
+        leaving && _set_caret_state!(gui, now)
     end
     # Once the widget is left, the caret is forgotten: coming back by Tab starts
     # with everything selected again.
     if !focused && gui.caret_owner == widget
         gui.caret_owner = NO_ID
         gui.composing = ""          # and what was being composed is dropped
-        gui.click_widget = NO_ID    # and a later click is a first click
+        gui.click_target == widget && (gui.click_target = NO_ID)    # and a later click is a first click
     end
     hovered && (gui.cursor = Cursors.text)
     return result, focused

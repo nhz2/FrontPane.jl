@@ -20,7 +20,7 @@ function checkbox!(window::Window, id::ID, rect::Rect, label::String, checked::B
     widget = id
     hovered, held, clicked = _interact!(window, widget, rect)
     focused = gui.focus == widget
-    if focused && _presses(window, Buttons.key_enter) + _presses(window, Buttons.key_space) > 0
+    if _key_presses_for(window, widget, Buttons.key_enter) + _key_presses_for(window, widget, Buttons.key_space) > 0
         clicked = true
     end
     given = checked

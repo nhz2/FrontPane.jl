@@ -30,6 +30,10 @@
 #    the ID, handles focus and notes where the widget is for the mouse. Any
 #    other area that takes the mouse goes through `_add_region!`, never
 #    `push!(gui.mouse_taking_regions, ...)`, or overlays put it in the wrong order.
+#    A widget with text to type into passes `focus_on_click = true`; one that
+#    uses Tab itself, such as an editor that indents with it, `takes_tab = true`.
+#    Its keys are those `_key_event_indices_for` gives it, never all of
+#    `frame_events`.
 #    A widget with a value the user can change returns a `WidgetResult`.
 #    One whose edits last several frames calls `_edit_done!` for its
 #    `edit_done`, once the frame's input is taken in.
@@ -58,10 +62,12 @@
 # ---------------------------------------------------------------------------
 # The frame.
 
-# How many times `button` went down in this frame's input.
-function _presses(window::Window, button::Button; repeats::Bool = false)
+# How many times the key `button` went down in the keyboard input of the
+# widget `id` in this frame (see `_key_event_indices_for`).
+function _key_presses_for(window::Window, id::ID, button::Button; repeats::Bool = false)
     count = 0
-    for event in window.frame_events
+    for index in _key_event_indices_for(window, id)
+        event = window.frame_events[index]
         if event.tag === EventTags.button && event.button === button && event.pressed &&
            (repeats || !event.repeat)
             count += 1
@@ -70,14 +76,167 @@ function _presses(window::Window, button::Button; repeats::Bool = false)
     return count
 end
 
-# The event with which the left mouse button last went down in this frame's
-# input. Only called in frames that have one.
-function _last_press(window::Window)
-    events = window.frame_events
-    index = findlast(events) do event
-        event.tag === EventTags.button && event.button === Buttons.mouse_left && event.pressed
+# The same in all of this frame's input: for an open popup, which has the
+# whole keyboard.
+function _key_presses_in_frame(window::Window, button::Button)
+    count = 0
+    for event in window.frame_events
+        if event.tag === EventTags.button && event.button === button && event.pressed && !event.repeat
+            count += 1
+        end
     end
-    return events[index::Int]
+    return count
+end
+
+# The mouse, in a frame, is where the frame's input left it, for the widgets
+# and for what they leave to the application: everything the mouse did in the
+# frame happened there. Its buttons went down and up in the order they did,
+# but all there. That is the rule to remember when writing tests.
+#
+# The left button, in a frame. The user does one thing at a time with it, to
+# one widget: presses it, drags, lets it go. The user is slower than the
+# frames, but things do not start and end with them, so a frame holds at most
+# the end of one thing and the start of the next. That is three things to
+# know, in this order:
+#
+# - `released_hold`: a release let go of the widget held from an earlier
+#   frame. Without one, it stays held, unless something was pressed.
+# - `left_pressed`: the button went down after that, on `pressed_widget`,
+#   what is under the mouse (NO_ID for no widget). It takes the focus from
+#   anything else, and makes that widget held, if it is drawn under the mouse.
+# - `left_released_after_press`: the button came up after that press,
+#   letting go of that widget again.
+#
+# Where a slow frame holds more, the presses and releases between those are
+# dropped. A click is a widget let go with the mouse over it, so there is at
+# most one in a frame, of the widget under the mouse. Every press counts
+# toward double clicks (`click_count`), dropped or not: that is about how
+# quickly they came, whatever the frames.
+function _fold_left_button!(window::Window)
+    gui = window.gui
+    held = gui.active
+    gui.released_hold, gui.pressed_widget = NO_ID, NO_ID
+    gui.left_pressed = gui.left_released_after_press = false
+    window.mouse_locked && return
+    near = _px(window, 4)
+    mouse = gui.mouse
+    under = gui.hovered === nothing ? NO_ID : gui.hovered.id
+    for event in window.frame_events
+        (event.tag === EventTags.button && event.button === Buttons.mouse_left && !event.locked) || continue
+        if event.pressed
+            again = under == gui.click_target && event.time - gui.click_time < gui.style.double_click &&
+                    abs(mouse[1] - gui.click_at[1]) <= near && abs(mouse[2] - gui.click_at[2]) <= near
+            gui.click_count = again ? gui.click_count + 1 : 1
+            gui.click_target, gui.click_time, gui.click_at = under, event.time, mouse
+            gui.left_pressed, gui.left_released_after_press, gui.press_buttons = true, false, event.buttons
+        elseif gui.left_pressed
+            gui.left_released_after_press = true
+        elseif held != NO_ID
+            gui.released_hold = held
+        end
+    end
+    if gui.left_pressed
+        gui.pressed_widget = under
+        gui.active = NO_ID      # what was held before is no longer: its release, if not seen, was lost
+    end
+    return
+end
+
+# The keyboard, in a frame. Keys go to the widget with the focus, and the
+# user types into one widget at a time; moving the focus, with Tab or a press
+# of the left button, ends one thing and starts the next. As with the left
+# button, a frame holds at most the end of one and the start of the next, and
+# where a slow frame holds more, what is between them is dropped:
+#
+# - What came before the first move is for what had the focus when the frame
+#   began (`keys_before`); the application's if nothing had, and no popup was
+#   open.
+# - What came after the last move is for what has the focus when it is read:
+#   where the moves took it, unless a widget has taken or left the focus
+#   since, as a text field does on Enter. The application's if nothing has
+#   had the focus since the moves, and no popup has been open.
+# - What came between is no one's.
+#
+# Tab moves the focus through the widgets of the last frame, Shift+Tab (as
+# held when Tab went down) backward. A widget that takes Tab (see
+# `_interact!`) keeps it while it has the focus, as one of its keys, and
+# only Ctrl+Tab and Ctrl+Shift+Tab move the focus away from it; they also
+# move it from any other widget. A press of the left button moves it
+# away from whatever it is not on, to what it is on if that takes the focus
+# from a click (see `_interact!`). Tab or a press that leaves the focus where
+# it is moves nothing.
+function _fold_keyboard!(window::Window)
+    gui = window.gui
+    events = window.frame_events
+    gui.keys_before = gui.focus
+    gui.keys_free_before = gui.focus == NO_ID && gui.popup == NO_ID
+    gui.caret_before = _caret_state(gui)
+    gui.first_focus_move, gui.last_focus_move = length(events) + 1, length(events)
+    gui.tabbed = false
+    order = gui.focusable_before
+    # While a popup is open, Tab stays inside it.
+    gui.popup == NO_ID || (order = filter(_in_popup, order))
+    focus = gui.focus
+    for (index, event) in pairs(events)
+        (event.tag === EventTags.button && event.pressed && !event.locked) || continue
+        if event.button === Buttons.key_tab && !isempty(order)
+            # Kept by the widget, as its key.
+            focus in gui.tab_takers_before && !_control_held(event.buttons) && continue
+            backward = _shift_held(event.buttons)
+            at = something(findfirst(==(focus), order), backward ? 1 : 0)
+            moved = order[mod1(at + (backward ? -1 : 1), length(order))]
+            gui.tabbed = true
+        elseif event.button === Buttons.mouse_left
+            region = gui.hovered            # where the mouse is (see `_fold_left_button!`)
+            region !== nothing && region.id == focus && continue
+            moved = region !== nothing && region.focus_on_click ? region.id : NO_ID
+        else
+            continue
+        end
+        moved == focus && continue
+        focus = moved
+        gui.first_focus_move == length(events) + 1 && (gui.first_focus_move = index)
+        gui.last_focus_move = index
+    end
+    gui.focus = focus
+    gui.keyboard_taken = focus != NO_ID || gui.popup != NO_ID
+    return
+end
+
+# The indices in this frame's input of the keyboard input of the widget `id`
+# (see `_fold_keyboard!`): what came before the focus first moved, if it had
+# the focus then, and what came after it last moved, if it has the focus now.
+function _key_event_indices_for(window::Window, id::ID)
+    gui = window.gui
+    before = id != NO_ID && gui.keys_before == id ? (1:gui.first_focus_move - 1) : (1:0)
+    after = id != NO_ID && gui.focus == id ? (gui.last_focus_move + 1:length(window.frame_events)) : (1:0)
+    return Iterators.flatten((before, after))
+end
+
+# Whether the key event at `index` in this frame's input is the application's
+# (see `_fold_keyboard!`).
+function _application_key(gui::Gui, index::Int)
+    index < gui.first_focus_move && return gui.keys_free_before
+    index > gui.last_focus_move && return !gui.keyboard_taken
+    return false
+end
+
+# Whether the left button went down on the widget `id` in this frame. After
+# the widget's `_interact!`, only if it was drawn under the mouse.
+_left_pressed_on(gui::Gui, id::ID) = id != NO_ID && gui.pressed_widget == id
+
+# Whether the left button was down on the widget `id` at some point in this
+# frame, once `_interact!` has taken the widget's input: it is held, or was
+# let go in this frame. A widget that follows the mouse while held follows
+# it in the frame it is let go too, so that what the mouse did then is not lost.
+_left_down_on_during_frame(gui::Gui, id::ID) = gui.active == id || gui.released_hold == id || _left_pressed_on(gui, id)
+
+# Whether the mouse is over the widget `id`, which is drawn at `visible` in
+# this frame: on it in the last frame, and still on it now. Unlike
+# `_hovered`, whatever is held.
+function _mouse_on_widget(gui::Gui, id::ID, visible::PixelRect)
+    region = gui.hovered
+    return region !== nothing && region.id == id && _contains(visible, gui.mouse)
 end
 
 # Whether `point` is on the interface of the last frame drawn. While a frame is
@@ -135,19 +294,14 @@ function _begin_gui_frame!(window::Window)
     locked = window.mouse_locked
     gui.mouse = locked ? (NaN, NaN) : window.mouse
     gui.mouse_down = !locked && Buttons.mouse_left in window.buttons
-    gui.mouse_pressed = gui.mouse_released = gui.press_taken = false
-    for event in window.frame_events
-        event.locked && continue
-        if event.tag === EventTags.button && event.button === Buttons.mouse_left
-            event.pressed ? (gui.mouse_pressed = true) : (gui.mouse_released = true)
-        end
-    end
 
     # The topmost of last frame's regions under the mouse is what it is over.
     empty!(gui.mouse_taking_regions_before)
     append!(gui.mouse_taking_regions_before, gui.mouse_taking_regions)
     empty!(gui.mouse_taking_regions)
     gui.hovered = _region_at(gui.mouse_taking_regions_before, gui.mouse)
+
+    _fold_left_button!(window)
 
     # Dragging the scene, through the frame's events in order: from a press of
     # the left button that is not on the interface to its release.
@@ -158,7 +312,7 @@ function _begin_gui_frame!(window::Window)
         if event.locked
             gui.scene_drag = false          # a locked mouse moves by `locked_motion`
         elseif tag === EventTags.button && event.button === Buttons.mouse_left
-            gui.scene_drag = event.pressed && !_on_interface(window, event.mouse)
+            gui.scene_drag = event.pressed && !_on_interface(window, gui.mouse)
         elseif tag === EventTags.motion && gui.scene_drag
             if !(Buttons.mouse_left in event.buttons)
                 gui.scene_drag = false                  # its release was not seen
@@ -170,15 +324,12 @@ function _begin_gui_frame!(window::Window)
     end
     gui.drag = drag
 
-    # Tab moves the focus through last frame's widgets, Shift+Tab backward.
     empty!(gui.focusable_before)
     append!(gui.focusable_before, gui.focusable)
     empty!(gui.focusable)
-    order = gui.focusable_before
-    # While a popup is open, Tab stays inside it.
-    gui.popup == NO_ID || (order = filter(_in_popup, order))
-    tabs = _presses(window, Buttons.key_tab; repeats = true)
-    gui.tabbed = false
+    empty!(gui.tab_takers_before)
+    append!(gui.tab_takers_before, gui.tab_takers)
+    empty!(gui.tab_takers)
     if locked
         # While the mouse is locked, the interface takes no input at all: no
         # widget has the keyboard, so every key is the application's, and a
@@ -186,16 +337,10 @@ function _begin_gui_frame!(window::Window)
         gui.focus = NO_ID
         gui.popup = NO_ID
         gui.active = NO_ID
-    elseif tabs > 0 && !isempty(order)
-        backward = _shift_held(window.buttons)
-        index = something(findfirst(==(gui.focus), order), backward ? 1 : 0)
-        index = mod1(index + (backward ? -tabs : tabs), length(order))
-        _set_focus!(gui, order[index])
-        gui.tabbed = true
     end
     # An open popup has the keyboard too, so that Escape closes it rather than
     # reaching the application.
-    gui.keyboard_taken = gui.focus != NO_ID || gui.popup != NO_ID
+    _fold_keyboard!(window)
 
     # What `use_*!` asked for this frame; what no widget takes is lost.
     gui.uses, gui.next_uses = gui.next_uses, gui.uses
@@ -374,8 +519,9 @@ end
 # Note that `rect` belongs to the widget `id` (NO_ID for none), in the layer
 # being drawn. The wheel over it goes to the scroll area `owner`: by default,
 # the one it is drawn in, if any.
-function _add_region!(gui::Gui, id::ID, rect::PixelRect; owner::ID = _scroll_owner(gui))
-    push!(gui.mouse_taking_regions, MouseTakingRegion(id, rect, owner))
+function _add_region!(gui::Gui, id::ID, rect::PixelRect; owner::ID = _scroll_owner(gui),
+                      focus_on_click::Bool = false)
+    push!(gui.mouse_taking_regions, MouseTakingRegion(id, rect, owner, focus_on_click))
     push!(gui.mouse_taking_region_layers, last(gui.layer_stack))
     return
 end
@@ -559,14 +705,15 @@ ink_box(window::Window, text::String) =
 
 # The modifier that goes with C, X, V and A for the clipboard, and the one that
 # makes the arrow keys move by words, both of which differ on macOS.
-_held(buttons::ButtonSet, a::Button, b::Button) = a in buttons || b in buttons
-_shift_held(buttons::ButtonSet) = _held(buttons, Buttons.key_left_shift, Buttons.key_right_shift)
+_either_held(buttons::ButtonSet, a::Button, b::Button) = a in buttons || b in buttons
+_shift_held(buttons::ButtonSet) = _either_held(buttons, Buttons.key_left_shift, Buttons.key_right_shift)
+_control_held(buttons::ButtonSet) = _either_held(buttons, Buttons.key_left_control, Buttons.key_right_control)
 _command_held(buttons::ButtonSet) = Sys.isapple() ?
-    _held(buttons, Buttons.key_left_super, Buttons.key_right_super) :
-    _held(buttons, Buttons.key_left_control, Buttons.key_right_control)
+    _either_held(buttons, Buttons.key_left_super, Buttons.key_right_super) :
+    _either_held(buttons, Buttons.key_left_control, Buttons.key_right_control)
 _word_held(buttons::ButtonSet) = Sys.isapple() ?
-    _held(buttons, Buttons.key_left_alt, Buttons.key_right_alt) :
-    _held(buttons, Buttons.key_left_control, Buttons.key_right_control)
+    _either_held(buttons, Buttons.key_left_alt, Buttons.key_right_alt) :
+    _either_held(buttons, Buttons.key_left_control, Buttons.key_right_control)
 
 # The part of `rect` that the current clip lets through.
 function _visible(window::Window, rect::PixelRect)
@@ -584,40 +731,49 @@ end
 # select takes it from a click as well (`focus_on_click`): if clicking a button
 # left the focus on it, the next press of Space or Enter, which the application
 # may well use as a shortcut, would click it again.
-function _interact!(window::Window, id::ID, rect::PixelRect; focus_on_click::Bool = false)
+#
+# A widget that `takes_tab`, such as an editor that indents with it, keeps
+# Tab and Shift+Tab while it has the focus: they are among its keys (see
+# `_key_event_indices_for`) rather than moving the focus on. Ctrl+Tab and
+# Ctrl+Shift+Tab move the focus away from it, so that the keyboard alone
+# can always leave it.
+function _interact!(window::Window, id::ID, rect::PixelRect; focus_on_click::Bool = false,
+                    takes_tab::Bool = false)
     gui = window.gui
     gui.used = true
     _claim_id!(gui, id)
     push!(gui.focusable, id)
+    takes_tab && push!(gui.tab_takers, id)
     visible = _visible(window, rect)
-    _add_region!(gui, id, visible)
+    _add_region!(gui, id, visible; focus_on_click)
     # The mouse is over this widget if it was the topmost thing there in the
     # last frame, and still is where the widget is now. While the button is
     # held on one widget, the others do not react to the mouse passing over.
     hovered = _hovered(gui, id) && _contains(visible, gui.mouse)
-    if gui.mouse_pressed
-        if hovered && !gui.press_taken
-            gui.press_taken = true
-            gui.active = id
-            # A click here ends the focus of whatever else had it.
-            (focus_on_click || gui.focus != id) && _set_focus!(gui, focus_on_click ? id : NO_ID)
-        elseif !hovered && gui.focus == id
-            # A press anywhere else takes the focus away, in this same frame,
-            # so that what is typed next does not still go to this widget.
-            _set_focus!(gui, NO_ID)
-        end
-    end
+    # The left button (see `_fold_left_button!`): first the release of a hold
+    # from an earlier frame, then the frame's press, and the release after it.
     clicked = false
-    if gui.active == id
-        gui.seen_active = true
-        if gui.mouse_released
-            clicked = hovered
-            gui.active = NO_ID
+    if gui.released_hold == id
+        clicked = _mouse_on_widget(gui, id, visible)
+        gui.active == id && (gui.active = NO_ID)
+    end
+    # The press has moved the focus already (see `_fold_keyboard!`).
+    if _left_pressed_on(gui, id)
+        if !_mouse_on_widget(gui, id, visible)
+            gui.pressed_widget = NO_ID        # it moved away: the press landed on nothing
+            gui.focus == id && focus_on_click && (gui.focus = NO_ID)
+        else
+            gui.active = id
+            if gui.left_released_after_press
+                clicked = true
+                gui.active = NO_ID
+            end
         end
     end
+    gui.active == id && (gui.seen_active = true)
     # Escape leaves a widget that was reached with Tab, as it leaves a text
     # field (which handles its keys in order itself, so is not done here).
-    if !focus_on_click && gui.focus == id && _presses(window, Buttons.key_escape) > 0
+    if !focus_on_click && gui.focus == id && _key_presses_for(window, id, Buttons.key_escape) > 0
         _set_focus!(gui, NO_ID)
     end
     if gui.focus == id
@@ -960,14 +1116,20 @@ Whether `button` went down in this frame's input, and the press was not for
 the interface. Call it between [`begin_drawing!`](@ref) and
 [`end_drawing!`](@ref), like a widget.
 
-A key press is the interface's while a widget has keyboard focus: a text field
-is being typed into, a selectable label was clicked, or the user is moving
-through the widgets with Tab (see
-[`wants_keyboard`](@ref)). That includes a widget that takes the focus in this
-frame, once it has been drawn. A mouse button press is the interface's where
-it lands on it (see [`over_gui`](@ref)), unless the mouse is locked (see
-[`lock_mouse!`](@ref)). A key held down until it repeats
-counts once, when it went down.
+A key press is the interface's if a widget had keyboard focus when it was
+pressed: a text field was being typed into, a selectable label had been
+clicked, or the user was moving through the widgets with Tab (see
+[`wants_keyboard`](@ref)). Tab and clicks move the focus in the order they
+came in the frame, so keys typed before a click that leaves a text field are
+the field's, and those after it the application's. A widget that takes the
+focus in this frame by itself, as a text field does when text is dropped on
+it, takes the keys after the focus last moved once it has been drawn. Where a
+slow frame has several Tabs or clicks, what was typed between the first and
+the last is no one's. A mouse button press is the interface's if the mouse
+is over the interface (see [`over_gui`](@ref)) where this frame's input left
+it, as the widgets take it, unless the mouse is locked (see
+[`lock_mouse!`](@ref)). A key held down until it repeats counts once, when it
+went down.
 
 ```julia
 begin_drawing!(window)
@@ -978,10 +1140,13 @@ function pressed(window::Window, button::Button)
     _check_drawing(window)
     gui = window.gui
     mouse = Int(button) >= _FIRST_MOUSE_BUTTON
-    !mouse && gui.keyboard_taken && return false
-    for event in window.frame_events
+    for (index, event) in pairs(window.frame_events)
         if event.tag === EventTags.button && event.button === button && event.pressed && !event.repeat
-            (mouse && !event.locked && _on_interface(window, event.mouse)) || return true
+            if mouse
+                (!event.locked && _on_interface(window, window.gui.mouse)) || return true
+            else
+                _application_key(gui, index) && return true
+            end
         end
     end
     return false
@@ -1006,7 +1171,7 @@ function scrolled(window::Window)
     _check_drawing(window)
     dx = dy = 0.0
     for event in window.frame_events
-        if event.tag === EventTags.scroll && (event.locked || _wheel_owner_at(window, event.mouse) == NO_ID)
+        if event.tag === EventTags.scroll && (event.locked || _wheel_owner_at(window, window.gui.mouse) == NO_ID)
             dx, dy = dx + event.scroll[1], dy + event.scroll[2]
         end
     end

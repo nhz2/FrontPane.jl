@@ -61,11 +61,13 @@ _picker_result(::Colorant, color::RGB{Float32}) = color
 _picker_result(given::TransparentColor, color::RGB{Float32}) =
     RGBA{Float32}(color.r, color.g, color.b, Colors.alpha(given))
 
-# How far the arrow keys `plus` and `minus` moved something in this frame's
-# input: one step per press, and per repeat while held; ten with Shift.
-function _arrow_steps(window::Window, plus::Button, minus::Button)
+# How far the arrow keys `plus` and `minus` moved the part `id` in its
+# keyboard input of this frame: one step per press, and per repeat while
+# held; ten with Shift.
+function _arrow_steps(window::Window, id::ID, plus::Button, minus::Button)
     steps = 0
-    for event in window.frame_events
+    for index in _key_event_indices_for(window, id)
+        event = window.frame_events[index]
         if event.tag === EventTags.button && event.pressed && (event.button === plus || event.button === minus)
             steps += (event.button === plus ? 1 : -1) * (_shift_held(event.buttons) ? 10 : 1)
         end
@@ -123,7 +125,7 @@ function color_picker!(window::Window, id::ID, rect::Rect, color::Colorant; name
     was_open = gui.popup == id
     hovered, held, clicked = _interact!(window, id, rect)
     focused = gui.focus == id
-    if focused && _presses(window, Buttons.key_enter) + _presses(window, Buttons.key_space) > 0
+    if _key_presses_for(window, id, Buttons.key_enter) + _key_presses_for(window, id, Buttons.key_space) > 0
         clicked = true
     end
     if clicked
@@ -203,8 +205,8 @@ function _color_popup!(window::Window, id::ID, anchor::PixelRect, current::RGB{F
     # A press outside the popup, or Escape, closes it, and then it is not
     # drawn, so that the next frame's input is not kept from what is under
     # it. Escape in the hex field only leaves the field.
-    if (was_open && gui.mouse_pressed && !_contains(panel, gui.mouse)) ||
-       (!hex_focused && _presses(window, Buttons.key_escape) > 0)
+    if (was_open && gui.left_pressed && !_contains(panel, gui.mouse)) ||
+       (!hex_focused && _key_presses_in_frame(window, Buttons.key_escape) > 0)
         _close_popup!(gui, id)
         return current
     end
@@ -240,12 +242,12 @@ function _color_popup!(window::Window, id::ID, anchor::PixelRect, current::RGB{F
         # and counterclockwise from there, as on a color wheel. The whole
         # wheel takes the mouse, except for the square, which is drawn over it.
         over, pressing, _ = _interact!(window, _PICKER_HUE, wheel)
-        if pressing && !isnan(gui.mouse[1])
+        if _left_down_on_during_frame(gui, _PICKER_HUE) && !isnan(gui.mouse[1])
             h = Float32(mod(rad2deg(atan(cy - gui.mouse[2], gui.mouse[1] - cx)), 360))
             chosen = _from_hsv(h, s, v)
-        elseif gui.focus == _PICKER_HUE
-            steps = _arrow_steps(window, Buttons.key_up, Buttons.key_down) +
-                    _arrow_steps(window, Buttons.key_right, Buttons.key_left)
+        else
+            steps = _arrow_steps(window, _PICKER_HUE, Buttons.key_up, Buttons.key_down) +
+                    _arrow_steps(window, _PICKER_HUE, Buttons.key_right, Buttons.key_left)
             if steps != 0
                 h = mod(h + steps, 360.0f0)
                 chosen = _from_hsv(h, s, v)
@@ -255,13 +257,13 @@ function _color_popup!(window::Window, id::ID, anchor::PixelRect, current::RGB{F
 
         # The square: saturation across, value up, for the hue on the ring.
         over, pressing, _ = _interact!(window, _PICKER_SV, square)
-        if pressing && !isnan(gui.mouse[1]) && side > 0
+        if _left_down_on_during_frame(gui, _PICKER_SV) && !isnan(gui.mouse[1]) && side > 0
             s = Float32(clamp((gui.mouse[1] - square.x) / side, 0, 1))
             v = Float32(1 - clamp((gui.mouse[2] - square.y) / side, 0, 1))
             chosen = _from_hsv(h, s, v)
-        elseif gui.focus == _PICKER_SV
-            across = _arrow_steps(window, Buttons.key_right, Buttons.key_left)
-            up = _arrow_steps(window, Buttons.key_up, Buttons.key_down)
+        else
+            across = _arrow_steps(window, _PICKER_SV, Buttons.key_right, Buttons.key_left)
+            up = _arrow_steps(window, _PICKER_SV, Buttons.key_up, Buttons.key_down)
             if across != 0 || up != 0
                 s = clamp(s + 0.01f0 * across, 0.0f0, 1.0f0)
                 v = clamp(v + 0.01f0 * up, 0.0f0, 1.0f0)
@@ -273,8 +275,8 @@ function _color_popup!(window::Window, id::ID, anchor::PixelRect, current::RGB{F
         # The new color beside the original, which takes the color back.
         over, _, back = _interact!(window, _PICKER_ORIGINAL,
                                    PixelRect(preview.x + preview.width / 2, preview.y, preview.width / 2, preview.height))
-        if back || (gui.focus == _PICKER_ORIGINAL &&
-                    _presses(window, Buttons.key_enter) + _presses(window, Buttons.key_space) > 0)
+        if back || _key_presses_for(window, _PICKER_ORIGINAL, Buttons.key_enter) +
+                   _key_presses_for(window, _PICKER_ORIGINAL, Buttons.key_space) > 0
             (h, s, v) = _to_hsv(state.original, (h, s, v))
             chosen = state.original
         end

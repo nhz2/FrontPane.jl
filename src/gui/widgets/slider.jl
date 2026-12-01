@@ -59,12 +59,12 @@ function slider!(window::Window, id::ID, rect::Rect, value,
     focused = gui.focus == widget
     position = _slider_position(value, range)
     given = position
-    if held && rect.width > 0 && !isnan(gui.mouse[1])    # NaN: the mouse left the window
+    if _left_down_on_during_frame(gui, widget) && rect.width > 0 && !isnan(gui.mouse[1])    # NaN: the mouse left the window
         position = clamp((gui.mouse[1] - rect.x) / rect.width, 0.0, 1.0)
         value = _slider_value(position, range)
-    elseif focused
-        steps = _presses(window, Buttons.key_right; repeats = true) -
-                _presses(window, Buttons.key_left; repeats = true)
+    else
+        steps = _key_presses_for(window, widget, Buttons.key_right; repeats = true) -
+                _key_presses_for(window, widget, Buttons.key_left; repeats = true)
         if steps != 0
             value = _slider_value(position + steps * _slider_step(range), range)
         end
