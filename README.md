@@ -312,8 +312,8 @@ end_drawing!(window)
 | `slider!(window, id, rect, value, range; name)` | `range` is a range (the result is one of its elements) or `(low, high)`. |
 | `choice!(window, id, rect, value, options; name)` | One of a few options, all visible. |
 | `text_field!(window, id, rect, text; name)` | One line of editable text, with selection and the clipboard. |
-| `text_area!(window, id, rect, area; line_numbers, indent_with_tab, name)` | Text of many lines to edit: wrapped to the width and scrolled, with undo and, if wanted, line numbers. `area` is a `TextArea`, which the application keeps. See [Text of many lines](#text-of-many-lines). |
-| `selectable_text!(window, id, rect, area; line_numbers)` | The same without the editing: a log or a file to read, select and copy. |
+| `text_area!(window, id, rect, area; line_numbers, wrap, indent_with_tab, name)` | Text of many lines to edit: wrapped to the width, or scrolled sideways, with undo and, if wanted, line numbers. `area` is a `TextArea`, which the application keeps. See [Text of many lines](#text-of-many-lines). |
+| `selectable_text!(window, id, rect, area; line_numbers, wrap)` | The same without the editing: a log or a file to read, select and copy. |
 | `color_picker!(window, id, rect, color; name)` | A swatch that opens a popup with a color wheel (a ring of hues around a saturation/value square) and a hex field. |
 | `file_picker!(window, id; save, folders, multiple, ...)` | Asks for files: a panel over the window to drop them on or type a path into, and the system's file dialog beside it. See [Choosing files](#choosing-files). |
 | `push_overlay!(window)` / `pop_overlay!(window)` | What is drawn between them goes over the rest of the frame, for the eye and the mouse: for popups, menus and tooltips. Overlays nest. |
@@ -474,7 +474,9 @@ selectable_text!(window, ID(CONSOLE), rect, console)
 | `append_text!(area, text)` | Text added at the end, as to a log, without going through what is there again. |
 
 Rows are wrapped to the width between words; a line too long for one row
-has its number beside the first. `window.gui.style.line_spacing` is how high
+has its number beside the first. With `wrap = false` a line stays on one
+row, and the rows are scrolled sideways: by a touchpad, by the wheel with
+Shift, by a second bar at the bottom, and by the caret as it moves. `window.gui.style.line_spacing` is how high
 a row is, as a multiple of the font's line height: 1.2 unless it is assigned,
 and 1 for rows as close as a terminal has them. In the editor, Enter keeps the indentation
 of the line it leaves, and with `indent_with_tab = true` Tab and Shift+Tab

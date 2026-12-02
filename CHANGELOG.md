@@ -10,8 +10,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - `text_area!`, a widget for editing text of many lines, and
   `selectable_text!`, the same for text that is only read, selected and
-  copied. Both wrap the text to their width, scroll it with the wheel, the
-  keyboard and a bar of their own, and can show line numbers. The editor has
+  copied. Both wrap the text to their width, or with `wrap = false` scroll
+  it sideways; scroll it with the wheel, the keyboard and bars of their
+  own; and can show line numbers. The editor has
   undo and redo, keeps the indentation of a line on Enter, and can indent and
   unindent with Tab. They lay out and draw only the rows in view, so a text
   of a hundred megabytes, or a single line of that length, costs a frame no
@@ -37,3 +38,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   which is also how a file is chosen on a headless window.
 - `EventTags.file_dialog`: the answer of the system's file dialog, as an
   event, so that a loop waiting in `wait_events!` wakes for it.
+
+### Changed
+
+- `draw_text!` no longer renders or draws a glyph that cannot be seen,
+  because it is outside the window or the clip. The whole line is still
+  laid out, and the size returned is the same.

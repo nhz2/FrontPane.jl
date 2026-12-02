@@ -6,12 +6,13 @@
 const _NO_BYTES = UInt8[]
 
 """
-    text_area!(window, id::ID, rect, area::TextArea; line_numbers = false,
+    text_area!(window, id::ID, rect, area::TextArea; line_numbers = false, wrap = true,
                indent_with_tab = false, name = "") -> WidgetResult{Bool}
 
 Text of many lines to edit, filling `rect`: wrapped to its width, with a
 scroll bar on the right and, with `line_numbers = true`, the number of each
-line on the left.
+line on the left. With `wrap = false` a line is one row however long it is,
+and the rows are scrolled sideways, with a second bar at the bottom.
 
 `area` is a [`TextArea`](@ref), which the application makes and keeps: the
 text, and with it the caret, the scrolling and the undo history. What the
@@ -48,7 +49,10 @@ Click the text to put the caret there, or reach it with Tab. Then, as in a
 - Ctrl+Z undoes, and Ctrl+Shift+Z or Ctrl+Y does again (Cmd on macOS). Words
   typed in a row are undone one at a time. While the text area has focus
   these are its own, not the application's (see [`shortcut_pressed`](@ref)).
-- The wheel scrolls, and the bar can be dragged.
+- The wheel scrolls, and the bar can be dragged. Rows that are not wrapped
+  are scrolled sideways by a wheel or a touchpad that scrolls that way, by
+  the wheel with Shift, by the bar at the bottom, and by the caret, which
+  stays in view.
 - Escape, or a click elsewhere, ends the editing.
 
 Tab moves the focus on, as from any widget. With `indent_with_tab = true` it
@@ -58,7 +62,10 @@ Ctrl+Shift+Tab then move the focus.
 
 Rows are broken after spaces, or, in a word too long for a row, where it is
 full; the spaces at the end of a row are not seen. How high a row is, is the
-style's `line_spacing` (see [`Style`](@ref)). Every kind of line break
+style's `line_spacing` (see [`Style`](@ref)). With `wrap = false` a line is
+one row however long it is, megabytes included, and only what is in view of
+it is laid out; far along such a line, tab stops are no longer counted from
+its start. Every kind of line break
 ends a line; Enter types the kind the text already has around the caret,
 `"\\r\\n"` or `"\\n"`. Text can be dropped on it from other programs, as on a
 text field. `name` says what the text is for, for screen readers.
@@ -67,7 +74,7 @@ See also [`selectable_text!`](@ref), for text that is only read, and
 [`use_text_area!`](@ref).
 """
 function text_area!(window::Window, id::ID, rect::Rect, area::TextArea; line_numbers::Bool = false,
-                    indent_with_tab::Bool = false, name::String = "")
+                    wrap::Bool = true, indent_with_tab::Bool = false, name::String = "")
     _check_drawing(window)
     gui = window.gui
     _begin_text_area!(area)
@@ -77,21 +84,21 @@ function text_area!(window::Window, id::ID, rect::Rect, area::TextArea; line_num
     # where it is dropped.
     target = drop_target!(window, id, rect; text = true)
     push!(gui.drop_targets_taking_focus, id)
-    _text_area!(window, id, pixel_rect(window, rect), area; editable = true, line_numbers, indent_with_tab,
-                drop_hovering = target.hovering)
+    _text_area!(window, id, pixel_rect(window, rect), area; editable = true, line_numbers, wrap,
+                indent_with_tab, drop_hovering = target.hovering)
     focused = gui.focus == id
     edit_done = _edit_done!(gui, id; value_changed = area.changed, in_edit = focused)
     return WidgetResult(area.changed, edit_done, focused)
 end
 
 """
-    selectable_text!(window, id::ID, rect, area::TextArea; line_numbers = false)
+    selectable_text!(window, id::ID, rect, area::TextArea; line_numbers = false, wrap = true)
 
 Text of many lines that the user can select and copy, but not change,
 filling `rect`: a log, the contents of a file, a long message. It is a
 [`text_area!`](@ref) without the editing: wrapped to the width of `rect`,
-with a scroll bar and, with `line_numbers = true`, the number of each line.
-Returns `nothing`.
+or with `wrap = false` scrolled sideways, with a scroll bar and, with
+`line_numbers = true`, the number of each line. Returns `nothing`.
 
 ```julia
 console = TextArea()                                # kept by the application
@@ -112,11 +119,12 @@ or a click elsewhere, leaves it.
 
 It has no `use_*!` function, as there is nothing for the user to change.
 """
-function selectable_text!(window::Window, id::ID, rect::Rect, area::TextArea; line_numbers::Bool = false)
+function selectable_text!(window::Window, id::ID, rect::Rect, area::TextArea; line_numbers::Bool = false,
+                          wrap::Bool = true)
     _check_drawing(window)
     _begin_text_area!(area)
     _take_use!(window.gui, id, :selectable_text)        # only to reject another widget's
-    _text_area!(window, id, pixel_rect(window, rect), area; editable = false, line_numbers,
+    _text_area!(window, id, pixel_rect(window, rect), area; editable = false, line_numbers, wrap,
                 indent_with_tab = false, drop_hovering = false)
     return
 end
@@ -147,19 +155,22 @@ struct TextAreaParts
     column::PixelRect           # from the gutter to the scroll bar, which the text is clipped to
     view::PixelRect             # where the rows of text go
     bar::PixelRect              # the scroll bar
+    bottom_bar::PixelRect       # the one for scrolling sideways; no height if the text is wrapped
     line::Float64               # the height of a row
     text_top::Float64           # how far below the top of a row its text is drawn
     digit::Float64              # the width of a digit
 end
 
-function _text_area_parts(window::Window, field::PixelRect, area::TextArea, line_numbers::Bool)
+function _text_area_parts(window::Window, field::PixelRect, area::TextArea, line_numbers::Bool, wrap::Bool)
     gui = window.gui
     size = _font_px(window)
     # Inside the outline, as wide as it gets (see `_draw_box!`).
     inner = inset(field, max(1.0, _px(window, 1.5)))
     padding = _px(window, gui.style.padding)
     bar_width = min(inner.width, max(1.0, _px(window, gui.style.scrollbar_width)))
-    bar = PixelRect(inner.x + inner.width - bar_width, inner.y, bar_width, inner.height)
+    # Rows that are not wrapped have a bar under them too, as high as the other is wide.
+    bottom = wrap ? 0.0 : min(inner.height, bar_width)
+    bar = PixelRect(inner.x + inner.width - bar_width, inner.y, bar_width, inner.height - bottom)
     digit = layout_text(Returns(nothing), gui.font, "0", font_size_key(size))
     # Room for the number of the last line, and for two digits at least, so
     # that the text does not move when a tenth line is typed.
@@ -167,40 +178,51 @@ function _text_area_parts(window::Window, field::PixelRect, area::TextArea, line
         min(inner.width - bar_width, max(2, ndigits(area.lines)) * digit + 2 * padding) : 0.0
     gutter = PixelRect(inner.x, inner.y, gutter_width, inner.height)
     column = PixelRect(inner.x + gutter_width, inner.y, max(0.0, inner.width - gutter_width - bar_width),
-                       inner.height)
+                       inner.height - bottom)
+    bottom_bar = PixelRect(column.x, column.y + column.height, column.width, bottom)
     view = inset(column, min(padding, column.width / 2), min(round(padding / 2), column.height / 2))
     # Rows are a whole number of pixels high, so that they are all the same,
     # with the text in the middle of what the spacing adds.
     font_line = font_metrics(gui.font, size).line_height
     spacing = gui.style.line_spacing
     line = max(1.0, round(font_line * (isfinite(spacing) ? spacing : 1.0)))
-    return TextAreaParts(gutter, column, view, bar, line, round((line - font_line) / 2), digit)
+    return TextAreaParts(gutter, column, view, bar, bottom_bar, line, round((line - font_line) / 2), digit)
 end
 
 # The text area `id` in `field`, for `text_area!` and `selectable_text!`,
 # which have made sure that `area` has the text given: its input, and
 # drawing it. `area.changed` says whether the user changed the text.
 function _text_area!(window::Window, id::ID, field::PixelRect, area::TextArea; editable::Bool,
-                     line_numbers::Bool, indent_with_tab::Bool, drop_hovering::Bool)
+                     line_numbers::Bool, wrap::Bool, indent_with_tab::Bool, drop_hovering::Bool)
     gui = window.gui
     hovered, held, _ = _interact!(window, id, field; focus_on_click = true,
                                   takes_tab = editable && indent_with_tab, takes_enter = editable,
                                   takes_undo = editable, takes_wheel = true)
     focused = gui.focus == id
-    parts = _text_area_parts(window, field, area, line_numbers)
+    parts = _text_area_parts(window, field, area, line_numbers, wrap)
     view, line = parts.view, parts.line
     view_rows = view.height / line
-    _set_wrapping!(area, gui.font, font_size_key(_font_px(window)), view.width)
+    _set_wrapping!(area, gui.font, font_size_key(_font_px(window)), view.width, wrap)
+    wrap || (area.caret_ends_row = false)       # no row ends where another starts
+    # Rows that are not wrapped are scrolled sideways, within how wide they are.
+    scroll_across!() = (area.scroll_x = wrap ? 0.0 :
+        clamp(area.scroll_x, 0.0, max(0.0, _rows_width(area, parts.digit) - view.width)))
     # What an input method is composing is shown while it can go in.
     composing = focused && editable
     composing || (area.composing = "")
 
-    # The wheel, while the mouse is over it.
+    # The wheel, while the mouse is over it: three rows a notch, and as far
+    # sideways. With Shift it scrolls sideways, as a mouse with one wheel has to.
     if _wheel_owner_at(window, gui.mouse) == id
         for event in window.frame_events
-            event.tag === EventTags.scroll && !event.locked && (area.top_row -= 3 * event.scroll[2])
+            (event.tag === EventTags.scroll && !event.locked) || continue
+            across, up = event.scroll
+            !wrap && _shift_held(event.buttons) && ((across, up) = (across - up, 0.0))
+            area.top_row -= 3 * up
+            area.scroll_x += 3 * line * across
         end
     end
+    scroll_across!()
     _lay_out_view!(area, view_rows; composing)
 
     # The left button (see `_fold_left_button!`): on the scroll bar, or on
@@ -208,17 +230,29 @@ function _text_area!(window::Window, id::ID, field::PixelRect, area::TextArea; e
     mouse = gui.mouse
     pressed = _left_pressed_on(gui, id)
     down = _left_down_on_during_frame(gui, id)
-    pressed && (area.holds_bar = _contains(parts.bar, mouse))
-    if down && area.holds_bar
+    pressed && (area.held_bar = _contains(parts.bar, mouse) ? :down :
+                                _contains(parts.bottom_bar, mouse) ? :across : :none)
+    if down && area.held_bar === :down
         _text_area_bar_input!(area, parts.bar, view_rows, mouse[2], pressed)
+    elseif down && area.held_bar === :across
+        _text_area_bottom_bar_input!(area, parts.bottom_bar, view.width, _rows_width(area, parts.digit),
+                                     mouse[1], pressed)
+        scroll_across!()
     elseif down && (pressed || area.selecting) && !isnan(mouse[1])
-        # Dragging past the top or the bottom scrolls, faster the farther past.
+        # Dragging past an edge scrolls, faster the farther past.
+        seconds = min(window.dt / 1.0e9, 0.1)
         past = mouse[2] < view.y ? mouse[2] - view.y : max(0.0, mouse[2] - (view.y + view.height))
         if !pressed && past != 0
-            area.top_row += sign(past) * (10 + 10 * abs(past) / line) * min(window.dt / 1.0e9, 0.1)
+            area.top_row += sign(past) * (10 + 10 * abs(past) / line) * seconds
             _lay_out_view!(area, view_rows; composing)
         end
-        offset, ends_row = _offset_at_point!(gui.positions, area, mouse[1] - view.x, (mouse[2] - view.y) / line)
+        past = mouse[1] < view.x ? mouse[1] - view.x : max(0.0, mouse[1] - (view.x + view.width))
+        if !pressed && past != 0 && !wrap
+            area.scroll_x += sign(past) * (10 * parts.digit + 10 * abs(past)) * seconds
+            scroll_across!()
+        end
+        offset, ends_row = _offset_at_point!(gui.positions, area, mouse[1] - view.x + area.scroll_x,
+                                             (mouse[2] - view.y) / line)
         if !pressed
             area.caret, area.caret_ends_row = offset, ends_row
         elseif gui.click_count == 2
@@ -251,7 +285,8 @@ function _text_area!(window::Window, id::ID, field::PixelRect, area::TextArea; e
                 # It goes in where it is dropped, with the caret after it.
                 _lay_out_view!(area, view_rows; composing)
                 x, y = event.position
-                area.caret, _ = _offset_at_point!(gui.positions, area, x - view.x, (y - view.y) / line)
+                area.caret, _ = _offset_at_point!(gui.positions, area, x - view.x + area.scroll_x,
+                                                  (y - view.y) / line)
                 area.anchor = area.caret
                 _insert_text!(area, event.text)
             end
@@ -277,13 +312,39 @@ function _text_area!(window::Window, id::ID, field::PixelRect, area::TextArea; e
         _lay_out_view!(area, view_rows; composing)       # for what is being composed, and where the top is
         _reveal_caret!(area, view_rows)
         area.reveal_caret = false
+        if !wrap
+            # And sideways, with a little of the row on either side of it.
+            _lay_out_view!(area, view_rows; composing)
+            x = _caret_x!(gui.positions, area)
+            area.widest_seen = max(area.widest_seen, x)
+            margin = min(2 * parts.digit, view.width / 4)
+            area.scroll_x = clamp(area.scroll_x, x - view.width + margin, max(0.0, x - margin))
+        end
     end
+    scroll_across!()
     _lay_out_view!(area, view_rows; composing)
-    over_text = hovered && !_contains(parts.bar, mouse)
-    over_text && (gui.cursor = Cursors.text)
-    _draw_text_area!(window, id, field, area, parts; focused, editable, line_numbers,
-                     outlined = focused || drop_hovering, hovered, bar_hovered = hovered && !over_text)
+    over_bar = !hovered ? :none : _contains(parts.bar, mouse) ? :down :
+               _contains(parts.bottom_bar, mouse) ? :across : :none
+    hovered && over_bar === :none && (gui.cursor = Cursors.text)
+    _draw_text_area!(window, id, field, area, parts; focused, editable, line_numbers, wrap,
+                     outlined = focused || drop_hovering, hovered, over_bar)
     return
+end
+
+# How wide the rows of a text area that is not wrapped are, in pixels, with
+# room for the caret after the longest: as wide as the longest line is taken
+# to be from its bytes (see `byte_width`), or as far as the rows that have
+# been drawn went, whichever is more. It is what the bar at the bottom goes by.
+_rows_width(area::TextArea, digit::Float64) =
+    max(area.longest_line * area.byte_width, area.widest_seen) + digit
+
+# How far right of the start of `row`, a row in view, the place `place` in
+# what its piece shows is, in pixels (see `_caret_in_view`). `pens` is
+# scratch space.
+function _pen_in_shown_row!(pens::Vector{Float64}, area::TextArea, row::TextRow, place::Int)
+    bytes, start, _, _ = _shown_piece!(area, row.piece)
+    text_pens!(pens, _wrapping_font(area), _text_between(bytes, start + row.from, start + row.to), area.size_key)
+    return _pen_at(pens, length(_text_between(bytes, start + row.from, start + place)))
 end
 
 # The left button on the scroll bar of a text area, as on that of a scroll
@@ -310,6 +371,29 @@ function _text_area_bar_input!(area::TextArea, bar::PixelRect, view_rows::Float6
     return
 end
 
+# The same for the bar at the bottom of a text area that is not wrapped,
+# which scrolls its rows sideways: they are `content` pixels wide, `view` of
+# which are seen, and the mouse is at `at`.
+function _text_area_bottom_bar_input!(area::TextArea, bar::PixelRect, view::Float64, content::Float64, at::Float64,
+                                      pressed::Bool)
+    isnan(at) && return
+    limit = max(0.0, content - view)
+    # `_scroll_thumb` is for a bar that goes down: this one, turned.
+    left, thumb = _scroll_thumb(PixelRect(bar.y, bar.x, bar.height, bar.width), view, content,
+                                clamp(area.scroll_x, 0.0, limit), limit)
+    if pressed
+        if left <= at < left + thumb
+            area.bar_grab = at - left
+        else
+            area.scroll_x += at < left ? -view : view
+            area.bar_grab = NaN
+        end
+    elseif !isnan(area.bar_grab) && bar.width > thumb
+        area.scroll_x = (at - area.bar_grab - bar.x) / (bar.width - thumb) * limit
+    end
+    return
+end
+
 # The offset in the text of the place in view nearest to `x` pixels right of
 # the start of the rows and `y` rows below the top of the view, and whether
 # it is the end of a row that is wrapped. `pens` is scratch space.
@@ -319,18 +403,22 @@ function _offset_at_point!(pens::Vector{Float64}, area::TextArea, x::Float64, y:
     # Above the start of the text is its start, and below its end, its end.
     top, bottom = shown[1], shown[end]
     y < top.y && top.piece == 1 && top.number == 1 && return 0, false
-    y >= bottom.y + 1 && bottom.piece == _piece_count(area) && bottom.number == bottom.count &&
+    last_piece = area.wraps ? bottom.piece : _line_last_piece(area, bottom.piece)
+    y >= bottom.y + 1 && last_piece == _piece_count(area) && bottom.number == bottom.count &&
         return area.length, false
-    index = 1                           # above the first row in view is that row
+    # The row that the point is in: above the first in view is that one. And
+    # of the pieces of a line that is not wrapped, the one it is in or right of.
+    index = 1
     for (i, row) in enumerate(shown)
-        row.y <= y && (index = i)
+        row.y <= y && (row.y != shown[index].y || row.x <= x) && (index = i)
     end
     row = shown[index]
     bytes, start, _, _ = _shown_piece!(area, row.piece)
     text = _text_between(bytes, start + row.from, start + row.to)
     text_pens!(pens, _wrapping_font(area), text, area.size_key)
-    place = row.from + _bytes_of_characters(text, _nearest_boundary(pens, x))
-    ends_row = place == row.to && row.to > row.from && (row.number < row.count || !_ends_line(area, row.piece))
+    place = row.from + _bytes_of_characters(text, _nearest_boundary(pens, x - row.x))
+    ends_row = area.wraps && place == row.to && row.to > row.from &&
+               (row.number < row.count || !_ends_line(area, row.piece))
     return _text_offset(area, row.piece, place), ends_row
 end
 
@@ -401,10 +489,9 @@ function _text_area_key!(window::Window, area::TextArea, event::Event, view_rows
         if command && !to_end
             _move_caret!(area, start ? 0 : area.length, shift)
         else
-            piece, row = _caret_row!(area)
-            row_from, row_to = _row_span!(area, piece, row)
+            row_from, row_to, is_wrapped = _caret_row_span!(area)
             _move_caret!(area, start ? row_from : row_to, shift;
-                         ends_row = !start && row_to > row_from && _row_is_wrapped!(area, piece, row))
+                         ends_row = !start && row_to > row_from && is_wrapped)
         end
     elseif (key === Buttons.key_up || key === Buttons.key_down) && to_end
         _move_caret!(area, key === Buttons.key_up ? 0 : area.length, shift)
@@ -412,10 +499,7 @@ function _text_area_key!(window::Window, area::TextArea, event::Event, view_rows
            key === Buttons.key_page_down
         # Up and down keep the caret as far right as it was when they began.
         piece, row = _caret_row!(area)
-        if isnan(area.goal_x)
-            row_from, row_to = _row_span!(area, piece, row)
-            area.goal_x = _pen_in_row!(pens, area, row_from, row_to, area.caret)
-        end
+        isnan(area.goal_x) && (area.goal_x = _caret_x!(pens, area))
         page = key === Buttons.key_page_up || key === Buttons.key_page_down
         by = page ? max(1, floor(Int, view_rows) - 1) : 1
         up = key === Buttons.key_up || key === Buttons.key_page_up
@@ -529,10 +613,11 @@ function _number_text!(digits::Vector{UInt8}, number::Int)
 end
 
 # Draw a text area: its box, the line numbers, the rows in view with the
-# selection and the caret, and the scroll bar.
+# selection and the caret, and the scroll bars. `over_bar` is the bar that
+# the mouse is over, as `held_bar` has them.
 function _draw_text_area!(window::Window, id::ID, field::PixelRect, area::TextArea, parts::TextAreaParts;
-                          focused::Bool, editable::Bool, line_numbers::Bool, outlined::Bool, hovered::Bool,
-                          bar_hovered::Bool)
+                          focused::Bool, editable::Bool, line_numbers::Bool, wrap::Bool, outlined::Bool,
+                          hovered::Bool, over_bar::Symbol)
     gui = window.gui
     style = gui.style
     pens = gui.positions
@@ -541,6 +626,8 @@ function _draw_text_area!(window::Window, id::ID, field::PixelRect, area::TextAr
     shown = area.shown
     _draw_box!(window, field, style.field; focused = outlined, outline = hovered ? style.hover : style.border)
     row_top(row::TextRow) = round(view.y + row.y * line)
+    # Where the lines start: left of the view by as much as they are scrolled.
+    lines_left = view.x - round(area.scroll_x)
 
     if line_numbers && parts.gutter.width > 0
         gutter = parts.gutter
@@ -551,24 +638,34 @@ function _draw_text_area!(window::Window, id::ID, field::PixelRect, area::TextAr
         caret_line = _line_first_piece(area, _piece_at(area, area.caret))
         number = isempty(shown) ? 0 : _line_number(area, shown[1].piece)
         piece = isempty(shown) ? 0 : shown[1].piece
+        line_first = isempty(shown) ? 0 : _line_first_piece(area, piece)
+        numbered = NaN                  # where the last number was drawn
         for row in shown
-            # A line's number is beside its first row.
-            if row.piece != piece
-                piece = row.piece
-                area.continues[piece] || (number += 1)
+            # The lines that start from the row before to this one, which is
+            # more than one piece on where pieces are out of view sideways.
+            for started in piece + 1:row.piece
+                area.continues[started] && continue
+                number += 1
+                line_first = started
             end
-            (row.number == 1 && !area.continues[piece]) || continue
+            piece = row.piece
+            # A line's number is beside its first row; or its only row, which
+            # may not start with its first piece.
+            (wrap ? row.number == 1 && piece == line_first : row.y != numbered) || continue
+            numbered = row.y
             text = _number_text!(area.digits, number)
             width = layout_text(Returns(nothing), font, text, area.size_key)
             draw_text!(window, text, gutter.x + gutter.width - thin - padding - width,
                        row_top(row) + parts.text_top; size,
-                       color = focused && piece == caret_line ? style.text : style.dim_text)
+                       color = focused && line_first == caret_line ? style.text : style.dim_text)
         end
         pop_clip!(window)
     end
 
-    # The rows, on their selection.
-    push_clip!(window, PixelRect(parts.column.x, view.y, parts.column.width, view.height))
+    # The rows, on their selection. Scrolled sideways, they stop short of
+    # the line numbers, where the view starts; on the right they go as far
+    # as the scroll bar, as the spaces that a wrapped row ends with do.
+    push_clip!(window, PixelRect(view.x, view.y, parts.column.x + parts.column.width - view.x, view.height))
     from, to = minmax(area.anchor, area.caret)
     highlight = focused ? style.selection :
                 RGBA{Float32}(style.selection.r, style.selection.g, style.selection.b, style.selection.alpha / 2)
@@ -587,11 +684,14 @@ function _draw_text_area!(window::Window, id::ID, field::PixelRect, area::TextAr
             text_pens!(pens, font, text, area.size_key)
             left = _pen_at(pens, length(_text_between(bytes, start + row.from, start + first)))
             right = _pen_at(pens, length(_text_between(bytes, start + row.from, start + last)))
-            right = min(right, view.width) + (breaks ? parts.digit : 0.0)
+            # The spaces that a wrapped row ends with reach past the edge, where they are not shown.
+            wrap && (right = min(right, view.width))
+            right += breaks ? parts.digit : 0.0
             left = min(left, right)
-            draw_rect!(window, PixelRect(view.x + left, y, right - left, line), highlight)
+            draw_rect!(window, PixelRect(lines_left + row.x + left, y, right - left, line), highlight)
         end
-        draw_text!(window, text, view.x, y + parts.text_top; size, color = style.text)
+        width, _ = draw_text!(window, text, lines_left + row.x, y + parts.text_top; size, color = style.text)
+        area.widest_seen = max(area.widest_seen, row.x + width)
         if row.piece == area.composing_piece
             # What is being composed is underlined, as text that is not finished is.
             first = clamp(area.composing_at, row.from, row.to)
@@ -602,7 +702,7 @@ function _draw_text_area!(window::Window, id::ID, field::PixelRect, area::TextAr
                 right = _pen_at(pens, length(_text_between(bytes, start + row.from, start + last)))
                 thin = max(1.0, _px(window, 1))
                 under = y + parts.text_top + font_metrics(font, size).line_height - thin
-                draw_rect!(window, PixelRect(view.x + left, under, right - left, thin), style.text)
+                draw_rect!(window, PixelRect(lines_left + row.x + left, under, right - left, thin), style.text)
             end
         end
     end
@@ -613,11 +713,10 @@ function _draw_text_area!(window::Window, id::ID, field::PixelRect, area::TextAr
         caret = PixelRect(view.x, view.y, max(1.0, _px(window, 1)), line)
         if index > 0
             row = shown[index]
-            bytes, start, _, _ = _shown_piece!(area, row.piece)
-            text_pens!(pens, font, _text_between(bytes, start + row.from, start + row.to), area.size_key)
-            x = _pen_at(pens, length(_text_between(bytes, start + row.from, start + place)))
-            # Spaces at the end of a row reach past the edge: the caret stays in sight.
-            caret = PixelRect(view.x + min(x, view.width), row_top(row), caret.width, line)
+            x = _pen_in_shown_row!(pens, area, row, place)
+            # Spaces at the end of a wrapped row reach past the edge: the caret stays in sight.
+            wrap && (x = min(x, view.width))
+            caret = PixelRect(lines_left + row.x + x, row_top(row), caret.width, line)
             draw_rect!(window, caret, style.text)
         end
         if editable
@@ -635,8 +734,18 @@ function _draw_text_area!(window::Window, id::ID, field::PixelRect, area::TextAr
     limit = max(0.0, content - view_rows)
     offset = clamp(_rows_before(area, area.top_piece) + area.top_row, 0.0, limit)
     top, thumb = _scroll_thumb(bar, view_rows, content, offset, limit)
-    color = gui.active == id && area.holds_bar ? style.accent : bar_hovered ? style.hover : style.widget
+    bar_color(which::Symbol) = gui.active == id && area.held_bar === which ? style.accent :
+                               over_bar === which ? style.hover : style.widget
     margin = min(_px(window, 2), floor(bar.width / 4))
-    draw_rect!(window, inset(PixelRect(bar.x, top, bar.width, thumb), margin), color)
+    draw_rect!(window, inset(PixelRect(bar.x, top, bar.width, thumb), margin), bar_color(:down))
+    # And the one for scrolling sideways, by the pixels.
+    bar = parts.bottom_bar
+    if bar.height > 0
+        content = _rows_width(area, parts.digit)
+        limit = max(0.0, content - view.width)
+        left, thumb = _scroll_thumb(PixelRect(bar.y, bar.x, bar.height, bar.width), view.width, content,
+                                    clamp(area.scroll_x, 0.0, limit), limit)
+        draw_rect!(window, inset(PixelRect(left, bar.y, thumb, bar.height), margin), bar_color(:across))
+    end
     return
 end

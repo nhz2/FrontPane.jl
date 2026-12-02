@@ -25,7 +25,8 @@ function knows_its_text(area::TextArea)
     fresh = TextArea(copy(area.bytes))
     return area.starts == fresh.starts && area.continues == fresh.continues && area.lines == fresh.lines &&
            area.length == length(area.bytes) && length(area.rows) == length(area.starts) &&
-           area.total_rows == sum(area.rows) == sum(area.group_rows) && area.lines == sum(area.group_lines)
+           area.total_rows == sum(area.rows) == sum(area.group_rows) && area.lines == sum(area.group_lines) &&
+           length(area.widths) == length(area.starts) && area.longest_line == fresh.longest_line
 end
 
 @testset "text area: lines and pieces" begin
@@ -154,7 +155,7 @@ end
     # The rows that `text` is wrapped into, `width` wide.
     function wrap(text, width)
         set_text!(area, text)
-        FrontPane._set_wrapping!(area, font, key, Float64(width))
+        FrontPane._set_wrapping!(area, font, key, Float64(width), true)
         starts = copy(FrontPane._piece_rows!(area, 1))
         return [text[starts[i]:prevind(text, i < length(starts) ? starts[i + 1] : ncodeunits(text) + 1)]
                 for i in eachindex(starts)]
@@ -202,13 +203,14 @@ mutable struct AreaTest
     editable::Bool
     line_numbers::Bool
     indent_with_tab::Bool
+    wrap::Bool
 end
 
 function area_test(text; size = (320, 240), rect = PixelRect(20, 20, 280, 200), editable = true,
-                   line_numbers = false, indent_with_tab = false)
+                   line_numbers = false, indent_with_tab = false, wrap = true)
     window = headless(; size)
     window.gui.double_click_time = 0            # no double clicks unless a test asks for them
-    t = AreaTest(window, TextArea(text), rect, editable, line_numbers, indent_with_tab)
+    t = AreaTest(window, TextArea(text), rect, editable, line_numbers, indent_with_tab, wrap)
     draw!(t)                                    # the mouse finds what the last frame drew
     return t
 end
@@ -217,12 +219,12 @@ function draw!(t::AreaTest)
     window = t.window
     return gui_frame(window) do
         rect = relative_rect(window, t.rect)
-        t.editable ? text_area!(window, ID(1), rect, t.area; t.line_numbers, t.indent_with_tab) :
-                     selectable_text!(window, ID(1), rect, t.area; t.line_numbers)
+        t.editable ? text_area!(window, ID(1), rect, t.area; t.line_numbers, t.wrap, t.indent_with_tab) :
+                     selectable_text!(window, ID(1), rect, t.area; t.line_numbers, t.wrap)
     end
 end
 
-parts_of(t::AreaTest) = FrontPane._text_area_parts(t.window, t.rect, t.area, t.line_numbers)
+parts_of(t::AreaTest) = FrontPane._text_area_parts(t.window, t.rect, t.area, t.line_numbers, t.wrap)
 
 # How many characters of the test font fit in a row.
 columns_of(t::AreaTest) = (parts = parts_of(t); floor(Int, parts.view.width / parts.digit))
@@ -920,6 +922,237 @@ end
         draw!(t)
     end
     close(window)
+end
+
+@testset "text area: without wrapping" begin
+    digits = "0123456789"^12
+    t = area_test("short\n" * digits * "\nend\n" * join(("line $i" for i in 4:60), "\n"); wrap = false)
+    area, window = t.area, t.window
+    parts = parts_of(t)
+    view, digit, line = parts.view, parts.digit, parts.line
+    t.wrap = true
+    wrapped = parts_of(t)
+    t.wrap = false
+    # A second bar, under the rows, as high as the other is wide; with wrapping there is none.
+    @test wrapped.bottom_bar.height == 0 && parts.bottom_bar.height == parts.bar.width > 0
+    @test parts.bottom_bar.width == parts.column.width && view.height == wrapped.view.height - parts.bottom_bar.height
+    @test parts.bar.height == wrapped.bar.height - parts.bottom_bar.height
+    # Every line is a row, however long.
+    @test rows_of(area)[1:3] == ["short", digits, "end"] && area.total_rows == area.lines == 60
+    @test area.scroll_x == 0 && FrontPane._rows_width(area, digit) == 122 * digit
+    limit = 122 * digit - view.width
+    unscrolled = screenshot(window)
+
+    # The caret is kept in view, with a little of the row beyond it.
+    click_at!(t, 1, 3)
+    @test area.caret == 9 && area.scroll_x == 0
+    keys!(t, Buttons.key_end)
+    @test area.caret == 126 && area.scroll_x == limit
+    @test window.text_input.x == view.x + 120 * digit - round(limit) < view.x + view.width
+    keys!(t, Buttons.key_left; times = 100)
+    @test area.caret == 26 && area.scroll_x == 18 * digit      # two characters are left of it
+    keys!(t, Buttons.key_right; times = 50)
+    @test area.scroll_x == 72 * digit - view.width             # and two right of it
+    # A click is at the character under it, scrolled as the rows are.
+    click_at!(t, 1, 5)
+    @test area.caret == 6 + round(Int, (area.scroll_x + 5.2 * digit) / digit)
+    keys!(t, Buttons.key_home)
+    @test area.caret == 6 && area.scroll_x == 0
+    keys!(t, Buttons.key_down)                  # a shorter row: back to where it can be seen
+    keys!(t, Buttons.key_end)
+    @test area.caret == 130 && area.scroll_x == 0
+
+    # What is drawn is the rows, that far to the left: these repeat every ten characters.
+    row(image) = image[round(Int, view.y + line) + 1:round(Int, view.y + 2 * line),
+                       round(Int, view.x) + 1:round(Int, view.x + 20 * digit)]
+    area.scroll_x = 10 * digit
+    draw!(t)
+    @test row(screenshot(window)) == row(unscrolled)
+    area.scroll_x = 3 * digit
+    draw!(t)
+    @test row(screenshot(window)) != row(unscrolled)
+
+    # The wheel sideways, and the wheel with Shift, as far as three rows are high; not past the ends.
+    area.scroll_x = 0
+    feed_mouse_position!(window, point_at(t, 2, 2)...)
+    feed_scroll!(window, 1, 0)
+    draw!(t)
+    @test area.scroll_x == 3 * line && top_of(area) == 0
+    feed_scroll!(window, -10, 0)
+    draw!(t)
+    @test area.scroll_x == 0
+    feed_button!(window, Buttons.key_left_shift, true)
+    feed_scroll!(window, 0, -2)
+    feed_button!(window, Buttons.key_left_shift, false)
+    draw!(t)
+    @test area.scroll_x == 6 * line && top_of(area) == 0
+    feed_scroll!(window, 1000, -1)
+    draw!(t)
+    @test area.scroll_x == limit && top_of(area) == 3
+    feed_scroll!(window, 0, 1)
+    draw!(t)
+    @test area.scroll_x == limit && top_of(area) == 0
+
+    # The bar at the bottom: its thumb is dragged, and a press beside it scrolls a page.
+    bar = parts.bottom_bar
+    y = bar.y + bar.height / 2
+    feed_mouse_position!(window, bar.x + bar.width - 3, y)
+    draw!(t)
+    @test window.cursor !== Cursors.text
+    caret = area.caret
+    press!(window, bar.x + bar.width - 3, y)
+    draw!(t)
+    @test area.held_bar === :across && area.caret == caret
+    feed_mouse_position!(window, bar.x - 50, y)
+    draw!(t)
+    @test area.scroll_x == 0
+    feed_mouse_position!(window, bar.x + bar.width + 50, y)
+    draw!(t)
+    @test area.scroll_x == limit
+    feed_mouse_position!(window, bar.x - 50, y)
+    release!(window)
+    draw!(t)
+    @test area.scroll_x == 0
+    click!(window, bar.x + bar.width - 3, y)
+    draw!(t)
+    @test area.scroll_x == view.width
+    click!(window, bar.x + 3, y)
+    draw!(t)
+    @test area.scroll_x == 0
+    # The other bar is still for the rows.
+    press!(window, parts.bar.x + 3, parts.bar.y + 3)
+    draw!(t)
+    feed_mouse_position!(window, parts.bar.x + 3, parts.bar.y + parts.bar.height + 50)
+    draw!(t)
+    release!(window)
+    draw!(t)
+    @test area.at_end && area.scroll_x == 0 && area.held_bar === :down
+    feed_scroll!(window, 0, 1000)
+    feed_mouse_position!(window, point_at(t, 2, 2)...)
+    draw!(t)
+
+    # Dragging past the right edge scrolls that way, and selects as it goes; and back.
+    press!(window, (point_at(t, 1, 2) .- (2, 0))...)
+    draw!(t)
+    feed_mouse_position!(window, t.rect.x + t.rect.width + 30, point_at(t, 1, 0)[2])
+    for _ in 1:5
+        feed_time!(window, 100_000_000)
+        draw!(t)
+    end
+    @test area.scroll_x > 10 * digit && area.anchor == 8 && area.caret > 8 + columns_of(t)
+    feed_mouse_position!(window, t.rect.x - 200, point_at(t, 1, 0)[2])
+    for _ in 1:20
+        feed_time!(window, 100_000_000)
+        draw!(t)
+    end
+    release!(window)
+    draw!(t)
+    @test area.scroll_x == 0 && area.caret == 6 && selected_of(area) == "01"
+
+    # A row that is wider than its bytes let on, as one of tabs is, can be scrolled to its end too.
+    set_text!(area, "\t"^40 * "x\nshort")
+    draw!(t)
+    @test area.scroll_x == 0 && FrontPane._rows_width(area, digit) == 162 * digit
+    click_at!(t, 0, 1)
+    keys!(t, Buttons.key_end)
+    @test area.caret == 41 && area.scroll_x == 162 * digit - view.width
+
+    # A line of many pieces is one row all the same: they are side by side, and only
+    # those in view are laid out, or even measured.
+    long = "a"^5000 * "b"^5000 * "c"^3000
+    set_text!(area, "first\n" * long * "\nlast")
+    draw!(t)
+    @test area.total_rows == area.lines == 3 && FrontPane._piece_count(area) == 6
+    @test length.(rows_of(area)) == [5, 4096, 4] && area.widths == [5 * digit, 4096 * digit, -1, -1, -1, 4 * digit]
+    @test FrontPane._rows_width(area, digit) == 13_002 * digit
+    keys!(t, Buttons.key_home; holding = COMMAND)
+    keys!(t, Buttons.key_down)
+    @test area.caret == 6
+    keys!(t, Buttons.key_end)                   # of the line, which is of the row
+    @test area.caret == 13_006 && !area.caret_ends_row && area.scroll_x == 13_002 * digit - view.width
+    @test area.widths[2:5] == [4096, 4096, 4096, 712] .* digit
+    @test window.text_input.x == view.x + 13_000 * digit - round(area.scroll_x)
+    @test [(row.piece, row.x) for row in area.shown] == [(1, 0.0), (5, 12_288 * digit), (6, 0.0)]
+    @test rows_of(area) == ["first", "c"^712, "last"]
+    # Up and Down keep the caret as far right as it was, across lines that end before that.
+    keys!(t, Buttons.key_up)
+    @test area.caret == 5
+    keys!(t, Buttons.key_down)
+    @test area.caret == 13_006
+    keys!(t, Buttons.key_down)
+    @test area.caret == length(area.bytes)
+    # Where two pieces meet, both are in view, and the text goes on across them.
+    keys!(t, Buttons.key_up)
+    keys!(t, Buttons.key_left; times = 4808)
+    @test area.caret == 8198 == FrontPane._piece_start(area, 4) && area.scroll_x == 8190 * digit
+    @test [(row.piece, row.x) for row in area.shown] == [(1, 0.0), (3, 4096 * digit), (4, 8192 * digit), (6, 0.0)]
+    @test window.text_input.x == view.x + 2 * digit
+    before = screenshot(window)
+    click_at!(t, 1, 0)                          # in the piece before
+    @test area.caret == 8196 && area.scroll_x == 8190 * digit
+    keys!(t, Buttons.key_right; holding = (Buttons.key_left_shift,), times = 8)
+    @test area.caret == 8204 && selected_of(area) == "b"^8 && screenshot(window) != before
+    # The selection is drawn across the two: eight characters wide, with nothing between.
+    top_of_row = round(Int, view.y + line) + 1
+    selected = findall(before[top_of_row, :] .!= screenshot(window)[top_of_row, :])
+    @test first(selected) == round(Int, view.x) + 1 && selected == first(selected):last(selected) &&
+          8 * digit <= length(selected) <= 8 * digit + 1        # with the caret after it
+    # Typing in it leaves the pieces before as they were, measured.
+    measured = copy(area.widths)
+    type!(t, "é")
+    @test knows_its_text(area) && area.changed && area.total_rows == 3 && area.caret == 8198
+    @test area.widths[1:2] == measured[1:2] && area.widths[3] == 4095 * digit
+    # The line numbers are of the lines, whichever of their pieces is in view.
+    close(window)
+    t = area_test(join((long for _ in 1:40), "\n"); wrap = false, line_numbers = true)
+    area, window = t.area, t.window
+    @test area.lines == area.total_rows == 40 && FrontPane._piece_count(area) == 160
+    click_at!(t, 1, 1)
+    keys!(t, Buttons.key_end)
+    in_view = length(area.shown)
+    @test in_view >= 5 && [row.piece for row in area.shown] == 4 .* (1:in_view)
+    gutter(row) = (parts = parts_of(t); screenshot(window)[
+        round(Int, parts.view.y + row * parts.line) + 1:round(Int, parts.view.y + (row + 1) * parts.line),
+        round(Int, parts.gutter.x) + 1:round(Int, parts.gutter.x + parts.gutter.width - 2)])
+    @test all(row -> any(!=(gutter(row)[1, 1]), gutter(row)), 0:3)
+    @test gutter(0) != gutter(1) && gutter(1) != gutter(2)
+    # Scrolling down goes by lines, over the pieces of each.
+    feed_mouse_position!(window, point_at(t, 1, 1)...)
+    feed_scroll!(window, 0, -1)
+    draw!(t)
+    @test area.top_piece == 13 && top_of(area) == 3 && [row.piece for row in area.shown] == 4 .* (4:in_view + 3)
+    keys!(t, Buttons.key_page_down)                 # a row less than the view is high
+    whole_rows = floor(Int, parts_of(t).view.height / parts_of(t).line)
+    @test area.caret == 13_001 * (whole_rows + 1) - 1
+    # Through edits of every kind, what is known of the text stays right, with a row for each line.
+    Random.seed!(7)
+    right = true
+    for step in 1:200
+        from = FrontPane._caret_offset(area, rand(0:area.length))
+        to = FrontPane._caret_offset(area, min(area.length, from + rand((0, 1, 5, 6000))))
+        FrontPane._edit!(area, min(from, to), max(from, to),
+                         codeunits(rand(("", "a", " ", "\n", "é", "x"^5000, "w w "^2000, "\r\n"))))
+        right &= knows_its_text(area) && area.rows == .!area.continues && area.total_rows == area.lines
+        step % 20 == 0 && draw!(t)
+    end
+    @test right
+    t.wrap = true
+    area = t.area
+
+    # With wrapping again, nothing is scrolled sideways.
+    draw!(t)
+    @test area.scroll_x == 0 && length(rows_of(area)) > 3 && all(<=(columns_of(t) + 1), length.(rows_of(area)))
+    feed_scroll!(window, 5, 0)
+    draw!(t)
+    @test area.scroll_x == 0
+    close(window)
+
+    # Text that is only read is scrolled the same way.
+    t = area_test("short\n" * digits; editable = false, wrap = false, line_numbers = true)
+    click_at!(t, 1, 3)
+    keys!(t, Buttons.key_end)
+    @test t.area.caret == 126 && t.area.scroll_x > 0 && text_of(t.area) == "short\n" * digits
+    close(t.window)
 end
 
 @testset "text area: composing, drops and use" begin

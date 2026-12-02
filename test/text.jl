@@ -140,10 +140,23 @@ end
     @test frame() == before && atlas.version == version && !window.texture_dirty   # no new upload
 
     # Glyphs that are already there keep their place when the atlas grows.
-    alphabet = String(['!':'~'; 'α':'ω'])
+    # A glyph that cannot be seen is not rendered: outside the window, or outside the clip.
+    count = length(atlas.glyphs)
     begin_drawing!(window)
-    for size in 20:4:72
-        draw_text!(window, alphabet, 0, 0; size)
+    @test draw_text!(window, "WXYZ", 400, 5; size = 18) == draw_text!(window, "WXYZ", 5, 5; size = 18)
+    draw_text!(window, "jkl", 5, -100; size = 18)
+    push_clip!(window, PixelRect(100, 0, 50, 80))
+    draw_text!(window, "JKL", 5, 5; size = 18)
+    pop_clip!(window)
+    end_drawing!(window)
+    @test length(atlas.glyphs) == count + 4
+    version = atlas.version
+
+    # A glyph is rendered when it is drawn where it can be seen: each by itself, in the corner.
+    alphabet = ['!':'~'; 'α':'ω']
+    begin_drawing!(window)
+    for size in 20:4:72, character in alphabet
+        draw_text!(window, string(character), 0, 0; size)
     end
     end_drawing!(window)
     @test size(atlas.pixels, 1) > 256 && atlas.version > version
@@ -195,8 +208,8 @@ end
     end
     before = frame()
     begin_drawing!(window)
-    for size in 20:4:72
-        draw_text!(window, String(['!':'~'; Char(0x03b1):Char(0x03c9)]), 0, 0; size)
+    for size in 20:4:72, character in ['!':'~'; Char(0x03b1):Char(0x03c9)]
+        draw_text!(window, string(character), 0, 0; size)
     end
     end_drawing!(window)
     @test size(atlas.pixels, 1) > 256

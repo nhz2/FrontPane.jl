@@ -81,6 +81,7 @@ Base.@kwdef mutable struct State
     edited::TextArea = TextArea(EDITED_TEXT)
     shown::TextArea = TextArea(long_text(200_000))
     line_numbers::Bool = true
+    wrap::Bool = true
     line_spacing::Float64 = 1.2
     text_changes::Int = 0                   # frames in which the user changed the text to edit
     text_edits::Int = 0                     # edits that were finished
@@ -398,14 +399,17 @@ function text_page!(app::App, at)
     # whether it changed in this frame, and when an edit is finished.
     rows = Rows(at.left, height; gap)
     label!(window, row!(rows), "Text to edit. Tab indents, Ctrl+Z undoes."; color = style.dim_text)
-    state.line_numbers = checkbox!(window, ID(7, 1), row!(rows), "Line numbers", state.line_numbers)[]
+    numbers, wrap = split_columns(row!(rows), 2; gap = 0.01)
+    state.line_numbers = checkbox!(window, ID(7, 1), numbers, "Line numbers", state.line_numbers)[]
+    # Without wrapping, a line is one row, and the rows are scrolled sideways.
+    state.wrap = checkbox!(window, ID(7, 6), wrap, "Wrap", state.wrap)[]
     # How high a row of text is belongs to the style, like the font size.
     place, name = named(window, rows, "Line spacing")
     state.line_spacing = slider!(window, ID(7, 5), place, state.line_spacing, (1.0, 2.0); name)[]
     style.line_spacing = state.line_spacing
     status, place = cut_bottom(rows.area, height; gap)
     result = text_area!(window, ID(7, 2), place, state.edited; line_numbers = state.line_numbers,
-                        indent_with_tab = true, name = "Text to edit")
+                        wrap = state.wrap, indent_with_tab = true, name = "Text to edit")
     result[] && (state.text_changes += 1)
     result.edit_done && (state.text_edits += 1)
     label!(window, status, "$(length(state.edited.bytes)) bytes   $(state.text_changes) changes   " *
@@ -421,7 +425,8 @@ function text_page!(app::App, at)
         # While the end is in view, the view follows what is added.
         append_text!(state.shown, "Added line $(state.added_lines)\n")
     end
-    selectable_text!(window, ID(7, 4), rows.area, state.shown; line_numbers = state.line_numbers)
+    selectable_text!(window, ID(7, 4), rows.area, state.shown; line_numbers = state.line_numbers,
+                     wrap = state.wrap)
     return
 end
 

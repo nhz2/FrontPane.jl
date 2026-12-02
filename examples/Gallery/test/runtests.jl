@@ -122,6 +122,17 @@ using Base.ScopedValues: @with
         feed_key!(window, Buttons.key_escape); step!(app)
         use_checkbox!(window, ID(7, 1), false); step!(app)
         @test !state.line_numbers && step!(app)
+        # Without wrapping, a line is a row, and the rows are scrolled sideways.
+        use_checkbox!(window, ID(7, 6), false); step!(app); step!(app)
+        @test !state.wrap && shown.total_rows == shown.lines
+        feed_click!(window, ID(7, 4)); step!(app)
+        feed_key!(window, Buttons.key_home; holding = command); step!(app)
+        feed_key!(window, Buttons.key_down); feed_key!(window, Buttons.key_down); feed_key!(window, Buttons.key_end)
+        step!(app)
+        @test shown.scroll_x > 0
+        feed_key!(window, Buttons.key_escape); step!(app)
+        use_checkbox!(window, ID(7, 6), true); step!(app)
+        @test state.wrap && shown.scroll_x == 0
         rows = length(shown.shown)
         use_slider!(window, ID(7, 5), 2.0); step!(app); step!(app)
         @test window.gui.style.line_spacing == 2.0 && length(shown.shown) < 0.75 * rows

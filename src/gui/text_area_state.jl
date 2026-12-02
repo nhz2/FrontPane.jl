@@ -16,7 +16,9 @@
 #   long because a line is long, a megabyte without a line break included,
 #   everything here works on pieces.
 # - A *row* is what is drawn on one row: a piece wrapped to the width has one
-#   or more.
+#   or more. In a text area that does not wrap, a row is a line: its pieces
+#   are side by side, each where the ones before it end, and of a long line
+#   only those that are in view, which is scrolled sideways, are laid out.
 #
 # Where the pieces start is found once, by going through the bytes, and kept
 # up to date as the text is edited. Wrapping a piece is much slower than that,
@@ -27,7 +29,8 @@
 # the bar a little, and never the text.
 
 # No piece is longer than this, in bytes, not counting its line break. Wrapping
-# a piece takes time in proportion to its length, and a piece is wrapped whole.
+# a piece, or laying it out, takes time in proportion to its length, and it
+# is done to a whole piece.
 const PIECE_BYTES = 4096
 
 # The rows of pieces are added up in groups of this many, so that the rows
@@ -51,6 +54,8 @@ struct TextRow
     from::Int                   # the offset in what its piece shows of its start
     to::Int                     # ... and of its end
     y::Float64                  # its top, in rows down from the top of the view
+    x::Float64                  # its start, in pixels from where its line starts: 0, unless its piece
+                                # continues a line that is not wrapped (see `_show_line!`)
 end
 
 # One step of a text area's undo history: at offset `at`, `removed` was
@@ -106,9 +111,18 @@ Base.@kwdef mutable struct TextArea
     const starts::Vector{Int} = [1]
     const continues::Vector{Bool} = [false]
     const rows::Vector{Int32} = Int32[1]
+    # How wide each is, in pixels, which is what puts the pieces of a line
+    # that is not wrapped side by side; -1 until it is measured (see
+    # `_piece_width!`).
+    const widths::Vector{Int32} = Int32[-1]
     # For each `PIECE_GROUP` pieces: their rows, and how many of them start a line.
     const group_rows::Vector{Int} = [1]
     const group_lines::Vector{Int} = [1]
+    # ... and the longest of the lines that start among them, in bytes; and
+    # the longest line of all, which is what says how far rows that are not
+    # wrapped go to the right, until they are seen.
+    const group_longest::Vector{Int} = [0]
+    longest_line::Int = 0
     total_rows::Int = 1
     lines::Int = 1
     # Scratch for finding pieces.
@@ -116,13 +130,15 @@ Base.@kwdef mutable struct TextArea
     const found_continues::Vector{Bool} = Bool[]
     const found_rows::Vector{Int32} = Int32[]
 
-    # How it is wrapped: the font (none until it is first drawn, when nothing
-    # is wrapped yet), its size (see `font_size_key`) and the width of a row,
-    # in pixels; and what a byte is taken to be wide, in pixels, for
-    # estimating the rows of pieces that are not wrapped.
+    # How it is laid out: the font (none until it is first drawn, when
+    # nothing is laid out yet), its size (see `font_size_key`), the width of
+    # the view, in pixels, and whether the rows are wrapped to that, or go on
+    # past it; and what a byte is taken to be wide, in pixels, for estimating
+    # what has not been laid out.
     font::Union{Nothing,Font} = nothing
     size_key::Int32 = Int32(0)
-    wrap_width::Float64 = 0.0
+    view_width::Float64 = 0.0
+    wraps::Bool = true
     byte_width::Float64 = 1.0
     # The row starts (see `_wrap_rows!`) of the pieces wrapped so far, by the
     # hash and length of their text: a piece that has changed is another piece.
@@ -137,7 +153,10 @@ Base.@kwdef mutable struct TextArea
     caret_ends_row::Bool = false
     goal_x::Float64 = NaN               # where Up and Down try to keep the caret, in pixels; NaN: where it is
     selecting::Bool = false             # the mouse is extending the selection
-    holds_bar::Bool = false             # the mouse was pressed on the scroll bar, not on the text
+    # What the mouse was pressed on: the scroll bar that goes `:down`, the
+    # one that goes `:across`, at the bottom of rows that are not wrapped,
+    # or `:none` of them, the text.
+    held_bar::Symbol = :none
     bar_grab::Float64 = NaN             # where on the bar's thumb it is being dragged, in pixels; NaN: it is not
     reveal_caret::Bool = false          # scroll to where the caret is, in this frame
 
@@ -149,11 +168,17 @@ Base.@kwdef mutable struct TextArea
     composing_at::Int = 0
     const composed::Vector{UInt8} = UInt8[]
     const composed_rows::Vector{Int} = Int[]
+    composed_width::Float64 = 0.0       # and how wide it is, if it is not wrapped
 
     # Scrolling: the piece at the top of the view, and how many rows of it
     # are above the top. And the rows in view, as last laid out.
     top_piece::Int = 1
     top_row::Float64 = 0.0
+    # Rows that are not wrapped are scrolled sideways too: how far to the
+    # left, in pixels, and how far right the rows drawn so far went, which
+    # may be farther than their bytes let on.
+    scroll_x::Float64 = 0.0
+    widest_seen::Float64 = 0.0
     at_end::Bool = true                 # the end of the text is in view
     const shown::Vector{TextRow} = TextRow[]
     const digits::Vector{UInt8} = UInt8[]   # scratch: a line number
@@ -287,34 +312,46 @@ function _line_last_piece(area::TextArea, piece::Int)
     return piece
 end
 
-# How many rows a piece `bytes` long is taken to have until it is wrapped.
-function _estimated_rows(area::TextArea, bytes::Int)
-    area.wrap_width > 0 || return Int32(1)
-    return Int32(clamp(cld(bytes * area.byte_width, area.wrap_width), 1.0, 1.0e9))
+# How many rows `piece` is taken to have until it is wrapped, from its
+# length. Without wrapping that is no estimate: a line is a row, which is
+# counted where the line starts.
+function _estimated_rows_of(area::TextArea, piece::Int)
+    area.wraps || return Int32(!area.continues[piece])
+    area.view_width > 0 || return Int32(1)
+    bytes = _piece_stop(area, piece) - _piece_start(area, piece) - (_ends_line(area, piece) ? 1 : 0)
+    return Int32(clamp(cld(bytes * area.byte_width, area.view_width), 1.0, 1.0e9))
 end
-
-_estimated_rows_of(area::TextArea, piece::Int) =
-    _estimated_rows(area, _piece_stop(area, piece) - _piece_start(area, piece) - (_ends_line(area, piece) ? 1 : 0))
 
 _piece_group(piece::Int) = (piece - 1) ÷ PIECE_GROUP + 1
 
-# Add up the rows and the lines of the groups `first` to `last` again, and
-# the totals.
+# Add up the rows and the lines of the groups `first` to `last` again, with
+# the longest line of each, and the totals.
 function _sum_groups!(area::TextArea, first::Int, last::Int)
-    rows, continues = area.rows, area.continues
+    rows, continues, starts = area.rows, area.continues, area.starts
     count = length(rows)
     groups = _piece_group(count)
     resize!(area.group_rows, groups)
     resize!(area.group_lines, groups)
+    resize!(area.group_longest, groups)
+    # A line is of the group that it starts in, and the first of these pieces
+    # may continue one that starts in a group before.
+    first = _piece_group(_line_first_piece(area, min(count, (first - 1) * PIECE_GROUP + 1)))
     for group in first:min(last, groups)
-        row_sum = line_sum = 0
+        row_sum = line_sum = longest = 0
         @inbounds for piece in (group - 1) * PIECE_GROUP + 1:min(group * PIECE_GROUP, count)
             row_sum += rows[piece]
-            line_sum += !continues[piece]
+            continues[piece] && continue
+            line_sum += 1
+            next = piece + 1                # where the next line starts
+            while next <= count && continues[next]
+                next += 1
+            end
+            longest = max(longest, (next <= count ? starts[next] : area.length + 1) - starts[piece])
         end
-        area.group_rows[group], area.group_lines[group] = row_sum, line_sum
+        area.group_rows[group], area.group_lines[group], area.group_longest[group] = row_sum, line_sum, longest
     end
     area.total_rows, area.lines = sum(area.group_rows), sum(area.group_lines)
+    area.longest_line = maximum(area.group_longest)
     return
 end
 
@@ -326,6 +363,7 @@ function _find_all_pieces!(area::TextArea)
     push!(empty!(starts), 1)
     push!(empty!(continues), false)
     _find_pieces!(starts, continues, bytes, 1, area.length)
+    fill!(resize!(area.widths, length(starts)), -1)
     _estimate_all_rows!(area)
     return
 end
@@ -389,11 +427,15 @@ function _pieces_replaced!(area::TextArea, at::Int, removed::Int, inserted::Int)
     splice!(starts, first + 1:last, found_starts)
     splice!(continues, first + 1:last, found_continues)
     now_last = first + length(found_starts)
-    found_rows = resize!(area.found_rows, now_last - first + 1)
+    found_rows = fill!(resize!(area.found_rows, now_last - first + 1), -1)
+    splice!(area.widths, first:last, found_rows)        # not measured
     splice!(area.rows, first:last, found_rows)
     for piece in first:now_last
         area.rows[piece] = _estimated_rows_of(area, piece)
     end
+    # The piece after them may continue a line now, or no longer: without
+    # wrapping, that is whether it has a row.
+    area.wraps || now_last == length(starts) || (area.rows[now_last + 1] = _estimated_rows_of(area, now_last + 1))
     # With as many pieces as before, only the groups of those have changed,
     # and that of the one after them, which may continue a line now.
     _sum_groups!(area, _piece_group(first), now_last == last ? _piece_group(min(last + 1, count)) : typemax(Int))
@@ -497,8 +539,8 @@ end
 # that should be enough is, and a longer one if the row turns out to hold it all.
 function _wrap_rows!(rows::Vector{Int}, area::TextArea, bytes::Vector{UInt8}, from::Int, to::Int)
     push!(empty!(rows), 1)
-    width = area.wrap_width
-    width > 0 || return rows
+    width = area.view_width
+    (area.wraps && width > 0) || return rows
     whole = _text_between(bytes, 0, length(bytes))
     pens = area.pens
     enough = 2 * ceil(Int, width / area.byte_width) + 16    # bytes, most likely more than a row's
@@ -532,15 +574,22 @@ function _wrap_rows!(rows::Vector{Int}, area::TextArea, bytes::Vector{UInt8}, fr
     return rows
 end
 
-# Wrap for `font` at `size_key` and rows `wrap_width` wide from now on. If any
-# of these has changed, what was wrapped no longer holds.
-function _set_wrapping!(area::TextArea, font::Font, size_key::Int32, wrap_width::Float64)
-    font === area.font && size_key == area.size_key && wrap_width == area.wrap_width && return
-    area.font, area.size_key, area.wrap_width = font, size_key, wrap_width
+# Lay out for `font` at `size_key` and a view `view_width` wide from now on,
+# with rows that are wrapped to that width if `wraps`, and that go on past it
+# otherwise. If what the rows depend on has changed, which the width is not
+# unless they are wrapped to it, what was laid out no longer holds.
+function _set_wrapping!(area::TextArea, font::Font, size_key::Int32, view_width::Float64, wraps::Bool)
+    holds = font === area.font && size_key == area.size_key && wraps == area.wraps &&
+            (!wraps || view_width == area.view_width)
+    area.view_width = view_width
+    holds && return
+    area.font, area.size_key, area.wraps = font, size_key, wraps
     # A byte is taken to be as wide as a digit: right for plain text in a
     # font whose characters are all one width, and near enough otherwise.
     area.byte_width = max(1.0, layout_text(Returns(nothing), font, "0", size_key))
+    area.widest_seen = 0.0
     empty!(area.wrapped)
+    fill!(area.widths, -1)
     _estimate_all_rows!(area)
     return
 end
@@ -549,6 +598,7 @@ end
 # wrapping it now if it has not been. Its rows are then counted, not
 # estimated. They are not to be changed.
 function _piece_rows!(area::TextArea, piece::Int)
+    area.wraps || return _ONE_ROW                   # and its line has the row
     text = _text_between(area.bytes, _piece_start(area, piece), _piece_text_stop(area, piece))
     key = (hash(text), ncodeunits(text))
     wrapped = area.wrapped
@@ -608,6 +658,19 @@ end
 _row_is_wrapped!(area::TextArea, piece::Int, row::Int) =
     row < length(_piece_rows!(area, piece)) || !_ends_line(area, piece)
 
+# The offsets in the text where the row that the caret is in starts and
+# ends, and whether its end is also the start of another row. Without
+# wrapping, the row is the line.
+function _caret_row_span!(area::TextArea)
+    piece, row = _caret_row!(area)
+    if !area.wraps
+        return _piece_start(area, _line_first_piece(area, piece)),
+               _piece_text_stop(area, _line_last_piece(area, piece)), false
+    end
+    from, to = _row_span!(area, piece, row)
+    return from, to, _row_is_wrapped!(area, piece, row)
+end
+
 # How many bytes the first `count` characters of `text` take.
 function _bytes_of_characters(text::RowText, count::Int)
     index = 1
@@ -631,6 +694,91 @@ function _offset_in_row!(pens::Vector{Float64}, area::TextArea, from::Int, to::I
     text = _text_between(area.bytes, from, to)
     text_pens!(pens, _wrapping_font(area), text, area.size_key)
     return from + _bytes_of_characters(text, _nearest_boundary(pens, x))
+end
+
+# ---------------------------------------------------------------------------
+# Lines that are not wrapped: their pieces, side by side.
+#
+# A piece is laid out by itself, as a row of a wrapped piece is, and starts
+# where the pieces before it in its line end. So where a place far along a
+# line is, is the widths of the pieces before it, which are measured once and
+# kept, and what is laid out of the line in a frame is the pieces in view.
+# The pieces are cut after spaces where they can be, where nothing of one
+# reaches into the next; where they cannot, the two characters at the cut
+# are not kerned, and tab stops are counted from the start of the piece.
+
+# How wide `piece` is, in pixels, with what an input method is composing in
+# it: measured now, if it has not been since it last changed.
+function _piece_width!(area::TextArea, piece::Int)
+    piece == area.composing_piece && return area.composed_width
+    width = area.widths[piece]
+    if width < 0
+        text = _text_between(area.bytes, _piece_start(area, piece), _piece_text_stop(area, piece))
+        measured = layout_text(Returns(nothing), _wrapping_font(area), text, area.size_key)
+        width = area.widths[piece] = round(Int32, min(measured, Float64(typemax(Int32))))
+    end
+    return Float64(width)
+end
+
+# How far right of the start of its line `piece` starts, in pixels.
+function _piece_x!(area::TextArea, piece::Int)
+    x = 0.0
+    for before in _line_first_piece(area, piece):piece - 1
+        x += _piece_width!(area, before)
+    end
+    return x
+end
+
+# Push to `area.shown` what is in view of the line that starts at the piece
+# `first`, which is not wrapped and is `y` rows below the top of the view:
+# those of its pieces that are in view sideways, or its last, if it ends left
+# of the view, so that every line in view has a row there. The pieces to the
+# right of the view are not even measured. Returns the piece that the next
+# line starts at.
+function _show_line!(area::TextArea, first::Int, y::Float64)
+    left, right = area.scroll_x, area.scroll_x + area.view_width
+    x = 0.0
+    piece = first
+    while true
+        width = _piece_width!(area, piece)
+        ends_line = _ends_line(area, piece)
+        if x + width >= left || ends_line
+            _, start, stop, _ = _shown_piece!(area, piece)
+            push!(area.shown, TextRow(piece, 1, 1, 0, stop - start, y, x))
+        end
+        (ends_line || x + width > right) && break
+        x += width
+        piece += 1
+    end
+    return _line_last_piece(area, piece) + 1
+end
+
+# The offset in the line that starts at the piece `first`, which is not
+# wrapped, that is nearest to `x`, in pixels from the start of the line.
+function _offset_in_line!(pens::Vector{Float64}, area::TextArea, first::Int, x::Float64)
+    piece = first
+    while !_ends_line(area, piece)
+        width = _piece_width!(area, piece)
+        x < width && break
+        x -= width
+        piece += 1
+    end
+    return _offset_in_row!(pens, area, _piece_start(area, piece), _piece_text_stop(area, piece), x)
+end
+
+# How far right of the start of its row the caret is, in pixels: after what
+# an input method is composing, if that is shown (see `_compose!`).
+function _caret_x!(pens::Vector{Float64}, area::TextArea)
+    if area.wraps
+        from, to, _ = _caret_row_span!(area)
+        return _pen_in_row!(pens, area, from, to, area.caret)
+    end
+    piece = _piece_at(area, area.caret)
+    place = area.caret - _piece_start(area, piece)
+    piece == area.composing_piece && (place = area.composing_at + ncodeunits(area.composing))
+    bytes, start, stop, _ = _shown_piece!(area, piece)
+    text_pens!(pens, _wrapping_font(area), _text_between(bytes, start, stop), area.size_key)
+    return _piece_x!(area, piece) + _pen_at(pens, length(_text_between(bytes, start, min(start + place, stop))))
 end
 
 # ---------------------------------------------------------------------------
@@ -669,7 +817,12 @@ function _compose!(area::TextArea, composing::String)
     append!(composed, view(area.bytes, at + 1:stop))
     _wrap_rows!(area.composed_rows, area, composed, 0, length(composed))
     area.composing_piece, area.composing_at = piece, at - start
-    _set_row_count!(area, piece, length(area.composed_rows))
+    if area.wraps
+        _set_row_count!(area, piece, length(area.composed_rows))
+    else
+        area.composed_width = layout_text(Returns(nothing), _wrapping_font(area),
+                                          _text_between(composed, 0, length(composed)), area.size_key)
+    end
     return
 end
 
@@ -689,6 +842,10 @@ function _text_offset(area::TextArea, piece::Int, shown::Int)
     return _piece_start(area, piece) + shown
 end
 
+# How many rows `piece` has, wrapped as it is shown; or, without wrapping,
+# the line that starts at it, which has one.
+_rows_from!(area::TextArea, piece::Int) = area.wraps ? length(_shown_piece!(area, piece)[4]) : 1
+
 # Work out the rows in view, `area.shown`, for a view `view_rows` high, after
 # bringing the scrolling within the text: the top of the text is never below
 # the top of the view, and its end never above the bottom, unless it all fits.
@@ -705,16 +862,21 @@ function _lay_out_view!(area::TextArea, view_rows::Float64; composing::Bool)
         away, area.top_row = area.top_row, 0.0
         _scroll_to_row!(area, _rows_before(area, area.top_piece) + away)
     end
+    # What has rows of its own is a piece, or, without wrapping, a line, as
+    # the piece it starts at.
+    wraps = area.wraps
+    wraps || (area.top_piece = _line_first_piece(area, area.top_piece))
     for _ in 1:4
-        # The piece at the top is the one the top of the view is in.
+        # The one at the top is the one the top of the view is in.
         while true
-            rows = length(_shown_piece!(area, area.top_piece)[4])
-            if area.top_row >= rows && area.top_piece < count
+            rows = _rows_from!(area, area.top_piece)
+            next = wraps ? area.top_piece + 1 : _line_last_piece(area, area.top_piece) + 1
+            if area.top_row >= rows && next <= count
                 area.top_row -= rows
-                area.top_piece += 1
+                area.top_piece = next
             elseif area.top_row < 0 && area.top_piece > 1
-                area.top_piece -= 1
-                area.top_row += length(_shown_piece!(area, area.top_piece)[4])
+                area.top_piece = wraps ? area.top_piece - 1 : _line_first_piece(area, area.top_piece - 1)
+                area.top_row += _rows_from!(area, area.top_piece)
             else
                 area.top_row = clamp(area.top_row, 0.0, Float64(rows))
                 break
@@ -724,11 +886,16 @@ function _lay_out_view!(area::TextArea, view_rows::Float64; composing::Bool)
         y = -area.top_row
         piece = area.top_piece
         while y < view_rows && piece <= count
+            if !wraps
+                piece = y > -1 ? _show_line!(area, piece, y) : _line_last_piece(area, piece) + 1
+                y += 1
+                continue
+            end
             _, start, stop, rows = _shown_piece!(area, piece)
             for (number, first) in enumerate(rows)
                 if y > -1 && y < view_rows
                     to = number < length(rows) ? rows[number + 1] - 1 : stop - start
-                    push!(shown, TextRow(piece, number, length(rows), first - 1, max(to, first - 1), y))
+                    push!(shown, TextRow(piece, number, length(rows), first - 1, max(to, first - 1), y, 0.0))
                 end
                 y += 1
             end
@@ -747,15 +914,18 @@ end
 # `view_rows` high.
 function _reveal_caret!(area::TextArea, view_rows::Float64)
     piece, row = _caret_row!(area)
+    area.wraps || (piece = _line_first_piece(area, piece))      # the row is the line's
     above = row - 1.0                   # the rows of its piece above the caret's
     if piece < area.top_piece || (piece == area.top_piece && above < area.top_row)
         area.top_piece, area.top_row = piece, above
         return
     end
     # How far the top of the caret's row is below the top of the view, if
-    # that is not too far to count.
+    # that is not too far to count. Lines are counted, however far.
     below = above - area.top_row
-    if piece - area.top_piece <= view_rows + 1
+    if !area.wraps
+        below += _rows_before(area, piece) - _rows_before(area, area.top_piece)
+    elseif piece - area.top_piece <= view_rows + 1
         for between in area.top_piece:piece - 1
             below += length(_shown_piece!(area, between)[4])
         end
@@ -850,6 +1020,20 @@ end
 # its end.
 function _offset_rows_away!(pens::Vector{Float64}, area::TextArea, piece::Int, row::Int, by::Int, x::Float64)
     count = length(area.starts)
+    if !area.wraps
+        # The rows are the lines.
+        piece = _line_first_piece(area, piece)
+        for _ in 1:abs(by)
+            if by < 0
+                piece > 1 || return 0, false
+                piece = _line_first_piece(area, piece - 1)
+            else
+                piece = _line_last_piece(area, piece) + 1
+                piece <= count || return area.length, false
+            end
+        end
+        return _offset_in_line!(pens, area, piece, x), false
+    end
     for _ in 1:abs(by)
         if by < 0
             if row > 1
@@ -1020,6 +1204,7 @@ function set_text!(area::TextArea, text::Union{String,Vector{UInt8}})
     _forget_history!(area)
     area.caret, area.anchor = _caret_offset(area, area.caret), _caret_offset(area, area.anchor)
     area.goal_x, area.composing = NaN, ""
+    area.widest_seen = 0.0
     return area
 end
 

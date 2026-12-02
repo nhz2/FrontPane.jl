@@ -31,7 +31,9 @@ is no shaping (substituting glyphs), so ligatures, right-to-left text and
 scripts that need contextual forms are not handled.
 
 Glyphs are rendered the first time they are drawn and kept in the window's
-atlas (see [`clear_atlas!`](@ref)).
+atlas (see [`clear_atlas!`](@ref)). The whole of `text` is laid out, but a
+glyph that cannot be seen, because it is outside the window or the clip
+(see [`push_clip!`](@ref)), is neither rendered nor drawn.
 
 This must be called between `begin_drawing!` and `end_drawing!`.
 """
@@ -43,15 +45,21 @@ function draw_text!(window::Window, text::StringOrView, x::Real, y::Real; size::
     metrics = font_metrics(font, size)
     rgba = convert(RGBA{Float32}, color)
     placed = empty!(atlas.placed)
-    width = layout_text(font, text, key) do face, glyph, x, y, w, h
-        push!(placed, PlacedGlyph(face, glyph, x, y, w, h))
-        return
-    end
-    _add_glyphs!(atlas, font, key, placed)
     # Snap the origin; the pen moves by whole pixels from there, so a string
     # is the same pixels wherever it is drawn.
     origin_x = round(Float64(x))
     baseline = round(y + metrics.ascent)
+    # The whole line is laid out, but only the glyphs that can be seen (see
+    # `push_clip!`) are rendered and drawn: of a long line scrolled sideways,
+    # most cannot.
+    clip_x, clip_y, clip_width, clip_height = _current_clip(window)
+    width = layout_text(font, text, key) do face, glyph, left, top, w, h
+        seen = origin_x + left < clip_x + clip_width && origin_x + left + w > clip_x &&
+               baseline - top < clip_y + clip_height && baseline - top + h > clip_y
+        seen && push!(placed, PlacedGlyph(face, glyph, left, top, w, h))
+        return
+    end
+    _add_glyphs!(atlas, font, key, placed)
     vertices = empty!(atlas.vertices)
     for p in placed
         glyph = atlas.glyphs[(font.faces[p.face].id, key, p.glyph)]
