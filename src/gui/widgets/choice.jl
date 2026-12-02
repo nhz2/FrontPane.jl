@@ -44,8 +44,13 @@ function choice!(window::Window, id::ID, rect::Rect, value,
     end
     use = _take_use!(gui, id, :choice)
     if use !== nothing
-        chosen = findfirst(option -> string(option) == use.text, options)
-        chosen === nothing && throw(ArgumentError(
+        # A loop, not `findfirst` with a function of its own, which Base calls
+        # by dynamic dispatch.
+        chosen = 0
+        for (index, option) in enumerate(options)
+            string(option) == use.text && (chosen = index; break)
+        end
+        chosen == 0 && throw(ArgumentError(
             "`use_choice!` was given $(repr(use.text)), which is not an option of $id"))
         selected = chosen
     end

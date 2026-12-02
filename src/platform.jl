@@ -95,6 +95,13 @@ A window system. Each subtype has methods for:
   the task that opens a window calls it outside the platform, holding no
   lock, so that a desktop slow to answer holds up no other window. Optional:
   `nothing`, for what `_double_click` gives.
+- `_open_file_dialog!(backend, platform, handle, dialog)` and
+  `_close_file_dialog!(backend, platform, dialog)`: show the system's file
+  dialog beside the window `handle`, and close it (see "File dialogs" below).
+  Not platform code. Optional: by default they send the requests that
+  `_show_file_dialog!(backend, handle, dialog)` and
+  `_hide_file_dialog!(backend, dialog)` carry out, which are platform code,
+  and by default do nothing: there is then no system dialog.
 - `_stop!(backend, platform)`: disconnect; all windows are already destroyed.
 """
 abstract type Backend end
@@ -117,10 +124,59 @@ const MAIN_THREAD_DRIVER = Ref(Sys.isapple())
 # that input has arrived (see `_wait_limit`).
 const PUMP_INTERVAL = 0.004
 
+# --- File dialogs.
+#
+# A file picker (`file_picker!`) is an overlay in the window, and beside it,
+# where the system has one, the system's own file dialog, in a window of its
+# own. Both are open at once and neither keeps the user from the other, so the
+# dialog is shown without waiting for it, and never as one that takes the
+# window's input away ("modal").
+#
+# `_open_file_dialog!` shows the dialog for a window and returns at once. When
+# the user answers, the backend calls `_answer_file_dialog!` (events.jl) with
+# what was chosen, as absolute paths, or with no paths if the dialog was
+# closed without choosing: the window gets an `EventTags.file_dialog` event.
+# A dialog that cannot be shown, or that ends in some other way, is simply
+# never answered, and the overlay is what there is.
+#
+# `_close_file_dialog!` closes a dialog that is still open. By then the window
+# no longer waits for its answer, so whatever a backend still reports for it
+# is dropped: a backend need not tell a dialog it closed from one the user
+# did.
+#
+# Neither is platform code: the task that draws calls them, holding no lock.
+# A backend whose dialog is the window system's business, as on Windows and
+# macOS, leaves them as they are, sending requests, and has methods for
+# `_show_file_dialog!` and `_hide_file_dialog!`, which carry those out as
+# platform code. One whose dialog is somebody else's, as the desktop portal's
+# is on Linux, has methods for the first two instead.
+
+# What a file dialog is asked for: the keywords of `file_picker!`.
+struct FileDialogOptions
+    save::Bool                  # choose where to save a file, rather than what to open
+    folders::Bool               # choose folders, not files
+    multiple::Bool              # more than one can be chosen
+    title::String
+    folder::String              # where it starts; "" leaves that to the system
+    name::String                # the file name it starts with, when saving
+    filters::Vector{Pair{String,Vector{String}}}    # kinds of file: a name and patterns such as "*.png"
+end
+
+# One system file dialog: the window that waits for its answer, by its inbox,
+# the number that tells it from every other, and what it is asked for.
+struct FileDialog
+    inbox::Inbox
+    serial::UInt64
+    options::FileDialogOptions
+end
+
+const FILE_DIALOG_COUNT = Threads.Atomic{UInt64}(0)
+
 mutable struct Request
     const op::Symbol                # :init, :create, :surface, :show, :destroy, :stop,
                                     # :get_clipboard, :set_clipboard,
-                                    # :get_clipboard_paths or :set_clipboard_paths
+                                    # :get_clipboard_paths, :set_clipboard_paths,
+                                    # :show_file_dialog, :hide_file_dialog or :dialog_parent
     const title::String             # in for :create; the text, in for :set_clipboard
                                     # and :set_clipboard_paths
     const width::Cint               # in for :create, in units of the display scale
@@ -130,9 +186,11 @@ mutable struct Request
     const instance::VkInstance      # in for :surface
     const vk::Union{Nothing,VulkanFunctions}  # in for :surface: the instance's functions
     const pixels::Ptr{Cvoid}        # in for :show
-    handle::Ptr{Cvoid}              # in for :surface and :destroy, out for :create
+    const dialog::Union{Nothing,FileDialog}    # in for :show_file_dialog and :hide_file_dialog
+    handle::Ptr{Cvoid}              # in for :surface, :destroy, :show_file_dialog and
+                                    # :dialog_parent, out for :create
     surface::VkSurfaceKHR           # out for :surface
-    text::String                    # out for :get_clipboard
+    text::String                    # out for :get_clipboard and :dialog_parent
     paths::Vector{String}           # in for :set_clipboard_paths, out for :get_clipboard_paths
     double_click::Tuple{Int64,Float64}  # out for :create: see `_double_click`
     error::Union{Nothing,String}
@@ -271,6 +329,12 @@ function _execute!(platform::Platform, request::Request)
                 request.paths = _get_clipboard_paths(backend, platform)
             elseif op === :set_clipboard_paths
                 _set_clipboard_paths!(backend, request.paths, request.title)
+            elseif op === :show_file_dialog
+                _show_file_dialog!(backend, request.handle, request.dialog::FileDialog)
+            elseif op === :hide_file_dialog
+                _hide_file_dialog!(backend, request.dialog::FileDialog)
+            elseif op === :dialog_parent
+                request.text = _dialog_parent(backend, request.handle)
             elseif op === :stop
                 for handle in collect(keys(platform.inboxes))
                     delete!(platform.inboxes, handle)
@@ -341,6 +405,29 @@ end
 # be exact about which it reports around those moments.
 _set_mouse_lock!(::Backend, handle::Ptr{Cvoid}, inbox::Inbox, locked::Bool,
                  at::Tuple{Float64,Float64}) = nothing
+
+_open_file_dialog!(::Backend, platform::Platform, handle::Ptr{Cvoid}, dialog::FileDialog) =
+    (_request(platform, :show_file_dialog; handle, dialog); nothing)
+_close_file_dialog!(::Backend, platform::Platform, dialog::FileDialog) =
+    (_request(platform, :hide_file_dialog; dialog); nothing)
+_show_file_dialog!(::Backend, handle::Ptr{Cvoid}, dialog::FileDialog) = nothing
+_hide_file_dialog!(::Backend, dialog::FileDialog) = nothing
+# What the desktop portal knows the window `handle` by, to keep its dialog
+# with that window; "" where it cannot be told.
+_dialog_parent(::Backend, handle::Ptr{Cvoid}) = ""
+
+# The file extensions that the patterns of `filters` name, for a system whose
+# dialog takes those rather than patterns: `png` for `*.png`. Empty if any
+# pattern is of another form, such as `*`: then every file can be chosen.
+function _filter_extensions(filters::Vector{Pair{String,Vector{String}}})
+    extensions = String[]
+    for (_, patterns) in filters, pattern in patterns
+        extension = startswith(pattern, "*.") ? String(chop(pattern; head = 2, tail = 0)) : ""
+        (isempty(extension) || any(character -> character in "*?[]./\\", extension)) && return String[]
+        extension in extensions || push!(extensions, extension)
+    end
+    return extensions
+end
 
 # Called by the task that draws, after a frame, whether or not one was shown.
 function _frame_done()
@@ -437,10 +524,11 @@ function _execute_pending!(platform::Platform)
     finally
         unlock(platform.lock)
     end
-    for request in batch
-        _execute!(platform, request)
+    # Each is taken out before it is carried out: carrying one out can, on
+    # Windows, run a loop of the system's, which gets here again for the rest.
+    while !isempty(batch)
+        _execute!(platform, popfirst!(batch))
     end
-    empty!(batch)
     return
 end
 
@@ -778,17 +866,19 @@ Request(op::Symbol; title::String = "", width::Integer = 0, height::Integer = 0,
         maximized::Bool = false,
         inbox::Union{Nothing,Inbox} = nothing, instance::VkInstance = VkInstance(C_NULL),
         vk::Union{Nothing,VulkanFunctions} = nothing, pixels::Ptr{Cvoid} = C_NULL,
+        dialog::Union{Nothing,FileDialog} = nothing,
         handle::Ptr{Cvoid} = C_NULL, paths::Vector{String} = _NO_PATHS) =
-    Request(op, title, width, height, maximized, inbox, instance, vk, pixels, handle, VkSurfaceKHR(C_NULL), "",
+    Request(op, title, width, height, maximized, inbox, instance, vk, pixels, dialog, handle,
+            VkSurfaceKHR(C_NULL), "",
             paths, (DOUBLE_CLICK_TIME, DOUBLE_CLICK_DISTANCE), nothing, nothing, Waker())
 
 function _request(platform::Platform, op::Symbol; title::String = "", width::Integer = 0,
                   height::Integer = 0, maximized::Bool = false,
                   inbox::Union{Nothing,Inbox} = nothing,
                   instance::VkInstance = VkInstance(C_NULL), vk::Union{Nothing,VulkanFunctions} = nothing,
-                  pixels::Ptr{Cvoid} = C_NULL, handle::Ptr{Cvoid} = C_NULL,
-                  paths::Vector{String} = _NO_PATHS)
-    request = Request(op; title, width, height, maximized, inbox, instance, vk, pixels, handle, paths)
+                  pixels::Ptr{Cvoid} = C_NULL, dialog::Union{Nothing,FileDialog} = nothing,
+                  handle::Ptr{Cvoid} = C_NULL, paths::Vector{String} = _NO_PATHS)
+    request = Request(op; title, width, height, maximized, inbox, instance, vk, pixels, dialog, handle, paths)
     _dispatch!(platform, request) || _wait!(request.done)
     # With a window more or less, there may be something to watch, or no longer.
     (op === :create || op === :destroy) && _update_watch(platform)
@@ -806,6 +896,11 @@ function _stop_platform()
             close(window)
         catch
         end
+    end
+    # A file dialog of the portal's is closed by a task, which is given the
+    # time to: the dialog is not this process's, and would outlive it.
+    @static if X11_OR_WAYLAND
+        _portal_finish_dialogs()
     end
     _stop_watch(platform)
     request = Request(:stop)

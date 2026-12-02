@@ -34,6 +34,7 @@ const WM_ENTERMENULOOP, WM_EXITMENULOOP, WM_CAPTURECHANGED = 0x0211, 0x0212, 0x0
 const WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE = 0x0231, 0x0232
 const WM_MOUSELEAVE, WM_DPICHANGED = 0x02a3, 0x02e0
 const WM_WAKE = 0x8000                  # WM_APP: ours, sent by `_wake`
+const WM_TIMER = 0x0113
 
 const VK_SHIFT, VK_CONTROL, VK_MENU = 0x10, 0x11, 0x12
 const HTCLIENT = 1                      # "in the drawable area", for hit tests
@@ -134,6 +135,13 @@ mutable struct Win32Backend <: Backend
     const drop_targets::Dict{Ptr{Cvoid},Vector{Ptr{Cvoid}}}
     const ole::Bool                         # OLE started, so things can be dropped
     const link_format::UInt16               # a link from a browser, as UTF-16
+    # The file dialog, see "The file dialog": those asked for and not yet
+    # shown, the IFileDialog that is showing, or null, the number of its
+    # `FileDialog`, and whether it was asked to close.
+    const dialogs::Vector{FileDialog}
+    dialog::Ptr{Cvoid}
+    dialog_serial::UInt64
+    dialog_closing::Bool
 end
 
 # ---------------------------------------------------------------------------
@@ -205,7 +213,8 @@ function _start_backend(::Type{Win32Backend}, platform::Platform)
     return Win32Backend(instance, class, helper, Dict{HWND,Win32Window}(),
                         fill(C_NULL, length(instances(Cursor))), zeros(UInt8, 48),
                         zeros(UInt8, RAWINPUT_BUFFER), Ref(UInt32(0)), false, 0, C_NULL,
-                        _win32_drop_functions(), Dict{Ptr{Cvoid},Vector{Ptr{Cvoid}}}(), ole, link_format)
+                        _win32_drop_functions(), Dict{Ptr{Cvoid},Vector{Ptr{Cvoid}}}(), ole, link_format,
+                        FileDialog[], C_NULL, 0, false)
 end
 
 _vulkan_extensions(::Win32Backend) = ["VK_KHR_surface", "VK_KHR_win32_surface"]
@@ -223,9 +232,15 @@ end
 
 function _stop!(backend::Win32Backend, platform::Platform)
     backend.blank == C_NULL || ccall((:DestroyCursor, user32), Cint, (Ptr{Cvoid},), backend.blank)
+    # A file dialog that is still showing is told to go. This is then inside
+    # its loop, which only ends after this returns: OLE is left as it is for
+    # that, as the process is about to end.
+    empty!(backend.dialogs)
+    showing = backend.dialog != C_NULL
+    showing && _win32_close_dialog!(backend)
     ccall((:DestroyWindow, user32), Cint, (HWND,), backend.helper)
     ccall((:UnregisterClassW, user32), Cint, (Ptr{UInt16}, Ptr{Cvoid}), backend.class, backend.instance)
-    backend.ole && ccall((:OleUninitialize, ole32), Cvoid, ())
+    backend.ole && !showing && ccall((:OleUninitialize, ole32), Cvoid, ())
     return
 end
 
@@ -240,6 +255,10 @@ end
 # The message loop.
 
 function _process_events!(backend::Win32Backend, platform::Platform; block::Bool)
+    # A file dialog that was asked for is shown from here, where no request
+    # is being carried out, and this only goes on once it is closed (see
+    # "The file dialog").
+    _win32_show_dialogs!(backend)
     message = backend.message
     if block && !backend.woken
         # Sleep until there is a message. GC-safe, as is `DispatchMessageW`
@@ -280,6 +299,14 @@ function _win32_procedure(hwnd::HWND, message::UInt32, wparam::UInt, lparam::Int
                     # were woken for. Inside one of Windows's own loops, it is
                     # not in control, so the work is done right here.
                     backend.modal > 0 && _win32_work_while_modal!(backend)
+                    return 0
+                elseif message == WM_TIMER
+                    # A file dialog that was asked to close and has not: again.
+                    if backend.dialog != C_NULL && backend.dialog_closing
+                        _win32_close_dialog!(backend)
+                    else
+                        ccall((:KillTimer, user32), Cint, (HWND, UInt), hwnd, wparam)
+                    end
                     return 0
                 end
             else
@@ -1176,3 +1203,211 @@ _win32_drop_functions() = Ptr{Cvoid}[
     @cfunction(_win32_drag_leave, Int32, (Ptr{Cvoid},)),
     @cfunction(_win32_drop, Int32, (Ptr{Cvoid}, Ptr{Cvoid}, UInt32, UInt64, Ptr{UInt32})),
 ]
+
+# ---------------------------------------------------------------------------
+# The file dialog: Windows's own, an IFileOpenDialog or IFileSaveDialog.
+#
+# Its `Show` only returns when the dialog is closed, running a message loop
+# of its own meanwhile, as Windows does while the edge of a window is
+# dragged: our windows get their messages from it, and `_wake` reaches the
+# helper window, where the work the platform thread is woken for is then done
+# (see `_win32_work_while_modal!`). So the dialog is shown on the platform
+# thread and nothing waits for it. It is given no owner: Windows would keep
+# the mouse and the keyboard from a window that owned it, and the window is
+# to stay in use.
+#
+# `Show` is not called while a request is carried out: the request would not
+# end before the dialog did. `_show_file_dialog!` only notes the dialog,
+# and `_process_events!` shows it. Closing it is `IFileDialog::Close`, called
+# from inside its loop, after which `Show` returns.
+
+struct GUID
+    a::UInt32
+    b::UInt16
+    c::UInt16
+    d::NTuple{8,UInt8}
+end
+
+const CLSID_FILE_OPEN_DIALOG = GUID(0xdc1c5a9c, 0xe88a, 0x4dde, (0xa5, 0xa1, 0x60, 0xf8, 0x2a, 0x20, 0xae, 0xf7))
+const CLSID_FILE_SAVE_DIALOG = GUID(0xc0b4e2f3, 0xba21, 0x4773, (0x8d, 0xba, 0x33, 0x5e, 0xc9, 0x46, 0xeb, 0x8b))
+const IID_FILE_OPEN_DIALOG = GUID(0xd57c7288, 0xd4ad, 0x4768, (0xbe, 0x02, 0x9d, 0x96, 0x95, 0x32, 0xd9, 0x60))
+const IID_FILE_SAVE_DIALOG = GUID(0x84bccd23, 0x5fde, 0x4cdb, (0xae, 0xa4, 0xaf, 0x64, 0xb8, 0x3d, 0x78, 0xab))
+const IID_SHELL_ITEM = GUID(0x43826d1e, 0xe718, 0x42ee, (0xbc, 0x55, 0xa1, 0xe2, 0x61, 0xc3, 0x7b, 0xfe))
+
+# Where the functions used here are in the tables of these objects.
+const IUNKNOWN_RELEASE = 2
+const IFILEDIALOG_SHOW, IFILEDIALOG_SETFILETYPES, IFILEDIALOG_SETOPTIONS, IFILEDIALOG_GETOPTIONS = 3, 4, 9, 10
+const IFILEDIALOG_SETFOLDER, IFILEDIALOG_SETFILENAME, IFILEDIALOG_SETTITLE, IFILEDIALOG_GETRESULT = 12, 15, 17, 20
+const IFILEDIALOG_SETDEFAULTEXTENSION, IFILEDIALOG_CLOSE, IFILEOPENDIALOG_GETRESULTS = 22, 23, 27
+const ISHELLITEM_GETDISPLAYNAME, ISHELLITEMARRAY_GETCOUNT, ISHELLITEMARRAY_GETITEMAT = 5, 7, 8
+const FOS_PICKFOLDERS, FOS_FORCEFILESYSTEM, FOS_ALLOWMULTISELECT = UInt32(0x20), UInt32(0x40), UInt32(0x200)
+const SIGDN_FILESYSPATH = 0x80058000
+# What `Show` returns when the dialog is closed without choosing, by the
+# user or by `Close`, which is given it to return.
+const WIN32_CANCELLED = reinterpret(Int32, 0x800704c7)
+const WIN32_DIALOG_TIMER = UInt(1)
+
+_win32_release(object::Ptr{Cvoid}) =
+    object == C_NULL ? UInt32(0) : ccall(_win32_method(object, IUNKNOWN_RELEASE), UInt32, (Ptr{Cvoid},), object)
+
+# Text for Windows, which ends at a NUL.
+_win32_text(text::String) = _wide(replace(text, '\0' => ""))
+
+_show_file_dialog!(backend::Win32Backend, handle::Ptr{Cvoid}, dialog::FileDialog) =
+    (backend.ole && push!(backend.dialogs, dialog); nothing)
+
+function _hide_file_dialog!(backend::Win32Backend, dialog::FileDialog)
+    filter!(waiting -> waiting.serial != dialog.serial, backend.dialogs)
+    backend.dialog != C_NULL && backend.dialog_serial == dialog.serial && _win32_close_dialog!(backend)
+    return
+end
+
+# Tell the dialog that is showing to close. It does when its loop next runs;
+# should it not, as it might if it were not quite open yet, a timer asks again.
+function _win32_close_dialog!(backend::Win32Backend)
+    backend.dialog_closing ||
+        ccall((:SetTimer, user32), UInt, (HWND, UInt, UInt32, Ptr{Cvoid}), backend.helper, WIN32_DIALOG_TIMER, 250, C_NULL)
+    backend.dialog_closing = true
+    ccall(_win32_method(backend.dialog, IFILEDIALOG_CLOSE), Int32, (Ptr{Cvoid}, Int32), backend.dialog, WIN32_CANCELLED)
+    return
+end
+
+function _win32_show_dialogs!(backend::Win32Backend)
+    while backend.dialog == C_NULL && !isempty(backend.dialogs)
+        dialog = popfirst!(backend.dialogs)
+        try
+            _win32_show_dialog!(backend, dialog)
+        catch
+            # No dialog, then: the file picker's panel is all there is.
+        end
+    end
+    return
+end
+
+# Show `dialog`, and when the user has answered it, say so. Returns once it
+# is closed.
+function _win32_show_dialog!(backend::Win32Backend, dialog::FileDialog)
+    options = dialog.options
+    created = Ref{Ptr{Cvoid}}(C_NULL)
+    # 1 is CLSCTX_INPROC_SERVER.
+    result = ccall((:CoCreateInstance, ole32), Int32, (Ref{GUID}, Ptr{Cvoid}, UInt32, Ref{GUID}, Ptr{Ptr{Cvoid}}),
+                   options.save ? CLSID_FILE_SAVE_DIALOG : CLSID_FILE_OPEN_DIALOG, C_NULL, 1,
+                   options.save ? IID_FILE_SAVE_DIALOG : IID_FILE_OPEN_DIALOG, created)
+    this = created[]
+    (result == S_OK && this != C_NULL) || return
+    paths = String[]
+    answered = false
+    try
+        _win32_prepare_dialog(this, options)
+        backend.dialog, backend.dialog_serial, backend.dialog_closing = this, dialog.serial, false
+        backend.modal += 1
+        show = _win32_method(this, IFILEDIALOG_SHOW)
+        # GC-safe, as it lasts for as long as the dialog is open.
+        result = @ccall gc_safe = true $show(this::Ptr{Cvoid}, C_NULL::HWND)::Int32
+        if result == S_OK
+            paths = options.save ? _win32_dialog_result(this) : _win32_dialog_results(this)
+            answered = true
+        elseif result == WIN32_CANCELLED
+            answered = !backend.dialog_closing      # the user's doing, not ours
+        end
+    finally
+        backend.modal = max(0, backend.modal - 1)
+        backend.dialog, backend.dialog_serial, backend.dialog_closing = C_NULL, 0, false
+        ccall((:KillTimer, user32), Cint, (HWND, UInt), backend.helper, WIN32_DIALOG_TIMER)
+        _win32_release(this)
+    end
+    answered && _answer_file_dialog!(dialog.inbox, dialog.serial, paths)
+    # A lock of the mouse that waited for the dialog to close takes effect now.
+    foreach(window -> _win32_update_lock!(backend, window), values(backend.windows))
+    return
+end
+
+# Set the dialog `this` up as `options` ask. What it will not take is left
+# as it is: a dialog that starts in another folder is still a dialog.
+function _win32_prepare_dialog(this::Ptr{Cvoid}, options::FileDialogOptions)
+    flags = Ref{UInt32}(0)
+    ccall(_win32_method(this, IFILEDIALOG_GETOPTIONS), Int32, (Ptr{Cvoid}, Ptr{UInt32}), this, flags)
+    # Only what has a path: not a library, nor a file on a phone.
+    wanted = flags[] | FOS_FORCEFILESYSTEM | (options.folders ? FOS_PICKFOLDERS : UInt32(0)) |
+             (options.multiple ? FOS_ALLOWMULTISELECT : UInt32(0))
+    ccall(_win32_method(this, IFILEDIALOG_SETOPTIONS), Int32, (Ptr{Cvoid}, UInt32), this, wanted)
+    isempty(options.title) ||
+        ccall(_win32_method(this, IFILEDIALOG_SETTITLE), Int32, (Ptr{Cvoid}, Ptr{UInt16}), this, _win32_text(options.title))
+    options.save && !isempty(options.name) &&
+        ccall(_win32_method(this, IFILEDIALOG_SETFILENAME), Int32, (Ptr{Cvoid}, Ptr{UInt16}), this, _win32_text(options.name))
+    if !isempty(options.folder)
+        item = Ref{Ptr{Cvoid}}(C_NULL)
+        found = ccall((:SHCreateItemFromParsingName, shell32), Int32, (Ptr{UInt16}, Ptr{Cvoid}, Ref{GUID}, Ptr{Ptr{Cvoid}}),
+                      _win32_text(abspath(options.folder)), C_NULL, IID_SHELL_ITEM, item)
+        if found == S_OK && item[] != C_NULL
+            ccall(_win32_method(this, IFILEDIALOG_SETFOLDER), Int32, (Ptr{Cvoid}, Ptr{Cvoid}), this, item[])
+            _win32_release(item[])
+        end
+    end
+    # Kinds of file: a name, and its patterns with `;` between them.
+    kinds = filter(kind -> !isempty(kind.second), options.filters)
+    if !isempty(kinds) && !options.folders
+        texts = Vector{UInt16}[]
+        for (name, patterns) in kinds
+            push!(texts, _win32_text(name), _win32_text(join(patterns, ';')))
+        end
+        GC.@preserve texts begin
+            table = Ptr{UInt16}[pointer(text) for text in texts]
+            ccall(_win32_method(this, IFILEDIALOG_SETFILETYPES), Int32, (Ptr{Cvoid}, UInt32, Ptr{Ptr{UInt16}}),
+                  this, length(kinds), table)
+        end
+    end
+    if options.save
+        # What a name typed without an extension is given: that of the name
+        # it starts with, or else of the first kind of file.
+        extension = String(lstrip(splitext(options.name)[2], '.'))
+        isempty(extension) && (extensions = _filter_extensions(kinds); isempty(extensions) || (extension = extensions[1]))
+        isempty(extension) ||
+            ccall(_win32_method(this, IFILEDIALOG_SETDEFAULTEXTENSION), Int32, (Ptr{Cvoid}, Ptr{UInt16}), this, _win32_text(extension))
+    end
+    return
+end
+
+# The path of a shell item, which is then let go of; "" if it has none.
+function _win32_item_path!(item::Ptr{Cvoid})
+    item == C_NULL && return ""
+    name = Ref{Ptr{UInt16}}(C_NULL)
+    result = ccall(_win32_method(item, ISHELLITEM_GETDISPLAYNAME), Int32, (Ptr{Cvoid}, UInt32, Ptr{Ptr{UInt16}}),
+                   item, SIGDN_FILESYSPATH, name)
+    _win32_release(item)
+    (result == S_OK && name[] != C_NULL) || return ""
+    units = 0
+    while unsafe_load(name[], units + 1) != 0
+        units += 1
+    end
+    path = transcode(String, _copy_from_c!(Vector{UInt16}(undef, units), name[]))
+    ccall((:CoTaskMemFree, ole32), Cvoid, (Ptr{Cvoid},), name[])
+    return path
+end
+
+# What was chosen in a dialog for saving: one file.
+function _win32_dialog_result(this::Ptr{Cvoid})
+    item = Ref{Ptr{Cvoid}}(C_NULL)
+    ccall(_win32_method(this, IFILEDIALOG_GETRESULT), Int32, (Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), this, item)
+    path = _win32_item_path!(item[])
+    return isempty(path) ? String[] : String[path]
+end
+
+# What was chosen in a dialog for opening.
+function _win32_dialog_results(this::Ptr{Cvoid})
+    paths = String[]
+    items = Ref{Ptr{Cvoid}}(C_NULL)
+    ccall(_win32_method(this, IFILEOPENDIALOG_GETRESULTS), Int32, (Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), this, items)
+    items[] == C_NULL && return paths
+    count = Ref{UInt32}(0)
+    ccall(_win32_method(items[], ISHELLITEMARRAY_GETCOUNT), Int32, (Ptr{Cvoid}, Ptr{UInt32}), items[], count)
+    for index in 0:Int(count[])-1
+        item = Ref{Ptr{Cvoid}}(C_NULL)
+        ccall(_win32_method(items[], ISHELLITEMARRAY_GETITEMAT), Int32, (Ptr{Cvoid}, UInt32, Ptr{Ptr{Cvoid}}),
+              items[], index, item)
+        path = _win32_item_path!(item[])
+        isempty(path) || push!(paths, path)
+    end
+    _win32_release(items[])
+    return paths
+end

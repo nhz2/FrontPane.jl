@@ -99,6 +99,12 @@ end
 #     julia --trace-compile=stderr -e "using FrontPane; ...open a window..."
 # What that still showed is listed here.
 precompile(_stop_platform, ())
+# A file picker's dialog is asked of the portal by a task, which no headless
+# window starts: an application that opens a file picker in its own workload
+# compiles the widget, but could not compile this.
+@static if X11_OR_WAYLAND
+    precompile(_portal_dialog_task, (PortalDialog, String))
+end
 
 @compile_workload begin
     try

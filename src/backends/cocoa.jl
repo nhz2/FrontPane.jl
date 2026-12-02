@@ -303,6 +303,10 @@ mutable struct CocoaBackend <: Backend
     # the window that has the keyboard can have the mouse locked.
     # (_glfw.ns.cursorHidden)
     cursor_hidden::Bool
+    # The file dialogs that are open, by their numbers: the NSOpenPanel or
+    # NSSavePanel, which is kept until it is answered, and what it is for
+    # (see "The file dialog").
+    const panels::Dict{UInt64,Tuple{id,FileDialog}}
 end
 
 # The methods of our Objective-C classes are called by AppKit with nothing but
@@ -1257,7 +1261,8 @@ function _start_backend(::Type{CocoaBackend}, platform::Platform)
             Dict{id,CocoaWindow}(), fill(nil, length(instances(Cursor))),
             _cocoa_view_class(), _cocoa_window_class(), _cocoa_window_delegate_class(),
             _objc_constant(FOUNDATION, :NSDefaultRunLoopMode),
-            _objc_constant(APPKIT, :NSPasteboardTypeString), NSPoint(0, 0), false)
+            _objc_constant(APPKIT, :NSPasteboardTypeString), NSPoint(0, 0), false,
+            Dict{UInt64,Tuple{id,FileDialog}}())
         backend.run_loop_mode == nil && error("could not find the run loop mode of the window system")
         COCOA[] = backend
         started = false
@@ -1369,6 +1374,10 @@ end
 
 function _stop!(backend::CocoaBackend, platform::Platform)
     @autoreleasepool begin
+        # File dialogs that are still open go too.
+        for (panel, _) in collect(values(backend.panels))
+            @msg Cvoid panel "cancel:" id => nil
+        end
         @msg Cvoid backend.application "setDelegate:" id => nil
         _objc_release(backend.delegate)
         backend.delegate = nil
@@ -1712,6 +1721,183 @@ function _set_clipboard_paths!(backend::CocoaBackend, paths::Vector{String}, tex
                 =# id => (@msg id _objc_class("NSArray") "arrayWithObject:" id => type) id => nil
             @msg BOOL pasteboard "setString:forType:" id => _nsstring(text) id => type
         end
+    end
+    return
+end
+
+# ---------------------------------------------------------------------------
+# The file dialog: an NSOpenPanel or NSSavePanel.
+#
+# It is shown with `beginWithCompletionHandler:`, which returns at once: the
+# panel is then a window of the application like any other, which gets its
+# events from the loop in `_process_events!`, and nothing waits for it. It is
+# not a sheet of the window, which would keep the mouse and the keyboard from
+# the window, and the window is to stay in use.
+#
+# When the user has answered, AppKit calls the completion handler, which is
+# a block: what Objective-C makes of `^(NSModalResponse response) { ... }`.
+# There is no compiler here to make one, so it is laid out by hand, as the
+# ABI for blocks has it:
+#
+#     struct Block {
+#         void *isa;                  // &_NSConcreteGlobalBlock
+#         int flags;                  // BLOCK_IS_GLOBAL | BLOCK_HAS_SIGNATURE
+#         int reserved;
+#         void (*invoke)(struct Block *, NSModalResponse);
+#         struct { unsigned long reserved, size; const char *signature; } *descriptor;
+#         uint64_t serial;            // ours: which dialog it is for
+#     };
+#
+# A global block is never copied or freed by the runtime, so AppKit calls it
+# where it is, and `invoke` finds the dialog's number behind the header. Its
+# memory is never freed either: nothing says when AppKit has let go of it,
+# and it is 40 bytes for each dialog shown.
+
+const BLOCK_IS_GLOBAL, BLOCK_HAS_SIGNATURE = Int32(1) << 28, Int32(1) << 30
+const COCOA_BLOCK_SIZE, COCOA_BLOCK_SERIAL = 40, 32     # the block's size, and where the serial is in it
+const NSModalResponseOK = Clong(1)
+const UNIFORM_TYPE_IDENTIFIERS = "/System/Library/Frameworks/UniformTypeIdentifiers.framework/UniformTypeIdentifiers"
+# What every block of ours has in common, made when first needed. Main thread only.
+const COCOA_BLOCK_DESCRIPTOR = Ref{Ptr{Cvoid}}(C_NULL)
+
+function _cocoa_panel_done end      # defined below; named here for `@cfunction`
+
+# A block that calls `_cocoa_panel_done` with `serial`, whose class is at `isa`.
+function _cocoa_panel_block(isa::Ptr{Cvoid}, serial::UInt64)
+    if COCOA_BLOCK_DESCRIPTOR[] == C_NULL
+        # A block that takes itself and a long, and returns nothing.
+        signature = "v16@?0q8"
+        text = Ptr{UInt8}(Libc.malloc(sizeof(signature) + 1))
+        GC.@preserve signature unsafe_copyto!(text, pointer(signature), sizeof(signature))
+        unsafe_store!(text, 0x00, sizeof(signature) + 1)
+        descriptor = Ptr{Culong}(Libc.malloc(3 * sizeof(Culong)))
+        unsafe_store!(descriptor, Culong(0), 1)
+        unsafe_store!(descriptor, Culong(COCOA_BLOCK_SIZE), 2)
+        unsafe_store!(Ptr{Ptr{UInt8}}(descriptor), text, 3)
+        COCOA_BLOCK_DESCRIPTOR[] = descriptor
+    end
+    block = Libc.malloc(COCOA_BLOCK_SIZE)
+    unsafe_store!(Ptr{Ptr{Cvoid}}(block), isa)
+    unsafe_store!(Ptr{Int32}(block + 8), BLOCK_IS_GLOBAL | BLOCK_HAS_SIGNATURE)
+    unsafe_store!(Ptr{Int32}(block + 12), Int32(0))
+    unsafe_store!(Ptr{Ptr{Cvoid}}(block + 16), @cfunction(_cocoa_panel_done, Cvoid, (Ptr{Cvoid}, Clong)))
+    unsafe_store!(Ptr{Ptr{Cvoid}}(block + 24), COCOA_BLOCK_DESCRIPTOR[])
+    unsafe_store!(Ptr{UInt64}(block + COCOA_BLOCK_SERIAL), serial)
+    return block
+end
+
+# The path of a file URL; "" if it has none.
+function _cocoa_url_path(url::id)
+    (url == nil || (@msg BOOL url "isFileURL") == NO) && return ""
+    path = @msg Ptr{UInt8} url "fileSystemRepresentation"
+    return path == C_NULL ? "" : unsafe_string(path)
+end
+
+# The completion handler of every panel: called by AppKit, on the main
+# thread, when the panel `block` is for is closed, by the user or by `cancel:`.
+function _cocoa_panel_done(block::Ptr{Cvoid}, response::Clong)::Cvoid
+    try
+        backend = COCOA[]
+        backend === nothing && return
+        entry = pop!(backend.panels, unsafe_load(Ptr{UInt64}(block + COCOA_BLOCK_SERIAL)), nothing)
+        entry === nothing && return
+        panel, dialog = entry
+        @autoreleasepool begin
+            paths = String[]
+            if response == NSModalResponseOK
+                if dialog.options.save
+                    path = _cocoa_url_path(@msg id panel "URL")
+                    isempty(path) || push!(paths, path)
+                else
+                    urls = @msg id panel "URLs"
+                    for index in 0:(urls == nil ? -1 : Int(@msg Culong urls "count") - 1)
+                        path = _cocoa_url_path(@msg id urls "objectAtIndex:" Culong => index)
+                        isempty(path) || push!(paths, path)
+                    end
+                end
+            end
+            # Nothing comes of it if the window no longer waits for the
+            # answer, as when the panel was closed with `cancel:`.
+            _answer_file_dialog!(dialog.inbox, dialog.serial, paths)
+            _objc_release(panel)
+        end
+    catch
+    end
+    return
+end
+
+_cocoa_responds(object::id, selector::String) =
+    (@msg BOOL object "respondsToSelector:" id => _objc_selector(selector)) != NO
+
+function _show_file_dialog!(backend::CocoaBackend, handle::Ptr{Cvoid}, dialog::FileDialog)
+    options = dialog.options
+    system = Libdl.dlopen("/usr/lib/libSystem.B.dylib"; throw_error = false)
+    isa = system === nothing ? nothing : Libdl.dlsym(system, :_NSConcreteGlobalBlock; throw_error = false)
+    isa === nothing && return
+    @autoreleasepool begin
+        panel = options.save ? (@msg id _objc_class("NSSavePanel") "savePanel") :
+                               (@msg id _objc_class("NSOpenPanel") "openPanel")
+        panel == nil && return
+        if !options.save
+            @msg Cvoid panel "setCanChooseFiles:" BOOL => (options.folders ? NO : YES)
+            @msg Cvoid panel "setCanChooseDirectories:" BOOL => (options.folders ? YES : NO)
+            @msg Cvoid panel "setAllowsMultipleSelection:" BOOL => (options.multiple ? YES : NO)
+        end
+        @msg Cvoid panel "setCanCreateDirectories:" BOOL => (options.save || options.folders ? YES : NO)
+        if !isempty(options.title)
+            # The title of a panel for opening is not shown; its message is.
+            @msg Cvoid panel "setTitle:" id => _nsstring(options.title)
+            @msg Cvoid panel "setMessage:" id => _nsstring(options.title)
+        end
+        if !isempty(options.folder)
+            url = @msg id _objc_class("NSURL") "fileURLWithPath:isDirectory:" #=
+                =# id => _nsstring(abspath(options.folder)) BOOL => YES
+            url == nil || @msg Cvoid panel "setDirectoryURL:" id => url
+        end
+        options.save && !isempty(options.name) &&
+            @msg Cvoid panel "setNameFieldStringValue:" id => _nsstring(options.name)
+        _cocoa_allow_file_types!(panel, options)
+        block = _cocoa_panel_block(isa, dialog.serial)
+        backend.panels[dialog.serial] = (@msg(id, panel, "retain"), dialog)
+        @msg Cvoid panel "beginWithCompletionHandler:" Ptr{Cvoid} => block
+    end
+    return
+end
+
+# The kinds of file the panel shows: those with the extensions the filters
+# name, as content types where the system has those (macOS 11), as
+# extensions before.
+function _cocoa_allow_file_types!(panel::id, options::FileDialogOptions)
+    extensions = _filter_extensions(options.filters)
+    (isempty(extensions) || options.folders) && return
+    list = @msg id _objc_class("NSMutableArray") "array"
+    if _cocoa_responds(panel, "setAllowedContentTypes:")
+        Libdl.dlopen(UNIFORM_TYPE_IDENTIFIERS; throw_error = false)
+        class = _objc_class("UTType")
+        class == nil && return
+        for extension in extensions
+            type = @msg id class "typeWithFilenameExtension:" id => _nsstring(extension)
+            type == nil || @msg Cvoid list "addObject:" id => type
+        end
+        (@msg Culong list "count") == 0 || @msg Cvoid panel "setAllowedContentTypes:" id => list
+    elseif _cocoa_responds(panel, "setAllowedFileTypes:")
+        for extension in extensions
+            @msg Cvoid list "addObject:" id => _nsstring(extension)
+        end
+        @msg Cvoid panel "setAllowedFileTypes:" id => list
+    end
+    return
+end
+
+function _hide_file_dialog!(backend::CocoaBackend, dialog::FileDialog)
+    entry = get(backend.panels, dialog.serial, nothing)
+    entry === nothing && return
+    panel = entry[1]
+    @autoreleasepool begin
+        # Closes it as its Cancel button does, completion handler and all.
+        @msg Cvoid panel "cancel:" id => nil
+        # Should the handler only come later, the panel is at least gone.
+        haskey(backend.panels, dialog.serial) && @msg Cvoid panel "orderOut:" id => nil
     end
     return
 end

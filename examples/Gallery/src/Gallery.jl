@@ -24,7 +24,7 @@ using StaticArrays: SA, SA_F32, SMatrix, SVector, @SMatrix, push
 
 include("cube.jl")
 
-const PAGES = (:widgets, :drawing, :input, :drop, :window)
+const PAGES = (:widgets, :drawing, :input, :drop, :files, :window)
 const FRUITS = (:apple, :pear, :plum)
 
 """
@@ -72,6 +72,17 @@ Base.@kwdef mutable struct State
     drop_offset::Float64 = 0
     drag_status::String = ""                # where the drag is, from the drag events; "" for no drag
     drag_log::Vector{String} = String[]     # the drag and drop events, newest last
+    # The files page.
+    pick_kind::Symbol = :file               # what the file picker asks for: one of PICK_KINDS
+    pick_title::String = ""                 # "" for the title that goes with what is asked for
+    pick_folder::String = homedir()         # where it starts
+    pick_name::String = "gallery.txt"       # the name it starts with, when saving
+    pick_filters::Bool = true               # offer the kinds of file in PICK_FILTERS
+    picking::Bool = false                   # the file picker is open
+    pick_answer::Symbol = :none             # :none, :chosen or :canceled: how the last one ended
+    pick_frames::Int = 0                    # frames drawn while the last one was open
+    picked::Vector{String} = String[]       # what was chosen last
+    picked_offset::Float64 = 0
     # The window page.
     red::Float64 = 0.02
     green::Float64 = 0.02
@@ -456,6 +467,73 @@ function drop_page!(app::App, at)
     return
 end
 
+# What the file picker on the files page can ask for, and the kinds of file it
+# can offer to show.
+const PICK_KINDS = (:file, :files, :folder, :save)
+const PICK_FILTERS = ["Text" => ["*.txt", "*.md", "*.toml"], "Images" => ["*.png", "*.jpg", "*.jpeg"],
+                      "All files" => ["*"]]
+const FILE_PICKER = ID(6, 10)
+
+pick_kind_name(kind::Symbol) = kind === :file ? "File" : kind === :files ? "Files" :
+                               kind === :folder ? "Folder" : "Save"
+
+function files_page!(app::App, at)
+    window, state = app.window, app.state
+    style = window.gui.style
+    height = row_height(window)
+    rows = Rows(at.left, height; gap = 0.012)
+    label!(window, row!(rows), "Ask for files, as an Open or Save command would."; color = style.dim_text)
+    place, name = named(window, rows, "Ask for")
+    state.pick_kind = choice!(window, ID(6, 1), place, state.pick_kind, PICK_KINDS;
+                              format = pick_kind_name, name)[]
+    place, name = named(window, rows, "Title")
+    state.pick_title = text_field!(window, ID(6, 2), place, state.pick_title; name)[]
+    place, name = named(window, rows, "Start in")
+    state.pick_folder = text_field!(window, ID(6, 3), place, state.pick_folder; name)[]
+    place, name = named(window, rows, "Name")
+    state.pick_name = text_field!(window, ID(6, 4), place, state.pick_name; name)[]
+    state.pick_filters = checkbox!(window, ID(6, 5), row!(rows), "Offer kinds of file: text, images, all",
+                                   state.pick_filters)[]
+    if button!(window, ID(6, 6), row!(rows), state.pick_kind === :save ? "Save…" : "Open…")
+        state.picking, state.pick_frames = true, 0
+    end
+    label!(window, row!(rows), "Then drop files on the panel, type a path,"; color = style.dim_text)
+    label!(window, row!(rows), "or answer in the system's file dialog."; color = style.dim_text)
+    label!(window, row!(rows), "The cube keeps turning: nothing waits."; color = style.dim_text)
+
+    # How the last one ended, and what was chosen.
+    rows = Rows(at.right, height; gap = 0.012)
+    after = "after $(state.pick_frames) frames"
+    label!(window, row!(rows), state.picking ? "The file picker is open" :
+        state.pick_answer === :chosen ? "Chosen $after: $(length(state.picked))" :
+        state.pick_answer === :canceled ? "Canceled $after" : "Nothing has been asked for yet")
+    state.picked_offset = scroll!(window, ID(6, 100), rows.area, state.picked_offset;
+                                  height = height * 0.8, gap = 0, name = "Chosen") do list
+        for path in state.picked
+            label!(window, row!(list), describe_path(path))
+        end
+    end
+
+    # The file picker is open for as long as it is called: a panel over the
+    # window, and the system's file dialog beside it. What it asks for is
+    # taken when it opens.
+    if state.picking
+        kind = state.pick_kind
+        picked = file_picker!(window, FILE_PICKER; save = kind === :save, folders = kind === :folder,
+                              multiple = kind === :files, title = state.pick_title,
+                              folder = state.pick_folder, name = state.pick_name,
+                              filters = state.pick_filters ? PICK_FILTERS : empty(PICK_FILTERS))
+        state.pick_frames += 1
+        if picked.chosen
+            state.pick_answer, state.picked, state.picked_offset = :chosen, picked.paths, 0.0
+        elseif picked.canceled
+            state.pick_answer = :canceled
+        end
+        state.picking = picked.open
+    end
+    return
+end
+
 function window_page!(app::App, at)
     window, state = app.window, app.state
     rows = Rows(at.left, row_height(window); gap = 0.012)
@@ -568,8 +646,9 @@ function step!(app::App)
     window, state = app.window, app.state
     begin_drawing!(window)              # takes in the input, and sets `window.dt`, in nanoseconds
     handle_events!(app)
-    # Escape quits, unless it is for the interface: leaving a text field.
-    pressed(window, Buttons.key_escape) && should_close!(window, true)
+    # Escape quits, unless it is for the interface: leaving a text field, or
+    # canceling the file picker.
+    pressed(window, Buttons.key_escape) && !state.picking && should_close!(window, true)
     elapsed = window.dt / 1e9
     state.time += elapsed
     state.angle += 0.6 * elapsed
@@ -583,7 +662,8 @@ function step!(app::App)
     page === :widgets ? widgets_page!(app, at) :
     page === :drawing ? drawing_page!(app, at) :
     page === :input ? input_page!(app, at) :
-    page === :drop ? drop_page!(app, at) : window_page!(app, at)
+    page === :drop ? drop_page!(app, at) :
+    page === :files ? files_page!(app, at) : window_page!(app, at)
 
     # The frame: the cube, and the interface over it. On the drawing page the
     # cube is also drawn to a texture first, which the interface shows in a panel.

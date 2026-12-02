@@ -147,6 +147,52 @@ using Base.ScopedValues: @with
         @test state.drop_kind === :clipboard && state.drop_paths == ["/x/y", "/z"]
     end
 
+    @testset "choosing files" begin
+        show!(:files)
+        picker = Gallery.FILE_PICKER
+        ask!() = (use_button!(window, ID(6, 6)); step!(app); step!(app))    # the frame it opens in
+        # The button opens the picker, which stays open until it is answered.
+        ask!()
+        @test state.picking && step!(app) && state.picking
+        use_file_picker!(window, picker, @__FILE__); step!(app)
+        @test !state.picking && state.pick_answer === :chosen && state.picked == [@__FILE__]
+        @test state.pick_frames >= 3
+        # Several, when several are asked for.
+        use_choice!(window, ID(6, 1), :files); step!(app)
+        ask!()
+        use_file_picker!(window, picker, [@__FILE__, "/no/such/file"]); step!(app)
+        @test !state.picking && state.picked == [@__FILE__, "/no/such/file"]
+        # What is dropped on it is chosen, if it is what is asked for.
+        use_choice!(window, ID(6, 1), :folder); step!(app)
+        ask!()
+        feed_drop!(window, [@__FILE__], picker); step!(app)
+        @test state.picking                             # a file is not a folder
+        feed_drop!(window, [@__DIR__], picker); step!(app)
+        @test !state.picking && state.picked == [@__DIR__]
+        # Escape cancels it, and does not quit the gallery.
+        ask!()
+        feed_key!(window, Buttons.key_escape); step!(app)
+        @test !state.picking && state.pick_answer === :canceled && !should_close(window)
+        @test state.picked == [@__DIR__]                # what was chosen before stays
+        # The system's file dialog answers too; closing it cancels.
+        use_choice!(window, ID(6, 1), :save); use_text_field!(window, ID(6, 4), "saved.txt"); step!(app)
+        ask!()
+        feed_file_dialog!(window, nothing); step!(app)
+        @test !state.picking && state.pick_answer === :canceled
+        ask!()
+        feed_file_dialog!(window, "/tmp/saved.txt"); step!(app)
+        @test !state.picking && state.pick_answer === :chosen && state.picked == ["/tmp/saved.txt"]
+        # Leaving the page closes it: it is open only while it is called.
+        ask!()
+        @test state.picking && window.gui.file_picker == picker
+        show!(:window)
+        @test window.gui.file_picker == FrontPane.NO_ID
+        show!(:files)
+        use_file_picker!(window, picker, nothing); step!(app)
+        @test !state.picking
+        use_choice!(window, ID(6, 1), :file); step!(app)
+    end
+
     @testset "the window" begin
         show!(:window)
         use_slider!(window, ID(4, 1), 0.2); use_slider!(window, ID(4, 2), 0.4); use_slider!(window, ID(4, 3), 0.6)

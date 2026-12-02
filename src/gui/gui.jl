@@ -40,13 +40,15 @@ _in_popup(id::ID) = id.d == _POPUP
 struct Use
     kind::Symbol
     number::Float64             # a slider's value
-    flag::Bool                  # a checkbox's state
+    flag::Bool                  # a checkbox's state; whether a file picker is given paths, rather than canceled
     text::String                # a text field's text, a choice's option (its `string`)
     color::RGB{Float32}         # a color picker's color
+    paths::Vector{String}       # a file picker's paths
 end
 
 Use(kind::Symbol; number::Real = 0.0, flag::Bool = false, text::String = "",
-    color::RGB{Float32} = RGB{Float32}(0, 0, 0)) = Use(kind, number, flag, text, color)
+    color::RGB{Float32} = RGB{Float32}(0, 0, 0), paths::Vector{String} = _NO_PATHS) =
+    Use(kind, number, flag, text, color, paths)
 
 """
     WidgetResult{T}
@@ -172,6 +174,11 @@ Base.@kwdef mutable struct Gui
     focus_before::ID = NO_ID            # what had the focus when the frame began
     key_widget::ID = NO_ID               # the widget the keys go to; NO_ID for the application
     key_run::UnitRange{Int} = 1:0       # ... the indices in `window.frame_events` of those keys
+    # The last key that moved the focus away from a widget to none, Escape or
+    # Enter (see `_leaves_focus`), and the widget it was moved from: NO_ID and
+    # `Buttons.none` if none did in this frame.
+    focus_left_from::ID = NO_ID
+    focus_left_by::Button = Buttons.none
     popup_open_at_start::Bool = false   # a popup was open when the frame began: it has the keyboard
     # What the interface leaves to the application (see `_fold_application_presses!`).
     application_presses::ButtonSet = ButtonSet()   # the buttons that went down for it
@@ -262,6 +269,19 @@ Base.@kwdef mutable struct Gui
     popup_seen::Bool = false            # ... and it was drawn this frame
     popup_restore_focus::Bool = false   # opened from the keyboard: give the focus back on closing
     popup_state::PopupState = NoPopup() # what that widget keeps (see `PopupState`)
+
+    # The open file picker (see `widgets/file_picker.jl`): one at a time. It
+    # is an overlay that takes all input, as a popup does, and is open for as
+    # long as it is drawn. It goes through the popup's fields for that; what
+    # it keeps itself is here.
+    file_picker::ID = NO_ID             # the open file picker, or NO_ID
+    file_picker_seen::Bool = false      # ... and it was drawn this frame
+    file_picker_text::String = ""       # what is typed in its field
+    file_picker_message::String = ""    # what it says about a path it did not take
+    file_picker_replacing::String = ""  # the existing file that Save asked about replacing, if it just did
+    # The system's file dialog that is open with it, or that waits for an
+    # answer in its place on a headless window (see `_open_file_dialog!`).
+    file_dialog::Union{Nothing,FileDialog} = nothing
 
     # What `use_*!` functions asked of widgets: for the next frame, and what
     # this frame took in, by widget. A widget takes out what is for it.

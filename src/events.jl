@@ -253,8 +253,8 @@ Base.show(io::IO, id::ID) = print(io, "ID(", id.a, ", ", id.b, ", ", id.c, ", ",
 The kind of an [`Event`](@ref): `EventTags.button`, `EventTags.text`,
 `EventTags.motion`, `EventTags.scroll`, `EventTags.resize`, `EventTags.close`,
 `EventTags.visibility`, `EventTags.focus`, `EventTags.composition`,
-`EventTags.drag`, `EventTags.drag_end`, `EventTags.drop_text` or
-`EventTags.drop_paths`. See
+`EventTags.drag`, `EventTags.drag_end`, `EventTags.drop_text`,
+`EventTags.drop_paths` or `EventTags.file_dialog`. See
 [`Event`](@ref) for what each one means.
 
 More tags will be added over time, so code that handles events should ignore
@@ -274,6 +274,7 @@ tags it does not know.
     drag_end
     drop_text
     drop_paths
+    file_dialog
 end
 
 """
@@ -334,12 +335,16 @@ type; `tag` says which kind it is and which other fields are meaningful.
   (`locked_motion`); one that is not is a position (`mouse`).
 - `paths::Vector{String}`: for `EventTags.drop_paths` events, the absolute
   path of each file or folder that was dropped, in the order the window system
-  gives them; never empty for those, and empty otherwise. The empty vector is
-  shared by every event, so copy it before changing it.
+  gives them; never empty for those. For `EventTags.file_dialog` events, the
+  absolute path of each file or folder chosen in the system's file dialog;
+  empty if it was closed without choosing. Empty otherwise. The empty vector
+  is shared by every event, so copy it before changing it.
 - `target::ID`: for `EventTags.drag` events, the drop target (see
   [`drop_target!`](@ref)) that what is dragged would be dropped on; for
   `EventTags.drop_text` and `EventTags.drop_paths` events, the one it was
-  dropped on. `FrontPane.NO_ID`, which no widget has, for none and otherwise.
+  dropped on; for `EventTags.file_dialog` events, the file picker (see
+  [`file_picker!`](@ref)) whose dialog it was. `FrontPane.NO_ID`, which no
+  widget has, for none and otherwise.
 - `position::Tuple{Float64,Float64}`: for `EventTags.drag`, `EventTags.drop_text`
   and `EventTags.drop_paths` events, where in the window what is dragged is,
   or was dropped, in pixels like `mouse`; `NaN`s otherwise. It is not the
@@ -401,6 +406,11 @@ type; `tag` says which kind it is and which other fields are meaningful.
 - `EventTags.drop_text`: text was dropped on `target`, at `position`; it is
   `text`, which may be empty. A target that takes text but not paths gets
   dropped files as text too, their paths one per line, and a link as its URL.
+- `EventTags.file_dialog`: the user answered the system's file dialog that the
+  file picker `target` had open (see [`file_picker!`](@ref)): chose `paths`
+  in it, or, if that is empty, closed it without choosing. The file picker
+  returns the answer in the next frame; this event is what wakes a loop that
+  waits for events while the dialog is open.
 - `EventTags.close`: the user asked for the window to be closed. This also makes
   [`should_close`](@ref) return `true`. Nothing else happens unless the application
   responds, typically by leaving its loop and calling `close(window)`.
@@ -450,8 +460,14 @@ function Base.show(io::IO, event::Event)
         print(io, ", ", event.position[1], ", ", event.position[2], ", ", event.target)
     elseif event.tag === EventTags.drop_text
         print(io, ", ", repr(event.text), ", ", event.target)
-    elseif event.tag === EventTags.drop_paths
-        print(io, ", ", event.paths, ", ", event.target)
+    elseif event.tag === EventTags.drop_paths || event.tag === EventTags.file_dialog
+        # As a vector of strings shows itself, which it does by dynamic dispatch.
+        print(io, isempty(event.paths) ? ", String[" : ", [")
+        for (index, path) in enumerate(event.paths)
+            index > 1 && print(io, ", ")
+            show(io, path)
+        end
+        print(io, "], ", event.target)
     end
     print(io, ")")
 end
@@ -568,6 +584,11 @@ mutable struct Inbox
     dragging::Bool                          # guarded by `lock`
     drag_at::Tuple{Float64,Float64}         # guarded by `lock`; in pixels
     drag_target::DropTarget                 # guarded by `lock`
+    # The system's file dialog (see "File dialogs" in platform.jl): the number
+    # of the one whose answer the window waits for, 0 for none, and the file
+    # picker that asked.
+    file_dialog::UInt64                     # guarded by `lock`
+    file_dialog_target::ID                  # guarded by `lock`
     # What the application has asked of the OS window. Written under `lock`
     # by the owner, which then raises `requests_pending`; the platform thread
     # applies it the next time it runs.
@@ -602,7 +623,8 @@ function Inbox(width::Integer, height::Integer, headless::Bool)
     # A headless window has nothing to share the keyboard with.
     return Inbox(Threads.SpinLock(), Event[], Waker(), ButtonSet(), (NaN, NaN),
                  true, headless, false, false, (NaN, NaN), false, ButtonSet(),
-                 DropTarget[], false, (NaN, NaN), _NO_TARGET, Cursors.arrow, false, (0.0, 0.0, 0.0, 0.0), false,
+                 DropTarget[], false, (NaN, NaN), _NO_TARGET, UInt64(0), NO_ID,
+                 Cursors.arrow, false, (0.0, 0.0, 0.0, 0.0), false,
                  width, height, Cursors.arrow, false, _pack_size(width, height), 1.0, false,
                  UInt64(0), UInt64(0), time_ns(), headless, Int64(0))
 end
@@ -671,6 +693,29 @@ function _post!(inbox::Inbox, tag::EventTag; button::Int = 0, pressed::Bool = fa
             push!(inbox.pending, Event(tag, _clock(inbox), which, pressed, repeat, inbox.buttons,
                                        inbox.mouse, motion, scroll, text, inbox.visible,
                                        inbox.focused, inbox.locked, paths, target.id, position))
+            posted = true
+        end
+    finally
+        unlock(inbox.lock)
+    end
+    posted && _wake(inbox)
+    return posted
+end
+
+# The system's file dialog numbered `serial` was answered: with `paths`, or,
+# if there are none, by closing it without choosing. Posts the event for it,
+# unless the window no longer waits for that dialog, and returns whether it
+# did. A dialog is answered once: the window then waits for none. Like
+# `_post!`, safe to call from the platform thread, and from any other.
+function _answer_file_dialog!(inbox::Inbox, serial::UInt64, paths::Vector{String})
+    posted = false
+    lock(inbox.lock)
+    try
+        if !inbox.closed && serial != 0 && inbox.file_dialog == serial
+            inbox.file_dialog = 0
+            push!(inbox.pending, Event(EventTags.file_dialog, _clock(inbox), Buttons.none, false, false,
+                                       inbox.buttons, inbox.mouse, (0.0, 0.0), (0.0, 0.0), "", inbox.visible,
+                                       inbox.focused, inbox.locked, paths, inbox.file_dialog_target, (NaN, NaN)))
             posted = true
         end
     finally

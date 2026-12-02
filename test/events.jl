@@ -21,7 +21,7 @@
     @test instances(EventTag) === (EventTags.button, EventTags.resize, EventTags.close, EventTags.motion,
                                    EventTags.scroll, EventTags.text, EventTags.visibility, EventTags.focus,
                                    EventTags.composition, EventTags.drag, EventTags.drag_end,
-                                   EventTags.drop_text, EventTags.drop_paths)
+                                   EventTags.drop_text, EventTags.drop_paths, EventTags.file_dialog)
     @test sizeof(ButtonSet) == 32                    # a bit for every UInt8 value
     @test sprint(show, ButtonSet([Buttons.key_a])) == "ButtonSet([Buttons.key_a])"
     # Every key has a window-system code, and no two share one.
@@ -386,5 +386,125 @@ end
         @test FrontPane._dbus_variant_integer(variant(true), 0, 11, true) === nothing
         @test FrontPane._dbus_variant_integer(UInt8[0x01, UInt8('s'), 0x00, 0x00, 0, 0, 0, 0, 0], 0, 9, true) === nothing
         @test FrontPane._dbus_unescape("/run/a%20b%zz%4") == codeunits("/run/a b%zz%4")
+    end
+
+    @testset "the portal's file dialog" begin
+        FP = FrontPane
+        # What the portal is asked: a window, a title, and options by name.
+        options = FP.FileDialogOptions(true, false, false, "Save it", "/tmp/some dir", "out.txt",
+                                       ["Text" => ["*.txt", "*.md"], "Nothing" => String[], "All" => ["*"]])
+        call = FP._portal_file_chooser_call(UInt32(3), "wayland:abc", "token_1", options)
+        @test FP._dbus_message_length(call) == length(call)
+        @test FP._dbus_message_length(call[1:15]) == 0 && FP._dbus_message_length(UInt8['x'; call[2:end]]) == -1
+        header = FP._dbus_header(call)
+        @test header.kind == 0x01 && header.member == "SaveFile" && header.path == "/org/freedesktop/portal/desktop"
+        @test header.stop == length(call) && header.body % 8 == 0
+        reader = FP.DBusReader(call, header.body, header.stop, true, false)
+        @test FP._dbus_read_string!(reader) == "wayland:abc" && FP._dbus_read_string!(reader) == "Save it"
+        names = String[]
+        stop = Int(FP._dbus_read_uint32!(reader))
+        FP._dbus_take!(reader, 8, 0)
+        stop += reader.at
+        while !reader.failed && reader.at < stop
+            FP._dbus_take!(reader, 8, 0)
+            push!(names, FP._dbus_read_string!(reader))
+            signature = FP._dbus_read_signature!(reader)
+            # Whatever the value is, it is as long as its type says.
+            @test FP._dbus_skip!(reader, signature, 1) == length(signature) + 1
+        end
+        @test !reader.failed && reader.at == header.stop
+        @test names == ["handle_token", "modal", "current_name", "current_folder", "filters"]
+        opening = FP._portal_file_chooser_call(UInt32(3), "", "t", FP.FileDialogOptions(
+            false, true, true, "", "", "ignored", ["Text" => ["*.txt"]]))
+        @test FP._dbus_header(opening).member == "OpenFile"
+        @test !occursin("filters", String(copy(opening))) && !occursin("current_name", String(copy(opening)))
+        @test occursin("directory", String(copy(opening))) && occursin("multiple", String(copy(opening)))
+
+        # Its answer: a signal with a number and results by name, of which the
+        # URIs are read and the rest passed over, whatever it holds.
+        function response(code, uris)
+            body = UInt8[]
+            FP._dbus_uint32!(body, code)
+            FP._dbus_array!(body, 8) do entries
+                FP._dbus_option!(entries, "choices", "a(ss)")
+                FP._dbus_array!(entries, 8) do list
+                    FP._dbus_align!(list, 8)
+                    FP._dbus_string!(list, "encoding"); FP._dbus_string!(list, "utf8")
+                end
+                FP._dbus_option!(entries, "current_filter", "(sa(us))")
+                FP._dbus_align!(entries, 8)
+                FP._dbus_string!(entries, "Text")
+                FP._dbus_array!(entries, 8) do globs
+                    FP._dbus_align!(globs, 8)
+                    FP._dbus_uint32!(globs, 0); FP._dbus_string!(globs, "*.txt")
+                end
+                FP._dbus_option!(entries, "uris", "as")
+                FP._dbus_array!(entries, 4) do list
+                    foreach(uri -> FP._dbus_string!(list, uri), uris)
+                end
+                FP._dbus_option!(entries, "writable", "b")
+                FP._dbus_boolean!(entries, true)
+            end
+            signal = FP._dbus_message(UInt32(9), "/org/freedesktop/portal/desktop/request/1_42/token_1",
+                                      "org.freedesktop.portal.Request", "Response", "", "ua{sv}", body)
+            signal[2] = 0x04                # a signal, not a call
+            return signal
+        end
+        uris = ["file:///tmp/a%20b.txt", "file:///tmp/c.txt"]
+        message = response(0, uris)
+        header = FP._dbus_header(message)
+        @test header.kind == 0x04 && header.member == "Response" &&
+              header.path == "/org/freedesktop/portal/desktop/request/1_42/token_1"
+        @test FP._portal_response(message, header) == (0, uris)
+        @test FP._portal_response(response(1, String[]), FP._dbus_header(response(1, String[]))) == (1, String[])
+        # Cut short, or not what it should be: no answer, rather than a wrong one.
+        @test FP._portal_response(message[1:end-3], header) === nothing
+        @test FP._portal_response(message[1:header.body+2], header) === nothing
+        @test FP._dbus_body_string(message, header) == ""
+        # A type that is not whole is not passed over.
+        @test FP._dbus_type_end(Vector{UInt8}("a{sv}"), 1) == 6 && FP._dbus_type_end(Vector{UInt8}("a{sv"), 1) == 0
+        @test FP._dbus_type_end(Vector{UInt8}("(i(ss)ay)u"), 1) == 10 && FP._dbus_type_end(Vector{UInt8}("a"), 1) == 0
+        # With no dialog open, a process that ends does not wait for any.
+        @test isempty(FP.PORTAL_DIALOGS) && (@elapsed FP._portal_finish_dialogs()) < 0.5
+
+        # Closing a dialog: the portal is asked until it says that it has, since
+        # it cannot yet while the dialog is being made. A portal of two sockets:
+        function answer(kind, serial)       # a method return (2) or an error (3) to `serial`, with nothing in it
+            bytes = UInt8['l', kind, 0x00, 0x01]
+            FP._dbus_uint32!(bytes, 0); FP._dbus_uint32!(bytes, 1)      # the body's length, its own serial
+            FP._dbus_uint32!(bytes, 8)                                  # one field, of 8 bytes:
+            append!(bytes, [0x05, 0x01, UInt8('u'), 0x00])              # the serial it answers
+            return FP._dbus_align!(FP._dbus_uint32!(bytes, serial), 8)
+        end
+        pair = zeros(Cint, 2)
+        @test ccall(:socketpair, Cint, (Cint, Cint, Cint, Ptr{Cint}), 1, 1 | 0o4000, 0, pair) == 0
+        ours, theirs = pair
+        function portal_side(answers)       # answers each `Close` with the next of `answers`
+            closes, bytes = UInt32[], UInt8[]
+            while length(closes) < length(answers)
+                FP._dbus_await!(bytes, theirs, time_ns() + 5_000_000_000) || break
+                while (total = FP._dbus_message_length(bytes)) > 0 && length(bytes) >= total
+                    header = FP._dbus_header(bytes)
+                    (header.member == "Close" && header.path == "/request/1") || return closes
+                    push!(closes, only(reinterpret(UInt32, bytes[9:12])))
+                    message = answer(answers[length(closes)], closes[end])
+                    ccall(:send, Cssize_t, (Cint, Ptr{UInt8}, Csize_t, Cint), theirs, message, length(message), 0)
+                    deleteat!(bytes, 1:total)
+                end
+            end
+            return closes
+        end
+        asked = FP.FileDialog(FP.Inbox(1, 1, true), UInt64(1), options)
+        closing(request, bytes = UInt8[]) = FP.PortalDialog(asked, ReentrantLock(), nothing, true, request, bytes)
+        side = @async portal_side([0x03, 0x03, 0x02])
+        seconds = @elapsed FP._portal_close_request!(closing("/request/1"), ours)
+        @test fetch(side) == UInt32[16, 17, 18] && seconds < 1     # asked three times, each a little later
+        side = @async portal_side([0x02])
+        FP._portal_close_request!(closing("/request/1"), ours)
+        @test fetch(side) == UInt32[16]
+        # The dialog's answer, come meanwhile, ends it too: there is nothing left to close.
+        answered = closing("/org/freedesktop/portal/desktop/request/1_42/token_1", response(1, String[]))
+        @test (@elapsed FP._portal_close_request!(answered, ours)) < 1
+        foreach(socket -> ccall(:close, Cint, (Cint,), socket), pair)
     end
 end

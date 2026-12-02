@@ -190,6 +190,9 @@ Every event is the same concrete `Event` type with a `tag`, an `EventTag`:
 - `EventTags.drag`, `EventTags.drag_end`, `EventTags.drop_text`,
   `EventTags.drop_paths` — something is being dragged over the window from
   another program, or was dropped on it: see [Drag and drop](#drag-and-drop).
+- `EventTags.file_dialog` — the user answered the system's file dialog that a
+  file picker had open, with `event.paths`, or closed it, with none: see
+  [Choosing files](#choosing-files).
 
 Every event also carries `event.mouse`, the `(x, y)` of the mouse in pixels
 after that event, so a button press says where it happened. Both are `NaN`
@@ -307,6 +310,7 @@ end_drawing!(window)
 | `choice!(window, id, rect, value, options; name)` | One of a few options, all visible. |
 | `text_field!(window, id, rect, text; name)` | One line of editable text, with selection and the clipboard. |
 | `color_picker!(window, id, rect, color; name)` | A swatch that opens a popup with a color wheel (a ring of hues around a saturation/value square) and a hex field. |
+| `file_picker!(window, id; save, folders, multiple, ...)` | Asks for files: a panel over the window to drop them on or type a path into, and the system's file dialog beside it. See [Choosing files](#choosing-files). |
 | `push_overlay!(window)` / `pop_overlay!(window)` | What is drawn between them goes over the rest of the frame, for the eye and the mouse: for popups, menus and tooltips. Overlays nest. |
 | `background!(window, rect)` | A rounded surface behind a group of widgets; the mouse on it belongs to the interface. |
 | `scroll!(window, id, area, offset) do rows ... end` | Content of any height, laid out in `rows`, with a bar to drag and the wheel to scroll it. Returns the new offset. `begin_scroll!` / `end_scroll!` do the same without a function. |
@@ -515,6 +519,61 @@ them moves `window.mouse`. Tests feed them with `feed_drag!`,
 `feed_drag_end!` and `feed_drop!(window, paths_or_text, x, y)`, or drop on a
 drop target by its ID with `feed_drop!(window, paths_or_text, id)`, and drag
 over one with `feed_drag!(window, id; paths = true)`.
+
+## Choosing files
+
+`file_picker!` asks the user for a file to open, for several, for a folder,
+or for where to save. It is a widget like the others: it is open for as long
+as it is called, and returns in every frame.
+
+```julia
+if state.opening                    # set by a button or a shortcut
+    picked = file_picker!(window, ID(FILES, 1); title = "Open an image",
+                          filters = ["Images" => ["*.png", "*.jpg"], "All files" => ["*"]])
+    picked.chosen && load_image!(state, only(picked.paths))
+    state.opening = picked.open     # false once something was chosen, or it was canceled
+end
+```
+
+While it is open, the user has two ways to answer, and whichever comes first
+counts:
+
+- **A panel over the window**, by default most of it (pass a `Rect` after the
+  ID for another place). Files dragged from other programs can be dropped on
+  it, as can text that names them; and it has a field to type or paste a path
+  into, with Enter or a button to take it and Escape or a button to cancel.
+  The rest of the window is dimmed and gets no input meanwhile.
+- **The system's file dialog**, in a window of its own, where there is one:
+  on Windows, on macOS, and on Linux through the XDG desktop portal, which
+  shows the desktop's own dialog (and works from inside a sandbox).
+
+Nothing waits for the dialog. Frames go on being drawn while it is open, the
+window stays in use, and its answer comes as an `EventTags.file_dialog` event,
+which also wakes a loop sleeping in `wait_events!`. Stop calling
+`file_picker!` and both the panel and the dialog go away; so they do when the
+window is closed.
+
+The result is a `FilePickerResult`: `chosen` in the frame the user chose,
+with the absolute `paths`; `canceled` in the frame the user gave up; `open`
+in every other frame. Keywords say what is asked for: `save = true` for where
+to save a file (the user is asked before an existing one is chosen),
+`folders = true`, `multiple = true`, a `title`, the `folder` to start in, the
+`name` to start with when saving, and `filters`, the kinds of file the dialog
+offers to show. What is typed or dropped is checked against what is asked for
+(a file that exists, a folder, only one), and the panel says so if it does
+not fit; filters are not a check, so look at what you get.
+
+On a headless window there is no dialog, and everything else works, which
+makes file choosing testable and usable without a screen:
+`use_file_picker!(window, id, path)` makes the open picker return a path (or
+several, or `nothing` to cancel); `feed_file_dialog!(window, path)` answers
+as the system's dialog would, event and all; and `feed_drop!(window, [path],
+id)` drops on the panel, whose drop target has the picker's ID.
+
+Like every widget, a file picker is compiled the first time it is called,
+which for this one is when the user first asks for a file, and takes about a
+second. An application that opens one on a headless window in its own
+`PrecompileTools` workload does not have that pause.
 
 ## Cursor and text input
 
@@ -937,12 +996,15 @@ use_choice!(window, MODE, :pan)
 use_text_field!(window, TITLE, "Hello")
 use_color_picker!(window, COLOR, colorant"teal")
 use_scroll!(window, LIST, 0.3)                  # or `by = 0.05` from where it is
+use_file_picker!(window, FILES, "/data/scene.json")     # an open file picker; `nothing` cancels
 step!(app)                                      # the application's frame
 ```
 
 `feed_click!(window, id)` and `feed_key!(window, key)` go through the mouse and
 keyboard instead, and `feed_drop!(window, paths_or_text, id)` drops files or
 text on a drop target, as a user would from another program.
+`feed_file_dialog!(window, paths)` answers the system's file dialog for an
+open file picker, as a user would in that dialog.
 
 A few defaults of `open_window` can be set without passing a keyword through
 the application, with a scoped value. A keyword wins over a scoped value:
@@ -1006,7 +1068,8 @@ The one rule for applications: use a given window from one task at a time.
   touchpads and fine wheels scroll in fractions of a notch, and the input
   method is told where the caret is. While the user drags the edge of a
   window, Windows runs a loop of its own; frames keep being drawn and requests
-  keep being served throughout.
+  keep being served throughout. The same goes for the file dialog, which is
+  Windows's own (`IFileOpenDialog`, `IFileSaveDialog`).
 - **macOS: Cocoa**, directly through AppKit and the Objective-C runtime, for
   macOS 11 and later. Held keys report repeats, trackpads scroll in fractions
   of a notch, and the input method is given the caret that
@@ -1014,4 +1077,7 @@ The one rule for applications: use a given window from one task at a time.
   usual menu bar, with Quit and Hide.
 
 On Linux, setting `FRONTPANE_BACKEND` to `wayland` or `x11` picks the backend
-instead of leaving it to the session.
+instead of leaving it to the session. The file dialog on Linux is the XDG
+desktop portal's (`org.freedesktop.portal.FileChooser`), asked for over
+D-Bus with no library in between; without a portal, a file picker is its
+panel alone.

@@ -516,6 +516,9 @@ the GPU to finish the frames that are pending.
 """
 function Base.close(window::Window)
     window.open || return nothing
+    # The system's file dialog goes with the window, while the window is
+    # still one that can ask for that.
+    _close_file_dialog!(window)
     window.open = false
     window.drawing = false
     @lock OPEN_WINDOWS_LOCK delete!(OPEN_WINDOWS, window)
@@ -1182,6 +1185,108 @@ function set_clipboard_paths!(window::Window, paths::AbstractVector{<:AbstractSt
     end
     return
 end
+
+# ---------------------------------------------------------------------------
+# The system's file dialog, for `file_picker!` (see "File dialogs" in
+# platform.jl). A window has at most one, `window.gui.file_dialog`.
+
+# Show the system's file dialog for the file picker `target`, closing the one
+# the window had. Its answer comes as an `EventTags.file_dialog` event. A
+# headless window has no dialog to show, but waits for an answer all the
+# same, which `feed_file_dialog!` gives.
+function _open_file_dialog!(window::Window, target::ID, options::FileDialogOptions)
+    _close_file_dialog!(window)
+    inbox = window.inbox
+    serial = Threads.atomic_add!(FILE_DIALOG_COUNT, UInt64(1)) + 1
+    dialog = FileDialog(inbox, serial, options)
+    lock(inbox.lock)
+    try
+        inbox.file_dialog, inbox.file_dialog_target = serial, target
+    finally
+        unlock(inbox.lock)
+    end
+    window.gui.file_dialog = dialog
+    if window.handle != C_NULL
+        platform = _platform()
+        backend = platform.backend
+        backend === nothing || _open_file_dialog!(backend, platform, window.handle, dialog)
+    end
+    return
+end
+
+# Close the system's file dialog of the window, if it has one. Its answer is
+# no longer waited for first, so that none comes after this. The backend is
+# told even if the dialog was answered: an answer that was fed leaves the
+# real dialog open.
+function _close_file_dialog!(window::Window)
+    dialog = window.gui.file_dialog
+    dialog === nothing && return
+    window.gui.file_dialog = nothing
+    inbox = window.inbox
+    lock(inbox.lock)
+    try
+        inbox.file_dialog == dialog.serial && (inbox.file_dialog = 0)
+    finally
+        unlock(inbox.lock)
+    end
+    if window.handle != C_NULL
+        platform = PLATFORM[]
+        if platform !== nothing && (@atomic platform.state) === :running
+            backend = platform.backend
+            backend === nothing || _close_file_dialog!(backend, platform, dialog)
+        end
+    end
+    return
+end
+
+"""
+    feed_file_dialog!(window, paths::Vector{String})
+    feed_file_dialog!(window, path::String)
+    feed_file_dialog!(window, nothing)
+
+Answer the system's file dialog that an open [`file_picker!`](@ref) of
+`window` waits for, as a user would in that dialog: by choosing `paths` (or
+the one `path`) in it, or, with `nothing` or no paths, by closing it without
+choosing. The window gets the `EventTags.file_dialog` event that a real
+dialog's answer is, and the file picker returns it in the next frame, as it
+is: like a real dialog's, the answer is not checked against what the picker
+asked for. Relative paths are taken from the current directory.
+
+A headless window has no dialog on any screen, but its file pickers wait for
+one's answer all the same, so this is how a test, or a program with no
+screen, plays the dialog's part:
+
+```julia
+picked = file_picker!(window, ID(FILES, 1))      # a frame: the picker opens
+...
+feed_file_dialog!(window, "/home/me/notes.txt")
+begin_drawing!(window)
+picked = file_picker!(window, ID(FILES, 1))
+picked.chosen && picked.paths == ["/home/me/notes.txt"]
+```
+
+On a window on the screen, the real dialog is closed once the picker has the
+answer. Throws an `ArgumentError` if no file picker of the window waits for a
+dialog: none is open, or its dialog was answered already. To make a picker
+return something without going through the dialog, see
+[`use_file_picker!`](@ref).
+"""
+function feed_file_dialog!(window::Window, paths::Vector{String})
+    _check_open(window)
+    inbox = window.inbox
+    lock(inbox.lock)
+    serial = try
+        inbox.file_dialog
+    finally
+        unlock(inbox.lock)
+    end
+    (serial != 0 && _answer_file_dialog!(inbox, serial, String[abspath(path) for path in paths])) ||
+        throw(ArgumentError("no file picker of the window is waiting for a file dialog's answer"))
+    return nothing
+end
+
+feed_file_dialog!(window::Window, path::String) = feed_file_dialog!(window, String[path])
+feed_file_dialog!(window::Window, ::Nothing) = feed_file_dialog!(window, String[])
 
 # ---------------------------------------------------------------------------
 # Drawing.

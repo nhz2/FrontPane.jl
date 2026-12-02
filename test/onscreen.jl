@@ -545,3 +545,51 @@ end
         close(window)
     end
 end
+
+@testset "the system's file dialog" begin
+    # Where the system has a file dialog, it appears for a moment, in a window
+    # of its own. Nobody answers it: what is checked is that nothing waits
+    # for it, and that it goes when the picker does.
+    window = open_window(; title = "FrontPane file dialog test", size = (320, 240), validation = VALIDATION)
+    try
+        PICKER = ID(1)
+        function frame(; picking::Bool = true)
+            begin_drawing!(window)
+            picked = picking ? file_picker!(window, PICKER; folder = tempdir(), filters = ["Text" => ["*.txt"]]) : nothing
+            end_drawing!(window)
+            return picked
+        end
+        # Frames go on while the dialog opens and while it is open. The first
+        # frame compiles the widget, so it is not one of those counted.
+        frames, open = 0, frame().open
+        deadline = time_ns() + 1_500_000_000
+        while time_ns() < deadline
+            open &= frame().open
+            frames += 1
+        end
+        @test open && frames > 10
+        dialog = window.gui.file_dialog
+        @test dialog !== nothing && dialog.inbox === window.inbox
+        # Answered in the dialog's place: the picker returns it, and closes the dialog.
+        feed_file_dialog!(window, @__FILE__)
+        picked = frame()
+        @test picked.chosen && picked.paths == [abspath(@__FILE__)] && window.gui.file_dialog === nothing
+        # Open again, then not called: it goes, and frames still go on.
+        @test frame().open && window.gui.file_dialog !== nothing
+        deadline = time_ns() + 500_000_000
+        while time_ns() < deadline
+            frame()
+        end
+        frame(picking = false)
+        @test window.gui.file_dialog === nothing && window.gui.file_picker == FrontPane.NO_ID
+        deadline = time_ns() + 500_000_000
+        while time_ns() < deadline
+            frame(picking = false)
+        end
+        # And once more, left open as the window closes.
+        @test frame().open
+    finally
+        close(window)
+    end
+    @test window.gui.file_dialog === nothing
+end

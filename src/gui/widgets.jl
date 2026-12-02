@@ -184,6 +184,7 @@ function _fold_keyboard!(window::Window)
     gui.caret_before = _caret_state(gui)
     gui.popup_open_at_start = gui.popup != NO_ID
     gui.tabbed = false
+    gui.focus_left_from, gui.focus_left_by = NO_ID, Buttons.none
     order = gui.focusable_before
     # While a popup is open, Tab stays inside it.
     if gui.popup != NO_ID
@@ -203,6 +204,7 @@ function _fold_keyboard!(window::Window)
         elseif tag === EventTags.button && event.pressed && !event.repeat && !event.locked &&
                focus != NO_ID && _leaves_focus(gui, focus, event.button)
             moved = NO_ID
+            gui.focus_left_from, gui.focus_left_by = focus, event.button
         elseif tag === EventTags.button && event.pressed && event.button === Buttons.mouse_left
             region = gui.hovered            # where the mouse is (see `_fold_left_button!`)
             if !event.locked && !(region !== nothing && region.id == focus)
@@ -478,6 +480,7 @@ function _begin_gui_frame!(window::Window)
     empty!(gui.scroll_stack)
     gui.scroll_focus_owner = NO_ID
     gui.popup_seen = false
+    gui.file_picker_seen = false
     empty!(gui.drawn)
     gui.seen_active = gui.seen_focus = false
     gui.text_field_active = false
@@ -499,6 +502,8 @@ function _end_gui_frame!(window::Window)
         gui.popup = NO_ID
         gui.popup_state = NoPopup()
     end
+    # Likewise a file picker, and the system's file dialog with it.
+    gui.file_picker == NO_ID || gui.file_picker_seen || _end_file_picker!(window)
     _order_layers!(window)
     # Where things can be dropped, for the platform, until the next frame: in
     # one list, those on top last.

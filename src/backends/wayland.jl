@@ -189,6 +189,7 @@ const ZWP_RELATIVE_POINTER_MANAGER_GET_RELATIVE_POINTER = 1
 const ZWP_TEXT_INPUT_MANAGER_GET_TEXT_INPUT = 1
 const ZWP_TEXT_INPUT_ENABLE, ZWP_TEXT_INPUT_DISABLE, ZWP_TEXT_INPUT_SET_CONTENT_TYPE = 1, 2, 5
 const ZWP_TEXT_INPUT_SET_CURSOR_RECTANGLE, ZWP_TEXT_INPUT_COMMIT = 6, 7
+const ZXDG_EXPORTER_EXPORT_TOPLEVEL, ZXDG_EXPORTED_DESTROY = 1, 0
 const XDG_TOPLEVEL_STATE_MAXIMIZED, XDG_TOPLEVEL_STATE_FULLSCREEN = UInt32(1), UInt32(2)
 const XDG_TOPLEVEL_STATE_TILED_LEFT, XDG_TOPLEVEL_STATE_TILED_BOTTOM = UInt32(5), UInt32(8)
 const XDG_TOPLEVEL_STATE_SUSPENDED = UInt32(9)
@@ -212,7 +213,7 @@ const WAYLAND_CURSOR_SHAPES = (
 const WL_REGISTRY, WL_WM_BASE, WL_XDG_SURFACE, WL_TOPLEVEL, WL_SURFACE, WL_FRACTIONAL_SCALE = 1, 2, 3, 4, 5, 6
 const WL_SEAT, WL_POINTER, WL_KEYBOARD, WL_DATA_DEVICE, WL_DATA_OFFER, WL_DATA_SOURCE = 7, 8, 9, 10, 11, 12
 const WL_DECORATION, WL_FRAME, WL_LOCKED_POINTER, WL_RELATIVE_POINTER, WL_BUFFER = 13, 14, 15, 16, 17
-const WL_TEXT_INPUT = 18
+const WL_TEXT_INPUT, WL_EXPORTED = 18, 19
 
 # ---------------------------------------------------------------------------
 # State.
@@ -257,6 +258,12 @@ mutable struct WaylandWindow
     # and where the caret is, in pixels.
     text_active::Bool
     caret::NTuple{4,Float64}
+    # What another program can know the window by, to keep a window of its
+    # own with it, as the desktop portal does its file dialog (see
+    # `_dialog_parent`): the zxdg_exported_v2, null until it is asked for,
+    # and the name the compositor gave.
+    exported::Ptr{Cvoid}
+    exported_name::String
 end
 
 mutable struct WaylandBackend <: Backend
@@ -329,6 +336,7 @@ mutable struct WaylandBackend <: Backend
     composing::String                   # what the application was last told is being composed
     next_composing::String              # what the input method has said since its last `done`
     next_text::String
+    exporter::Ptr{Cvoid}                # the zxdg_exporter_v2, which names windows for other programs, or null
 end
 
 # Events arrive with nothing but the object they are for. Platform thread only.
@@ -454,6 +462,13 @@ function _wl_event!(backend::WaylandBackend, kind::Int, proxy::Ptr{Cvoid}, opcod
             backend.pointer_window === window && _wl_show_cursor(backend)
             _set_locked!(window.inbox, false)
         end
+    elseif kind == WL_EXPORTED
+        # handle: the name the compositor knows the window by.
+        if opcode == 0
+            for window in values(backend.windows)
+                window.exported == proxy && (window.exported_name = _arg_string(arguments, 1))
+            end
+        end
     elseif kind == WL_TEXT_INPUT
         _wl_text_event!(backend, opcode, arguments)
     elseif kind == WL_DATA_DEVICE
@@ -545,6 +560,8 @@ function _wl_global!(backend::WaylandBackend, name::UInt32, interface::String, v
         backend.relative_pointer_manager = extension(1)
     elseif interface == "zwp_text_input_manager_v3"
         backend.text_input_manager = extension(1)
+    elseif interface == "zxdg_exporter_v2"
+        backend.exporter = extension(1)
     elseif interface == "wl_shm"
         backend.shm = bind(_wl_core_interface(:wl_shm_interface), 1)
     end
@@ -1000,6 +1017,10 @@ function _wayland_interfaces()
                     "set_cursor_rectangle" => "iiii", "commit" => ""),
             request("enter" => "o", "leave" => "o", "preedit_string" => "?sii", "commit_string" => "?s",
                     "delete_surrounding_text" => "uu", "done" => "u")),
+        "zxdg_exporter_v2" => _wl_interface("zxdg_exporter_v2", 1,
+            request("destroy" => "", "export_toplevel" => "no"), none),
+        "zxdg_exported_v2" => _wl_interface("zxdg_exported_v2", 1,
+            request("destroy" => ""), request("handle" => "s")),
     )
 end
 
@@ -1030,7 +1051,7 @@ function _start_backend(::Type{WaylandBackend}, platform::Platform)
         C_NULL, C_NULL, 0, 0, 0, "", 0, 0,
         C_NULL, Dict{Ptr{Cvoid},Vector{String}}(), C_NULL, C_NULL, "", "", C_NULL, nothing, (NaN, NaN), UInt32(0), false, "", "", "", UInt32(0),
         zeros(UInt8, 256),
-        C_NULL, C_NULL, nothing, false, (Int32(0), Int32(0), Int32(0), Int32(0)), "", "", "")
+        C_NULL, C_NULL, nothing, false, (Int32(0), Int32(0), Int32(0), Int32(0)), "", "", "", C_NULL)
     WAYLAND[] = backend
     try
         backend.registry = _wl_listen(_wl_send(display, WL_DISPLAY_GET_REGISTRY, WL_NEW;
@@ -1071,6 +1092,27 @@ function _desktop_double_click(::WaylandBackend)
     time = milliseconds !== nothing && milliseconds > 0 ? milliseconds * 1_000_000 : DOUBLE_CLICK_TIME
     return (time, DOUBLE_CLICK_DISTANCE)
 end
+
+# The file dialog is the desktop portal's (see "The file dialog" in dbus.jl).
+_open_file_dialog!(::WaylandBackend, platform::Platform, handle::Ptr{Cvoid}, dialog::FileDialog) =
+    _portal_open_file_dialog!(platform, handle, dialog)
+_close_file_dialog!(::WaylandBackend, ::Platform, dialog::FileDialog) = _portal_close_file_dialog!(dialog)
+
+# The portal knows a window by the name the compositor gives it for other
+# programs (xdg-foreign). It is asked for once, and stands until the window
+# is destroyed. Where the compositor gives none, the dialog is a window like
+# any other, with no tie to ours.
+function _dialog_parent(backend::WaylandBackend, handle::Ptr{Cvoid})
+    window = get(backend.windows, handle, nothing)
+    (window === nothing || backend.exporter == C_NULL) && return ""
+    if window.exported == C_NULL
+        window.exported = _wl_listen(_wl_send(backend.exporter, ZXDG_EXPORTER_EXPORT_TOPLEVEL, WL_NEW,
+            _wl_object(window.surface); interface = backend.interfaces["zxdg_exported_v2"]), WL_EXPORTED)
+        _wl_roundtrip(backend)          # the name comes at once
+    end
+    return isempty(window.exported_name) ? "" : "wayland:" * window.exported_name
+end
+
 _event_descriptor(backend::WaylandBackend) = Int(backend.connection)
 # A held key is due to repeat.
 _next_deadline(backend::WaylandBackend) =
@@ -1162,7 +1204,7 @@ function _create_window!(backend::WaylandBackend, platform::Platform, request::R
     window = WaylandWindow(surface, xdg_surface, toplevel, decoration, viewport, fractional_scale, inbox,
                            request.width, request.height, 120, request.width, request.height,
                            request.width, request.height, false, false, C_NULL, WaylandFrame[], Cursors.arrow, C_NULL, false,
-                           false, (0.0, 0.0, 0.0, 0.0))
+                           false, (0.0, 0.0, 0.0, 0.0), C_NULL, "")
     backend.windows[surface] = window
     _wl_apply_size!(window, window.width, window.height, window.scale)
     # A first commit with nothing to show asks the compositor how it wants the
@@ -1193,6 +1235,8 @@ function _destroy_window!(backend::WaylandBackend, platform::Platform, handle::P
     empty!(window.frames)
     _wl_destroy(window.locked_pointer, ZWP_LOCKED_POINTER_DESTROY)
     window.locked_pointer = C_NULL
+    _wl_destroy(window.exported, ZXDG_EXPORTED_DESTROY)
+    window.exported = C_NULL
     _wl_destroy(window.fractional_scale, WP_FRACTIONAL_SCALE_DESTROY)
     _wl_destroy(window.viewport, WP_VIEWPORT_DESTROY)
     _wl_destroy(window.decoration, XDG_TOPLEVEL_DECORATION_DESTROY)

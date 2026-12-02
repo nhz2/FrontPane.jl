@@ -225,6 +225,13 @@ _x11_atom(display::Ptr{Cvoid}, name::String) =
 _handle(id::XID) = Ptr{Cvoid}(UInt(id))
 _window_id(handle::Ptr{Cvoid}) = XID(UInt(handle))
 
+# The file dialog is the desktop portal's (see "The file dialog" in dbus.jl,
+# which is included after this file), which knows a window by its ID.
+_open_file_dialog!(::X11Backend, platform::Platform, handle::Ptr{Cvoid}, dialog::FileDialog) =
+    _portal_open_file_dialog!(platform, handle, dialog)
+_close_file_dialog!(::X11Backend, ::Platform, dialog::FileDialog) = _portal_close_file_dialog!(dialog)
+_dialog_parent(::X11Backend, handle::Ptr{Cvoid}) = "x11:" * string(UInt(handle); base = 16)
+
 # Xlib's own handler for errors reported by the server ends the process. Most
 # such errors are harmless here (a window that went away while a request for
 # it was on its way), so they are noted and otherwise ignored.

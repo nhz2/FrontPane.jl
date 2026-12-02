@@ -2109,6 +2109,8 @@ end
     result = frame()
     @test paths_of(result.files) == [["/a b", "/c"]] && result.files.drops[1].tag === EventTags.drop_paths
     @test result.files.drops[1].position == (20, 20) && !result.files.hovering
+    # Shown as a vector of strings shows itself.
+    @test sprint(show, result.files.drops[1]) == "Event(drop_paths, [\"/a b\", \"/c\"], $(result.files.drops[1].target))"
     @test window.mouse == (150, 90)
     @test untouched(frame().files)
     feed_drop!(window, ["/a b", "/c"], 120, 20)
@@ -2808,5 +2810,377 @@ end
     drawn = false; frame()
     drawn = true; frame()
     @test checked
+    close(window)
+end
+
+@testset "file picker" begin
+    window = headless(size = (400, 300))
+    gui = window.gui
+    PICKER, OTHER, UNDER = ID(1), ID(2), ID(3)
+    FIELD, ACCEPT, CANCEL = FrontPane._FILE_PICKER_FIELD, FrontPane._FILE_PICKER_ACCEPT, FrontPane._FILE_PICKER_CANCEL
+    dir = realpath(mktempdir())
+    file, other, sub = joinpath(dir, "a.txt"), joinpath(dir, "b c.txt"), joinpath(dir, "sub")
+    write(file, "a"); write(other, "b"); mkdir(sub)
+    clicks = 0
+    # A button under everything, then the picker `id`, if any, with `options`.
+    function frame(id = PICKER; ask = () -> nothing, options...)
+        gui_frame(window) do
+            button!(window, UNDER, placed(window, 0, 0, 400, 300), "Under") && (clicks += 1)
+            answer = ask()
+            picked = id === nothing ? nothing : file_picker!(window, id; options...)
+            return answer === nothing ? picked : answer
+        end
+    end
+    waiting() = @lock window.inbox.lock window.inbox.file_dialog != 0
+    closed() = gui.file_picker == FrontPane.NO_ID && gui.file_dialog === nothing && !waiting() &&
+               gui.popup == FrontPane.NO_ID
+    type!(text) = (feed_text!(window, text); frame())
+    enter!(id = PICKER; options...) = (feed_key!(window, Buttons.key_enter); frame(id; options...))
+    answered(picked, paths) = picked.chosen && !picked.canceled && !picked.open && picked.paths == paths
+    gave_up(picked) = picked.canceled && !picked.chosen && !picked.open && isempty(picked.paths)
+    still(picked) = picked.open && !picked.chosen && !picked.canceled && isempty(picked.paths)
+
+    @testset "open, type, close" begin
+        frame(nothing)
+        @test closed() && !wants_keyboard(window)
+        # It opens when it is first called: the field has the keyboard, and
+        # the window waits for the dialog's answer.
+        @test still(frame())
+        @test gui.file_picker == PICKER && gui.focus == FIELD && waiting()
+        feed_mouse_position!(window, 5, 5); frame()     # even outside its panel, the mouse is on it
+        @test wants_keyboard(window) && wants_mouse(window)
+        # A path and Enter, in one frame or in several.
+        feed_text!(window, file)
+        @test still(frame()) && gui.file_picker_text == file
+        @test answered(enter!(), [file])
+        @test closed() && !wants_keyboard(window)
+        # It left nothing in the frame it closed in: the next click is the button's.
+        click!(window, 200, 150)
+        frame(nothing)
+        @test clicks == 1
+        @test still(frame())
+        feed_text!(window, other)
+        @test answered(enter!(), [other])
+        @test frame(nothing) === nothing && clicks == 1
+
+        # While it is open, what is under it gets neither the mouse nor the keys.
+        @test still(frame())
+        click!(window, 5, 5)                    # outside the panel: nothing, and it stays open
+        @test still(frame()) && clicks == 1
+        click!(window, 200, 100)                # on the panel
+        @test still(frame()) && clicks == 1 && gui.focus == FrontPane.NO_ID
+        feed_key!(window, Buttons.key_a)
+        @test !frame(ask = () -> pressed(window, Buttons.key_a))
+        # Escape cancels, wherever the keyboard is.
+        feed_key!(window, Buttons.key_escape)
+        @test gave_up(frame()) && closed()
+        frame()
+        @test gui.focus == FIELD
+        feed_key!(window, Buttons.key_escape)   # in the field: one press
+        @test gave_up(frame()) && closed()
+        frame()
+        feed_key!(window, Buttons.key_tab)
+        @test still(frame()) && gui.focus == ACCEPT
+        feed_key!(window, Buttons.key_escape)
+        @test gave_up(frame()) && closed()
+        # What was typed is gone with it.
+        frame(); type!("abc")
+        feed_key!(window, Buttons.key_escape); frame()
+        @test still(frame()) && gui.file_picker_text == ""
+        frame(nothing)
+    end
+
+    @testset "buttons and Tab" begin
+        frame(); type!(file)
+        feed_click!(window, ACCEPT)
+        @test answered(frame(), [file])
+        frame()
+        feed_click!(window, CANCEL)
+        @test gave_up(frame())
+        # Tab goes from the field to the buttons, and stays in the picker.
+        frame(); type!(file)
+        feed_key!(window, Buttons.key_tab); frame()
+        @test gui.focus == ACCEPT
+        feed_key!(window, Buttons.key_tab); frame()
+        @test gui.focus == CANCEL
+        feed_key!(window, Buttons.key_tab); frame()
+        @test gui.focus == FIELD
+        feed_key!(window, Buttons.key_tab; holding = Buttons.key_left_shift); frame()
+        @test gui.focus == CANCEL
+        feed_key!(window, Buttons.key_space)
+        @test gave_up(frame())
+        frame(); type!(file)
+        feed_key!(window, Buttons.key_tab); frame()
+        feed_key!(window, Buttons.key_kp_enter)
+        @test answered(frame(), [file])
+        # Keypad Enter in the field too.
+        frame(); feed_text!(window, file); feed_key!(window, Buttons.key_kp_enter)
+        @test answered(frame(), [file])
+    end
+
+    @testset "what is not asked for is not taken" begin
+        frame()
+        @test still(enter!()) && occursin("Type the path", gui.file_picker_message)
+        @test gui.focus == FIELD                        # ready for another try
+        type!(joinpath(dir, "nothing"))
+        @test gui.file_picker_message == ""             # typing takes what it said away
+        @test still(enter!()) && occursin("There is no file", gui.file_picker_message)
+        @test gui.file_picker_text == joinpath(dir, "nothing") && gui.caret == gui.anchor == length(gui.file_picker_text)
+        feed_key!(window, Buttons.key_a; holding = COMMAND); type!(sub)
+        @test still(enter!()) && occursin("is a folder", gui.file_picker_message)
+        # One file, unless it is for several.
+        feed_drop!(window, [file, other], PICKER)
+        @test still(frame()) && occursin("One file", gui.file_picker_message)
+        feed_drop!(window, [file], PICKER)
+        @test answered(frame(), [file])
+        frame(multiple = true)
+        feed_drop!(window, [file, other], PICKER)
+        @test answered(frame(), [file, other])
+        frame(multiple = true)
+        feed_drop!(window, [file, sub], PICKER)
+        @test still(frame()) && occursin("is a folder", gui.file_picker_message)
+        frame(nothing)
+        # A path too long to be one, or with what no path has in it.
+        frame(); type!("x"^5000)
+        @test still(enter!())
+        frame(nothing)
+    end
+
+    @testset "dropped and typed text" begin
+        frame()
+        feed_drop!(window, "  \"$other\"\n", PICKER)                  # quoted, as a shell would take it
+        @test answered(frame(), [other])
+        frame(multiple = true)
+        feed_drop!(window, "$file\r\n\r\n'$other'\r\n", PICKER)       # one path per line
+        @test answered(frame(), [file, other])
+        frame()
+        feed_drop!(window, "file://" * replace(other, " " => "%20"), PICKER)
+        @test answered(frame(), [other])
+        frame()
+        feed_drop!(window, "https://example.com/a.txt", PICKER)
+        @test still(frame()) && !isempty(gui.file_picker_message)
+        feed_drop!(window, "not a path at all", PICKER)
+        @test still(frame()) && occursin("There is no file", gui.file_picker_message)
+        frame(nothing)
+        # A path that is not absolute is taken from `folder`, which the field starts with.
+        frame(folder = dir)
+        @test gui.file_picker_text == joinpath(dir, "")
+        feed_key!(window, Buttons.key_a; holding = COMMAND); type!("a.txt")
+        @test answered(enter!(), [file])
+        frame(folder = dir); type!("sub/../b c.txt")
+        @test answered(enter!(), [other])
+        @test FrontPane._path_in_text("~", "") == homedir()
+        @test FrontPane._path_in_text(" ~/x.txt ", dir) == joinpath(homedir(), "x.txt")
+        @test FrontPane._path_in_text("x.txt", "") == abspath("x.txt")
+        @test FrontPane._path_in_text("  ", dir) == "" && FrontPane._path_in_text("\"\"", dir) == ""
+        @test FrontPane._paths_in_text("a\nb\r\n\n", dir) == [joinpath(dir, "a"), joinpath(dir, "b")]
+        # Only the area the picker is given takes drops; the rest of the window takes none.
+        frame()
+        feed_drop!(window, [file], 5, 5)
+        @test still(frame()) && !any(event -> event.tag === EventTags.drop_paths, window.frame_events)
+        feed_drag!(window, PICKER; paths = true)
+        @test still(frame()) && gui.drop_hovered == PICKER
+        feed_drag_end!(window)
+        frame(); frame(nothing)
+    end
+
+    @testset "folders" begin
+        frame(folders = true)
+        feed_drop!(window, [file], PICKER)
+        @test still(frame()) && occursin("not a folder", gui.file_picker_message)
+        type!(joinpath(dir, "nothing"))
+        @test still(enter!()) && occursin("There is no folder", gui.file_picker_message)
+        feed_drop!(window, [sub, dir], PICKER)
+        @test still(frame()) && occursin("One folder", gui.file_picker_message)
+        feed_drop!(window, [sub], PICKER)
+        @test answered(frame(), [sub])
+        frame(folders = true); type!(joinpath(sub, ""))                 # with a separator at its end
+        @test answered(enter!(), [sub])
+        frame(folders = true, multiple = true)
+        feed_drop!(window, [sub, dir], PICKER)
+        @test answered(frame(), [sub, dir])
+    end
+
+    @testset "saving" begin
+        @test_throws ArgumentError frame(save = true, folders = true)
+        @test_throws ArgumentError frame(save = true, multiple = true)
+        frame(nothing)
+        new = joinpath(dir, "new.txt")
+        # It starts with the folder and the name, and typing replaces the name.
+        frame(save = true, folder = dir, name = "new.txt")
+        @test gui.file_picker_text == new && gui.caret == length(new) && gui.anchor == length(new) - 7
+        @test answered(enter!(), [new])
+        frame(save = true, folder = dir, name = "new.txt"); type!("other.txt")
+        @test answered(enter!(), [joinpath(dir, "other.txt")])
+        # A file that exists is asked about once; the same again is the answer.
+        frame(save = true); type!(file)
+        @test still(enter!()) && occursin("exists already", gui.file_picker_message) && gui.focus == FIELD
+        @test answered(enter!(), [file])
+        frame(save = true); type!(file)
+        @test still(enter!())
+        feed_key!(window, Buttons.key_a; holding = COMMAND); type!(other)   # another file is another question
+        @test still(enter!()) && occursin("b c.txt exists already", gui.file_picker_message)
+        feed_click!(window, ACCEPT)
+        @test answered(frame(), [other])
+        # A folder is where to save, not what: the name is still to come.
+        frame(save = true, name = "new.txt")
+        feed_drop!(window, [sub], PICKER)
+        @test still(frame()) && gui.file_picker_text == joinpath(sub, "new.txt") && gui.focus == FIELD
+        @test answered(enter!(), [joinpath(sub, "new.txt")])
+        frame(save = true)
+        feed_drop!(window, [sub], PICKER)
+        @test still(frame()) && gui.file_picker_text == joinpath(sub, "")
+        @test still(enter!())                                               # still only a folder
+        @test answered(type!("x.txt") === nothing ? nothing : enter!(), [joinpath(sub, "x.txt")])
+        frame(save = true); type!(joinpath(dir, "nothing", "x.txt"))
+        @test still(enter!()) && occursin("There is no folder", gui.file_picker_message)
+        feed_drop!(window, [file, other], PICKER)
+        @test still(frame()) && occursin("One file", gui.file_picker_message)
+        frame(nothing)
+    end
+
+    @testset "the dialog's answer" begin
+        @test_throws ArgumentError feed_file_dialog!(window, file)      # no picker waits for one
+        frame()
+        feed_file_dialog!(window, file)
+        @test !waiting()
+        @test_throws ArgumentError feed_file_dialog!(window, file)      # it is answered once
+        # The answer is an event, which wakes what waits for one.
+        events = wait_events!(window)
+        @test length(events) == 1 && events[1].tag === EventTags.file_dialog && events[1].target == PICKER &&
+              events[1].paths == [file]
+        @test sprint(show, events[1]) == "Event(file_dialog, $([file]), $PICKER)"
+        picked = frame()
+        @test answered(picked, [file]) && closed()
+        push!(picked.paths, "x")                # the paths are the caller's
+        @test window.frame_events[1].paths == [file]
+        frame(multiple = true)
+        feed_file_dialog!(window, [file, "relative.txt"])
+        @test answered(frame(), [file, abspath("relative.txt")])
+        # Closing the dialog cancels.
+        frame(); feed_file_dialog!(window, nothing)
+        @test sprint(show, only(wait_events!(window))) == "Event(file_dialog, String[], $PICKER)"
+        @test gave_up(frame()) && closed()
+        frame(); feed_file_dialog!(window, String[])
+        @test gave_up(frame())
+        # What is typed in the same frame comes first.
+        frame(); type!(other)
+        feed_file_dialog!(window, file)
+        @test answered(enter!(), [other])
+        frame(nothing)
+
+        # An answer that comes as the picker closes is not the next one's.
+        frame()
+        use_file_picker!(window, PICKER, nothing)
+        @test gave_up(frame(ask = () -> (feed_file_dialog!(window, file); nothing)))
+        @test still(frame())
+        @test any(event -> event.tag === EventTags.file_dialog, window.frame_events)
+        @test still(frame())
+        feed_file_dialog!(window, other)
+        @test answered(frame(), [other])
+    end
+
+    @testset "open only while it is called" begin
+        frame(); type!("abc")
+        dialog = gui.file_dialog
+        frame(nothing)
+        @test closed()
+        @test_throws ArgumentError feed_file_dialog!(window, file)
+        # Called again, it is a new one.
+        @test still(frame()) && gui.file_picker_text == "" && gui.file_dialog !== dialog &&
+              gui.file_dialog.serial > dialog.serial
+        @test gui.focus == FIELD
+        # Its options are those it opened with.
+        @test still(frame(save = true)) && !gui.file_dialog.options.save
+        # Another picker takes its place, with a dialog of its own.
+        dialog = gui.file_dialog
+        @test still(frame(OTHER, folders = true))
+        @test gui.file_picker == OTHER && gui.file_dialog.options.folders && gui.file_dialog !== dialog
+        feed_file_dialog!(window, sub)
+        @test answered(frame(OTHER), [sub])
+        # Two in one frame are an error, but one after another has closed is not.
+        frame()
+        @test_throws "both open in the same frame" gui_frame(window) do
+            file_picker!(window, PICKER)
+            file_picker!(window, OTHER)
+        end
+        frame()
+        use_file_picker!(window, PICKER, file)
+        first, second = gui_frame(window) do
+            file_picker!(window, PICKER), file_picker!(window, OTHER)
+        end
+        @test answered(first, [file]) && still(second) && gui.file_picker == OTHER && gui.focus == FIELD
+        feed_text!(window, other)
+        @test answered(enter!(OTHER), [other]) && closed()
+        @test_throws ArgumentError gui_frame(window) do
+            file_picker!(window, PICKER)
+            file_picker!(window, PICKER)
+        end
+        frame(nothing)
+    end
+
+    @testset "using it" begin
+        @test_throws ArgumentError use_file_picker!(window, PICKER, file)   # it is not open
+        frame()
+        use_file_picker!(window, PICKER, file)
+        @test answered(frame(), [file]) && closed()
+        frame()
+        use_file_picker!(window, PICKER, ["anything", "at all"])            # as given, whatever is asked for
+        @test answered(frame(), ["anything", "at all"])
+        frame()
+        use_file_picker!(window, PICKER, nothing)
+        @test gave_up(frame()) && closed()
+        frame()
+        use_button!(window, PICKER)
+        @test_throws "use_button!" frame()
+        frame(nothing)
+        frame()
+        use_file_picker!(window, UNDER, file)
+        @test_throws "use_file_picker!" frame()
+        frame(nothing)
+    end
+
+    @testset "a locked mouse" begin
+        frame()
+        frame(ask = () -> (lock_mouse!(window, true); nothing))
+        @test window.mouse_locked
+        # It stays open, but takes no input: the keys are the application's.
+        feed_key!(window, Buttons.key_escape)
+        picked = nothing
+        @test gui_frame(window) do
+            picked = file_picker!(window, PICKER)
+            pressed(window, Buttons.key_escape)
+        end
+        @test still(picked) && gui.file_picker == PICKER && waiting()
+        feed_file_dialog!(window, file)                                     # but the dialog is its own window
+        @test answered(frame(), [file])
+        frame()
+        frame(ask = () -> (lock_mouse!(window, false); nothing))
+        frame()
+        @test !window.mouse_locked && still(frame())
+        feed_key!(window, Buttons.key_escape)
+        @test gave_up(frame())
+    end
+
+    @testset "closing the window" begin
+        other_window = headless(size = (200, 100))
+        gui_frame(() -> file_picker!(other_window, PICKER), other_window)
+        inbox = other_window.inbox
+        @test other_window.gui.file_dialog !== nothing
+        close(other_window)
+        @test other_window.gui.file_dialog === nothing && (@lock inbox.lock inbox.file_dialog) == 0
+        @test_throws ArgumentError feed_file_dialog!(other_window, file)
+    end
+
+    @testset "kinds of file" begin
+        filters = ["Images" => ["*.png", "*.jpg"], "Text" => ["*.txt"]]
+        frame(filters = filters)
+        @test gui.file_dialog.options.filters == filters && gui.file_dialog.options.filters !== filters
+        frame(nothing)
+        @test FrontPane._filter_extensions(filters) == ["png", "jpg", "txt"]
+        @test FrontPane._filter_extensions(["All" => ["*"], "Text" => ["*.txt"]]) == String[]
+        @test FrontPane._filter_extensions(["Odd" => ["*.tar.gz"]]) == String[]
+        @test FrontPane._filter_extensions(Pair{String,Vector{String}}[]) == String[]
+    end
     close(window)
 end

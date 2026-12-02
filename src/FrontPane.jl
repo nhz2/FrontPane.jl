@@ -44,9 +44,10 @@ export open_window, begin_drawing!, end_drawing!, Commands, begin_commands!, beg
        end_pass!, submit_commands!, append_texture!, draw_image!, draw_texture!, push_clip!,
        pop_clip!,
        draw_tri!, poll_events!, wait_events!, should_close, should_close!, feed_button!,
-       feed_text!, feed_composition!, feed_mouse_position!, feed_scroll!, feed_drag!, feed_drag_end!, feed_drop!, feed_close!, feed_visible!, feed_time!, sleep_until,
+       feed_text!, feed_composition!, feed_mouse_position!, feed_scroll!, feed_drag!, feed_drag_end!, feed_drop!, feed_file_dialog!, feed_close!, feed_visible!, feed_time!, sleep_until,
        feed_key!, feed_click!, feed_locked_motion!, feed_focus!, lock_mouse!, locked_motion,
        use_button!, use_checkbox!, use_slider!, use_choice!, use_text_field!, use_color_picker!, use_scroll!,
+       use_file_picker!,
        screenshot,
        set_cursor!, start_text_input!, stop_text_input!, get_clipboard, set_clipboard!,
        get_clipboard_paths, set_clipboard_paths!,
@@ -56,6 +57,7 @@ export open_window, begin_drawing!, end_drawing!, Commands, begin_commands!, beg
        Font, JULIAMONO, DEJAVU_SANS, font_metrics, draw_text!, measure_text, measure_ink, clear_atlas!, draw_rect!,
        ID, Style, WidgetResult, label!, button!, checkbox!, slider!, choice!, text_field!, selectable_label!,
        color_picker!, begin_scroll!, end_scroll!, scroll!, push_overlay!, pop_overlay!, drop_target!,
+       file_picker!, FilePickerResult,
        background!, block_mouse!, over_gui, wants_mouse, wants_keyboard, hovered, pressed, shortcut_pressed, scrolled, dragged,
        pixel_rect, relative_rect, text_box, ink_box,
        Rows, row!, inset, cut_top, cut_bottom, cut_left, cut_right, split_columns, split_rows
@@ -111,6 +113,7 @@ include("gui/widgets/text_field.jl")
 include("gui/widgets/selectable_label.jl")
 include("gui/widgets/color_picker.jl")
 include("gui/widgets/scroll.jl")
+include("gui/widgets/file_picker.jl")
 include("precompile.jl")
 
 end # module FrontPane
