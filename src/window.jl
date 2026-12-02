@@ -236,9 +236,11 @@ closes it for you.
 
   An on-screen window is also drawn this way, with a warning, when no GPU has
   what FrontPane needs (see "What every window has" below).
-- `frame_limit = nothing`: after this many calls to [`end_drawing!`](@ref),
-  [`should_close`](@ref) turns `true`, so that the application's loop ends.
-  For running an application's `main` in a test: `nothing` is no limit.
+- `frame_limit = nothing`: after this many frames, [`should_close`](@ref)
+  turns `true`, so that the application's loop ends. A frame counts when it
+  ends, with [`end_drawing!`](@ref) or [`submit_commands!`](@ref), and also
+  when [`begin_commands!`](@ref) returns `nothing` because it could not be
+  drawn. For running an application's `main` in a test: `nothing` is no limit.
 - `background = colorant"black"`: the color each frame is cleared to.
 - `font = JULIAMONO`: the [`Font`](@ref) that [`draw_text!`](@ref) uses
   when it is not given one.

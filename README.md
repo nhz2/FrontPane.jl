@@ -1045,27 +1045,95 @@ finds the index of a memory type.
 
 ## Testing and precompiling
 
+In tests and precompile workloads, open a window that needs no display and no
+GPU:
+
 ```julia
-window = open_window(headless = true, software = true, size = (200, 100))
-feed_button!(window, Buttons.mouse_left, true)
-...
-image = screenshot(window)      # Matrix{RGBA{N0f8}}
+window = open_window(headless = true, software = true, size = (400, 300))   # (width, height)
 ```
 
-A headless window needs no display. With `software = true` it needs no GPU
-either: it renders with Lavapipe, a software driver that comes with
-FrontPane. The driver is given to Vulkan for
-that window only; no environment variable is set, and other users of Vulkan
-in the same process do not see it. This needs a Vulkan loader of version
-1.3.234 or newer; with an older one, a software driver installed on the system
-is used if there is one. It is safe to use in `PrecompileTools` workloads.
-Pass `validation = true` to run under the Vulkan validation layers when they
-are installed.
+- `headless = true`: there is no window on the screen. Frames are drawn to an
+  image, which `screenshot(window)` returns. The only input is what the test
+  feeds in, and the clock stands still until `feed_time!(window, nanoseconds)`
+  moves it forward by that much.
+- `software = true`: frames are drawn on the CPU by Lavapipe, a Vulkan driver
+  that comes with FrontPane. Nothing has to be installed. The driver is used
+  for that window only: no environment variable is set, and other code that
+  uses Vulkan in the same process is not affected.
 
-A test can drive the widgets of an application by their IDs, without knowing
-where they are or how they work inside. Each widget that returns a value the
-user can change has a `use_*!` function named after it, which makes the widget return, in the next
-frame, what a user could have made it return:
+The two do not depend on each other, and everything else about the window is
+the same as on screen. `validation = true` works with both, and runs the
+window under the Vulkan validation layers. That needs the layers and the
+system's Vulkan loader to be installed (with `software = true`, a loader of
+version 1.3.234 or newer); without them a warning is logged and the window
+opens without validation.
+
+### Writing a test
+
+A test repeats three steps: say what the user does, run one frame of the
+application, and check the result. For that, keep one frame of the
+application in a function of its own, here `step!`:
+
+```julia
+using FrontPane, Colors, Test
+
+const SPEED, RESET = ID(1, 1), ID(1, 2)
+
+mutable struct App
+    window::Window
+    speed::Float64
+end
+
+function step!(app::App)                    # one frame
+    window = app.window
+    begin_drawing!(window)
+    app.speed = slider!(window, SPEED, Rect(0.1, 0.1, 0.8, 0.2), app.speed, 0:0.5:4; name = "Speed")[]
+    button!(window, RESET, Rect(0.1, 0.4, 0.8, 0.2), "Reset") && (app.speed = 1.0)
+    end_drawing!(window)
+end
+
+function main()
+    open_window() do window
+        app = App(window, 1.0)
+        while !should_close(window)
+            step!(app)
+        end
+    end
+    return 0
+end
+
+@testset "speed" begin
+    window = open_window(headless = true, software = true, size = (400, 300))
+    app = App(window, 1.0)
+    step!(app)                              # draw once, so the widgets exist
+
+    use_slider!(window, SPEED, 2.5)         # 1. what the user does
+    step!(app)                              # 2. one frame
+    @test app.speed == 2.5                  # 3. the result
+
+    feed_click!(window, RESET)              # a click of the mouse; `use_button!` would do too
+    step!(app)
+    @test app.speed == 1.0
+
+    image = screenshot(window)              # Matrix{RGBA{N0f8}}, image[row, column]
+    @test size(image) == (300, 400)
+    @test image[1, 1] == RGBA(0, 0, 0, 1)   # the background, where nothing is drawn
+    close(window)
+end
+```
+
+What the user does takes effect in the **next** frame, so run a frame between
+a `use_*!` or `feed_*!` call and the check. Do one thing per frame, as a user
+would: a frame after each call. A widget can only be used or clicked if it
+could be seen in the last frame drawn, which is why the test starts with a
+frame. Otherwise the functions that take an ID (`use_*!`, `feed_click!`, `feed_drop!`) throw an
+`ArgumentError`.
+
+There are two ways to say what the user does.
+
+**`use_*!` sets what a widget returns.** Every widget that returns a value the
+user can change has one, named after it. The widget is found by its ID, so the
+test does not need to know where it is or how it works inside:
 
 ```julia
 use_button!(window, RESET)                      # button! returns true
@@ -1078,33 +1146,93 @@ use_color_picker!(window, COLOR, colorant"teal")
 use_scroll!(window, LIST, 0.3)                  # or `by = 0.05` from where it is
 use_file_picker!(window, FILES, "/data/scene.json")     # `nothing` cancels its open dialog
 use_file_dialog!(window, OPENING, "/data/scene.json")   # an open `open_file_dialog!`
-step!(app)                                      # the application's frame
 ```
 
-`feed_click!(window, id)` and `feed_key!(window, key)` go through the mouse and
-keyboard instead, and `feed_drop!(window, paths_or_text, id)` drops files or
-text on a drop target, as a user would from another program.
-`feed_file_dialog!(window, paths)` answers the system's file dialog for an
-open file dialog, as a user would in that dialog.
+**`feed_*!` feeds input,** as it would come from the mouse, the keyboard and
+the window system. Use it to test the input handling itself, and for whatever
+is not a widget:
 
-A few defaults of `open_window` can be set without passing a keyword through
-the application, with a scoped value. A keyword wins over a scoped value:
+| | |
+|---|---|
+| `feed_click!(window, id)` | A click of the left button in the middle of a widget. |
+| `feed_key!(window, key; holding)` | A key pressed and released, with others held: `feed_key!(window, Buttons.key_a; holding = Buttons.key_left_control)`. |
+| `feed_button!(window, button, pressed)` | A key or mouse button going down or up. |
+| `feed_mouse_position!(window, x, y)`, `feed_scroll!(window, dx, dy)` | The mouse, in pixels, and the wheel. |
+| `feed_text!(window, text)` | Typed text. |
+| `feed_drop!(window, paths_or_text, id)` | Files or text dropped on a drop target; `feed_drop!(window, paths_or_text, x, y)` drops at a place. |
+| `feed_file_dialog!(window, paths)` | The answer of the system's file dialog; `nothing` cancels. |
+| `feed_time!(window, nanoseconds)` | Time passing. |
+| `feed_close!(window)` | The user closing the window. |
 
-| Keyword | Scoped value | Default |
+[Events](#events), [Time](#time), [Drag and drop](#drag-and-drop) and
+[Choosing files](#choosing-files) have the rest.
+
+### Running a whole application in a test
+
+An application's `main` opens its own window, on screen, and loops until the
+window is closed. Three scoped values change the defaults of `open_window`
+from outside, so `main` needs no keywords for testing:
+
+| Keyword of `open_window` | Scoped value | Default |
 |---|---|---|
 | `headless` | `FrontPane.HEADLESS` | `false` |
 | `software` | `FrontPane.SOFTWARE` | `false` |
-| `frame_limit` | `FrontPane.FRAME_LIMIT` | no limit |
+| `frame_limit` | `FrontPane.FRAME_LIMIT` | `nothing`: no limit |
 
 After `frame_limit` frames, `should_close(window)` turns `true`, so the
-application's own loop ends. That way a test can run a whole application:
+application's loop ends. A keyword passed to `open_window` wins over a scoped
+value. The test has no hold of the window, so this only checks that `main`
+runs; test the behavior through `step!`, as above.
 
 ```julia
 using Base.ScopedValues: @with
-@with FrontPane.HEADLESS => true FrontPane.SOFTWARE => true FrontPane.FRAME_LIMIT => 3 begin
-    MyApp.main()                    # calls `open_window()` somewhere inside
+@test (@with FrontPane.HEADLESS => true FrontPane.SOFTWARE => true FrontPane.FRAME_LIMIT => 3 main()) == 0
+```
+
+### Precompiling
+
+Without precompilation, the first frame of an application waits for the
+compiler, for a second or more. FrontPane precompiles what every application
+uses: opening a window, events, and drawing. The widgets and the
+application's own code are not precompiled unless the application does one of
+the two things below. Both need the application to be a package, since a
+script is not precompiled.
+
+**If `main` is type-stable, ask for it to be compiled.** Nothing is run. The
+compiler follows every call it can resolve, including the ones that only run
+when a control is used. This is the last line of both
+[examples](examples):
+
+```julia
+precompile(main, (Vector{String},))     # for `main(args::Vector{String})`; `precompile(main, ())` for `main()`
+```
+
+`@code_warntype` and JET's `@report_opt` show where a type is not known to the
+compiler.
+
+**Otherwise, run the application in a `PrecompileTools` workload.** Only what
+runs is compiled, so use every control. The window must be headless, since
+opening a window on screen while precompiling throws an error, and
+software-rendered, since the machine that precompiles may have no GPU:
+
+```julia
+using PrecompileTools: @compile_workload
+
+@compile_workload begin
+    window = open_window(headless = true, software = true)
+    app = App(window, 1.0)
+    step!(app)                          # draw once, so the widgets exist
+    use_slider!(window, SPEED, 2.5)
+    step!(app)
+    feed_click!(window, RESET)
+    step!(app)
+    close(window)
 end
 ```
+
+To compile `main` and its loop as well, call it in the workload with the
+scoped values: `@with FrontPane.HEADLESS => true FrontPane.SOFTWARE => true
+FrontPane.FRAME_LIMIT => 2 main()`.
 
 ## How threads are handled
 
