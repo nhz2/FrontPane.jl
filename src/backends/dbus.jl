@@ -103,12 +103,23 @@ end
 # Wait until `socket` can be read (`events` 1, POLLIN) or written (4, POLLOUT),
 # until `deadline` at most. Whether it can.
 function _dbus_wait(socket::Cint, events::Int16, deadline::UInt64)
-    now = time_ns()
-    now >= deadline && return false
-    fds = Ref((socket, events, Int16(0)))
-    milliseconds = cld(deadline - now, 1_000_000) % Cint
-    return (@ccall gc_safe = true poll(fds::Ptr{Cvoid}, 1::Culong, milliseconds::Cint)::Cint) > 0
+    # A wait that a signal cut short (EINTR) is taken up again, a few times:
+    # what `poll` failed of is not looked at, as `errno` may not be what it
+    # left by the time a call that lets the garbage collector run returns.
+    for _ in 1:16
+        now = time_ns()
+        now >= deadline && return false
+        fds = Ref((socket, events, Int16(0)))
+        milliseconds = cld(deadline - now, 1_000_000) % Cint
+        ready = @ccall gc_safe = true poll(fds::Ptr{Cvoid}, 1::Culong, milliseconds::Cint)::Cint
+        ready >= 0 && return ready > 0
+    end
+    return false
 end
+
+# Whether a `send` or `recv` that failed is to be tried again: a signal cut
+# it short, or there was nothing to do after all.
+_dbus_again() = (code = Libc.errno(); code == Libc.EINTR || code == Libc.EAGAIN)
 
 function _dbus_send(socket::Cint, bytes::Vector{UInt8}, deadline::UInt64)
     sent = 0
@@ -117,8 +128,11 @@ function _dbus_send(socket::Cint, bytes::Vector{UInt8}, deadline::UInt64)
         # MSG_NOSIGNAL: a bus that has gone is an error here, not a SIGPIPE.
         count = ccall(:send, Cssize_t, (Cint, Ptr{UInt8}, Csize_t, Cint),
                       socket, pointer(bytes, sent + 1), length(bytes) - sent, 0x4000)
-        count <= 0 && return false
-        sent += count
+        if count > 0
+            sent += count
+        elseif count == 0 || !_dbus_again()
+            return false
+        end
     end
     return true
 end
@@ -126,12 +140,17 @@ end
 # Append what can be read from `socket` to `bytes`, waiting for it until
 # `deadline` at most. Whether there was something.
 function _dbus_receive!(bytes::Vector{UInt8}, socket::Cint, deadline::UInt64)
-    _dbus_wait(socket, Int16(1), deadline) || return false
     buffer = zeros(UInt8, 4096)
-    count = ccall(:recv, Cssize_t, (Cint, Ptr{UInt8}, Csize_t, Cint), socket, buffer, length(buffer), 0)
-    count <= 0 && return false
-    append!(bytes, view(buffer, 1:count))
-    return true
+    while true
+        _dbus_wait(socket, Int16(1), deadline) || return false
+        count = ccall(:recv, Cssize_t, (Cint, Ptr{UInt8}, Csize_t, Cint), socket, buffer, length(buffer), 0)
+        if count > 0
+            append!(bytes, view(buffer, 1:count))
+            return true
+        elseif count == 0 || !_dbus_again()
+            return false
+        end
+    end
 end
 
 # Sign in as the user this process runs as: a zero byte, then `AUTH EXTERNAL`
@@ -206,13 +225,30 @@ function _dbus_message(serial::UInt32, path::String, interface::String, member::
     _dbus_field!(fields, 3, 's', member)
     _dbus_field!(fields, 6, 's', destination)
     isempty(signature) || _dbus_field!(fields, 8, 'g', signature)
-    message = UInt8[UInt8('l'), 1, 0, 1]
+    return _dbus_assemble(0x01, serial, fields, body)
+end
+
+# The message of `kind` with the header fields `fields` and `body`.
+function _dbus_assemble(kind::UInt8, serial::UInt32, fields::Vector{UInt8}, body::Vector{UInt8})
+    message = UInt8[UInt8('l'), kind, 0, 1]
     _dbus_uint32!(message, length(body))
     _dbus_uint32!(message, serial)
     _dbus_uint32!(message, length(fields))
     append!(message, fields)
     _dbus_align!(message, 8)
     return append!(message, body)
+end
+
+# The answer to the method call numbered `call` that `caller` made: nothing,
+# if `error` is "", or the error of that name.
+function _dbus_answer(serial::UInt32, call::UInt32, caller::String, error::String)
+    fields = UInt8[]
+    isempty(error) || _dbus_field!(fields, 4, 's', error)
+    _dbus_align!(fields, 8)
+    append!(fields, (0x05, 0x01, UInt8('u'), 0x00))     # the call it answers
+    _dbus_uint32!(fields, call)
+    _dbus_field!(fields, 6, 's', caller)
+    return _dbus_assemble(isempty(error) ? 0x02 : 0x03, serial, fields, UInt8[])
 end
 
 # Reading what the bus sends, which may be in either byte order: unsigned
@@ -451,13 +487,19 @@ function _dbus_skip!(reader::DBusReader, signature::Vector{UInt8}, index::Int, d
 end
 
 # What matters here of a message's header: its kind (1 a method call, 2 its
-# answer, 3 an error, 4 a signal), the call it answers, the object and member
-# a signal is of, where its body starts and where the message ends.
+# answer, 3 an error, 4 a signal), whether a call wants no answer, its number,
+# the call it answers, the object, interface and member a signal or call is
+# of, the connection that sent it (the bus writes that, so it can be trusted),
+# where its body starts and where the message ends.
 struct DBusHeader
     kind::UInt8
+    no_reply::Bool
+    serial::UInt32
     reply_serial::UInt32
     path::String
+    interface::String
     member::String
+    sender::String
     body::Int
     stop::Int
     little::Bool
@@ -481,7 +523,7 @@ function _dbus_header(bytes::Vector{UInt8})
     body = (16 + fields_length + 7) & ~7
     stop = body + Int(_dbus_number(bytes, 4, 4, little))
     reader = DBusReader(bytes, 16, 16 + fields_length, little, false)
-    reply_serial, path, member = UInt32(0), "", ""
+    reply_serial, path, interface, member, sender = UInt32(0), "", "", "", ""
     while !reader.failed && reader.at < reader.stop
         _dbus_take!(reader, 8, 0)
         at = _dbus_take!(reader, 1, 1)
@@ -492,13 +534,31 @@ function _dbus_header(bytes::Vector{UInt8})
             reply_serial = _dbus_read_uint32!(reader)
         elseif code == 1 && signature == codeunits("o")
             path = _dbus_read_string!(reader)
+        elseif code == 2 && signature == codeunits("s")
+            interface = _dbus_read_string!(reader)
         elseif code == 3 && signature == codeunits("s")
             member = _dbus_read_string!(reader)
+        elseif code == 7 && signature == codeunits("s")
+            sender = _dbus_read_string!(reader)
         else
             _dbus_skip!(reader, signature, 1)
         end
     end
-    return DBusHeader(bytes[2], reply_serial, path, member, body, stop, little)
+    return DBusHeader(bytes[2], bytes[3] & 0x01 != 0, _dbus_number(bytes, 8, 4, little), reply_serial,
+                      path, interface, member, sender, body, stop, little)
+end
+
+# Answer the method call `header` is of, as every connection to the bus is to:
+# `Ping` with nothing, and anything else by saying there is no such method.
+# Unanswered, whoever called (a tool that looks at every connection, say)
+# would wait until it gave up.
+function _dbus_answer_call(socket::Cint, header::DBusHeader)
+    (header.no_reply || isempty(header.sender)) && return true
+    ping = header.interface == "org.freedesktop.DBus.Peer" && header.member == "Ping"
+    # Its own number: far from those of the calls made here.
+    return _dbus_send(socket, _dbus_answer(0x40000000 | (header.serial & 0x0fffffff), header.serial, header.sender,
+                                           ping ? "" : "org.freedesktop.DBus.Error.UnknownMethod"),
+                      time_ns() + PORTAL_TIMEOUT_NS)
 end
 
 # The one string, or object path, that is the body of the message `header`
@@ -530,8 +590,16 @@ mutable struct PortalDialog
     watcher::Union{Nothing,FileWatching.FDWatcher}  # guarded by `lock`: what its task waits on, while there is one
     closed::Bool                # guarded by `lock`: nobody waits for its answer any more
     request::String             # its task's: the portal's request, while the dialog is open
+    sender::String              # its task's: the portal's connection, which answered the call; "" before
     const bytes::Vector{UInt8}  # its task's: what the bus has sent and is not taken in yet
 end
+
+# Whether `header` is of the `Response` of the dialog's request. Only the
+# portal's counts: any connection to the bus can send a signal that looks
+# like it, and with it, files that the user did not choose.
+_portal_is_response(portal::PortalDialog, header::DBusHeader) =
+    header.kind == 0x04 && header.interface == "org.freedesktop.portal.Request" && header.member == "Response" &&
+    header.path == portal.request && !isempty(portal.sender) && header.sender == portal.sender
 
 # How long the portal is asked to close a dialog for, until it does: see
 # `_portal_close_request!`.
@@ -544,7 +612,7 @@ const PORTAL_DIALOGS_LOCK = ReentrantLock()
 function _portal_open_file_dialog!(platform::Platform, handle::Ptr{Cvoid}, dialog::FileDialog)
     # The window system says what the portal is to know the window by.
     parent = _request(platform, :dialog_parent; handle).text
-    portal = PortalDialog(dialog, ReentrantLock(), nothing, false, "", UInt8[])
+    portal = PortalDialog(dialog, ReentrantLock(), nothing, false, "", "", UInt8[])
     @lock PORTAL_DIALOGS_LOCK PORTAL_DIALOGS[dialog.serial] = portal
     Threads.@spawn _portal_dialog_task(portal, parent)
     return
@@ -641,8 +709,10 @@ function _portal_close_request!(portal::PortalDialog, socket::Cint)
             header = _dbus_header(bytes)
             if (header.kind == 0x02 || header.kind == 0x03) && header.reply_serial == serial
                 answer = header.kind
-            elseif header.kind == 0x04 && header.member == "Response" && header.path == portal.request
+            elseif _portal_is_response(portal, header)
                 return                  # the user was faster
+            elseif header.kind == 0x01
+                _dbus_answer_call(socket, header) || return
             end
             deleteat!(bytes, 1:header.stop)
         end
@@ -697,13 +767,20 @@ function _dbus_receive!(bytes::Vector{UInt8}, socket::Cint)
 end
 
 # Wait until the message at the start of `bytes` is all there, and return
-# its header; `nothing` if none comes.
+# its header; `nothing` if none comes. A method call is answered, and is not
+# one of those returned.
 function _dbus_await_message!(bytes::Vector{UInt8}, socket::Cint, watcher::FileWatching.FDWatcher)
     while true
         total = _dbus_message_length(bytes)
         total < 0 && return nothing
-        total > 0 && length(bytes) >= total && return _dbus_header(bytes)
-        _dbus_await!(bytes, socket, watcher) || return nothing
+        if total == 0 || length(bytes) < total
+            _dbus_await!(bytes, socket, watcher) || return nothing
+            continue
+        end
+        header = _dbus_header(bytes)
+        header.kind == 0x01 || return header
+        _dbus_answer_call(socket, header) || return nothing
+        deleteat!(bytes, 1:total)
     end
 end
 
@@ -794,7 +871,8 @@ end
 
 _dbus_match_response(serial::UInt32, request::String) =
     _dbus_method_call(serial, "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", "org.freedesktop.DBus",
-                      "type='signal',interface='org.freedesktop.portal.Request',member='Response',path='$request'")
+                      "type='signal',sender='org.freedesktop.portal.Desktop'," *
+                      "interface='org.freedesktop.portal.Request',member='Response',path='$request'")
 
 # The whole conversation for one dialog, from connecting to its answer.
 # Returns early wherever something is not as expected: there is then no
@@ -843,6 +921,9 @@ function _portal_ask(portal::PortalDialog, socket::Cint, watcher::FileWatching.F
         if (header.kind == 0x02 || header.kind == 0x03) && header.reply_serial == 3
             # An error: there is no file dialog to be had.
             header.kind == 0x02 || (portal.request = ""; return)
+            # The bus only lets the answer through from whom was called: that
+            # is the portal, and its signals are known by it from here on.
+            portal.sender = header.sender
             # A portal from before requests could be named says here what it
             # called this one.
             named = _dbus_body_string(bytes, header)
@@ -850,7 +931,7 @@ function _portal_ask(portal::PortalDialog, socket::Cint, watcher::FileWatching.F
                 portal.request = named
                 send(_dbus_match_response(UInt32(4), named)) || return
             end
-        elseif header.kind == 0x04 && header.member == "Response" && header.path == portal.request
+        elseif _portal_is_response(portal, header)
             portal.request = ""             # the dialog is gone: there is nothing left to close
             response = _portal_response(bytes, header)
             response === nothing && return

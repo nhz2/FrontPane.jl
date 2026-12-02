@@ -422,7 +422,7 @@ end
 
         # Its answer: a signal with a number and results by name, of which the
         # URIs are read and the rest passed over, whatever it holds.
-        function response(code, uris)
+        function response(code, uris; sender = ":1.7", interface = "org.freedesktop.portal.Request")
             body = UInt8[]
             FP._dbus_uint32!(body, code)
             FP._dbus_array!(body, 8) do entries
@@ -445,16 +445,22 @@ end
                 FP._dbus_option!(entries, "writable", "b")
                 FP._dbus_boolean!(entries, true)
             end
-            signal = FP._dbus_message(UInt32(9), "/org/freedesktop/portal/desktop/request/1_42/token_1",
-                                      "org.freedesktop.portal.Request", "Response", "", "ua{sv}", body)
-            signal[2] = 0x04                # a signal, not a call
-            return signal
+            # A signal, as the bus hands it on: with the connection it is from.
+            fields = UInt8[]
+            FP._dbus_field!(fields, 1, 'o', "/org/freedesktop/portal/desktop/request/1_42/token_1")
+            FP._dbus_field!(fields, 2, 's', interface)
+            FP._dbus_field!(fields, 3, 's', "Response")
+            isempty(sender) || FP._dbus_field!(fields, 7, 's', sender)
+            FP._dbus_field!(fields, 8, 'g', "ua{sv}")
+            return FP._dbus_assemble(0x04, UInt32(9), fields, body)
         end
         uris = ["file:///tmp/a%20b.txt", "file:///tmp/c.txt"]
         message = response(0, uris)
         header = FP._dbus_header(message)
         @test header.kind == 0x04 && header.member == "Response" &&
               header.path == "/org/freedesktop/portal/desktop/request/1_42/token_1"
+        @test header.sender == ":1.7" && header.interface == "org.freedesktop.portal.Request" &&
+              header.serial == 9 && !header.no_reply
         @test FP._portal_response(message, header) == (0, uris)
         @test FP._portal_response(response(1, String[]), FP._dbus_header(response(1, String[]))) == (1, String[])
         # Cut short, or not what it should be: no answer, rather than a wrong one.
@@ -479,12 +485,18 @@ end
         pair = zeros(Cint, 2)
         @test ccall(:socketpair, Cint, (Cint, Cint, Cint, Ptr{Cint}), 1, 1 | 0o4000, 0, pair) == 0
         ours, theirs = pair
+        answers_seen = FP.DBusHeader[]       # what else the portal's side was sent: answers to its calls
         function portal_side(answers)       # answers each `Close` with the next of `answers`
             closes, bytes = UInt32[], UInt8[]
             while length(closes) < length(answers)
                 FP._dbus_await!(bytes, theirs, time_ns() + 5_000_000_000) || break
                 while (total = FP._dbus_message_length(bytes)) > 0 && length(bytes) >= total
                     header = FP._dbus_header(bytes)
+                    if header.kind != 0x01
+                        push!(answers_seen, header)
+                        deleteat!(bytes, 1:total)
+                        continue
+                    end
                     (header.member == "Close" && header.path == "/request/1") || return closes
                     push!(closes, only(reinterpret(UInt32, bytes[9:12])))
                     message = answer(answers[length(closes)], closes[end])
@@ -495,7 +507,8 @@ end
             return closes
         end
         asked = FP.FileDialog(FP.Inbox(1, 1, true), UInt64(1), options)
-        closing(request, bytes = UInt8[]) = FP.PortalDialog(asked, ReentrantLock(), nothing, true, request, bytes)
+        closing(request, bytes = UInt8[]) =
+            FP.PortalDialog(asked, ReentrantLock(), nothing, true, request, ":1.7", bytes)
         side = @async portal_side([0x03, 0x03, 0x02])
         seconds = @elapsed FP._portal_close_request!(closing("/request/1"), ours)
         @test fetch(side) == UInt32[16, 17, 18] && seconds < 1     # asked three times, each a little later
@@ -505,6 +518,55 @@ end
         # The dialog's answer, come meanwhile, ends it too: there is nothing left to close.
         answered = closing("/org/freedesktop/portal/desktop/request/1_42/token_1", response(1, String[]))
         @test (@elapsed FP._portal_close_request!(answered, ours)) < 1
+
+        # Only the portal's `Response` is the dialog's answer: any connection
+        # can send a signal that looks like one.
+        token = "/org/freedesktop/portal/desktop/request/1_42/token_1"
+        is_response(dialog, signal) = FP._portal_is_response(dialog, FP._dbus_header(signal))
+        @test is_response(closing(token), response(0, uris))
+        @test !is_response(closing(token), response(0, uris; sender = ":1.8"))
+        @test !is_response(closing(token), response(0, uris; sender = ""))
+        @test !is_response(closing(token), response(0, uris; interface = "org.example.Request"))
+        @test !is_response(closing("/request/1"), response(0, uris))
+        unanswered = FP.PortalDialog(asked, ReentrantLock(), nothing, false, token, "", UInt8[])
+        @test !is_response(unanswered, response(0, uris)) && !is_response(unanswered, response(0, uris; sender = ""))
+
+        # A method call that comes in is answered: `Ping` with nothing, others
+        # with an error, and one that wants no answer with none.
+        function call(serial, interface, member; flags = 0x00)
+            fields = UInt8[]
+            FP._dbus_field!(fields, 1, 'o', "/")
+            FP._dbus_field!(fields, 2, 's', interface)
+            FP._dbus_field!(fields, 3, 's', member)
+            FP._dbus_field!(fields, 7, 's', ":1.99")
+            message = FP._dbus_assemble(0x01, UInt32(serial), fields, UInt8[])
+            message[3] = flags
+            return message
+        end
+        # What is waiting on the portal's side; empty if nothing comes.
+        sent() = (bytes = UInt8[]; FP._dbus_await!(bytes, theirs, time_ns() + 200_000_000); bytes)
+        sent()                              # the `Close` that the answer above made needless
+        function answer_to(message)
+            @test FP._dbus_answer_call(ours, FP._dbus_header(message))
+            bytes = sent()
+            isempty(bytes) && return nothing
+            @test FP._dbus_message_length(bytes) == length(bytes)
+            return bytes
+        end
+        pong = answer_to(call(21, "org.freedesktop.DBus.Peer", "Ping"))
+        @test FP._dbus_header(pong).kind == 0x02 && FP._dbus_header(pong).reply_serial == 21
+        @test occursin(":1.99", String(copy(pong)))                         # sent back to who called
+        unknown = answer_to(call(22, "org.freedesktop.DBus.Introspectable", "Introspect"))
+        @test FP._dbus_header(unknown).kind == 0x03 && FP._dbus_header(unknown).reply_serial == 22
+        @test occursin("org.freedesktop.DBus.Error.UnknownMethod", String(copy(unknown)))
+        @test answer_to(call(23, "org.freedesktop.DBus.Peer", "Ping"; flags = 0x01)) === nothing
+        # One that comes while a dialog is being closed does not get in the way.
+        side = @async portal_side([0x02])
+        FP._portal_close_request!(closing("/request/1", call(24, "org.example", "Anything")), ours)
+        @test fetch(side) == UInt32[16]
+        late = sent()                       # its answer, if the portal's side has not read it already
+        isempty(late) || push!(answers_seen, FP._dbus_header(late))
+        @test length(answers_seen) == 1 && answers_seen[1].kind == 0x03 && answers_seen[1].reply_serial == 24
         foreach(socket -> ccall(:close, Cint, (Cint,), socket), pair)
     end
 end
