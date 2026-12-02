@@ -10,6 +10,10 @@ can be assigned.
   lengths in units that are multiplied by
   `window.scale`, so that widgets look the same on every display.
 - `scrollbar_width`: how wide the bar of a scroll area is, in the same units.
+- `line_spacing`: how high a row of text of many lines is (see
+  [`text_area!`](@ref)), as a multiple of the font's line height: 1 for rows
+  as close as the font has them, which is close for reading, as in a
+  terminal; 1.2 unless it is assigned, which is about what editors have.
 - Colors: `panel` (for backgrounds you draw behind groups of widgets),
   `widget`, `hover`, `accent`, `selection` (behind selected text), `field`,
   `border`, `text`, `dim_text`.
@@ -18,6 +22,7 @@ Base.@kwdef mutable struct Style
     font_size::Float64 = 14
     padding::Float64 = 6
     scrollbar_width::Float64 = 10
+    line_spacing::Float64 = 1.2
     panel::RGBA{Float32} = RGBA{Float32}(0.11, 0.12, 0.15, 0.94)
     widget::RGBA{Float32} = RGBA{Float32}(0.22, 0.24, 0.29, 1)
     hover::RGBA{Float32} = RGBA{Float32}(0.29, 0.32, 0.39, 1)
@@ -41,7 +46,7 @@ struct Use
     kind::Symbol
     number::Float64             # a slider's value
     flag::Bool                  # a checkbox's state; whether a file picker is given paths, rather than canceled
-    text::String                # a text field's text, a choice's option (its `string`)
+    text::String                # a text field's or text area's text, a choice's option (its `string`)
     color::RGB{Float32}         # a color picker's color
     paths::Vector{String}       # a file picker's paths
 end
@@ -199,6 +204,13 @@ Base.@kwdef mutable struct Gui
     const focusable_before::Vector{ID} = ID[]   # the same for the last frame
     const tab_takers::Vector{ID} = ID[]         # those that keep Tab for themselves (see `_interact!`)
     const tab_takers_before::Vector{ID} = ID[]  # the same for the last frame
+    const enter_takers::Vector{ID} = ID[]       # those that keep Enter, which leaves the other lines of text
+    const enter_takers_before::Vector{ID} = ID[]
+    const undo_takers::Vector{ID} = ID[]        # those that keep the shortcuts for undo (see `_UNDO_SHORTCUT_KEYS`)
+    const undo_takers_before::Vector{ID} = ID[]
+    # The indices in `window.frame_events` of the presses of those shortcuts
+    # that are such a widget's, not the application's (see `_fold_keyboard!`).
+    const undo_shortcut_events::Vector{Int} = Int[]
     # The drop targets whose widget takes the focus with what is dropped on
     # them, as a text field does, in this frame and the last.
     const drop_targets_taking_focus::Vector{ID} = ID[]

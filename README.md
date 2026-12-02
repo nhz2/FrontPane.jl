@@ -122,7 +122,10 @@ multiply by `window.scale` for text that should look the same size on every
 display.
 
 Text is drawn and measured one line at a time; splitting text into lines,
-and wrapping it, is left to the caller. Layout is deliberately simple:
+and wrapping it, is left to the caller (`text_area!` and `selectable_text!`
+do both for their text). The text is a `String`, or a `StringView` from
+StringViews.jl, for a line that is part of a longer text, without a copy of
+it. Layout is deliberately simple:
 characters go left to right using the faces' advances and kerning, combining
 marks go where the fonts' `GPOS` tables attach them (kerning and mark
 positions agree with HarfBuzz's), line breaks are drawn as spaces, a tab
@@ -309,6 +312,8 @@ end_drawing!(window)
 | `slider!(window, id, rect, value, range; name)` | `range` is a range (the result is one of its elements) or `(low, high)`. |
 | `choice!(window, id, rect, value, options; name)` | One of a few options, all visible. |
 | `text_field!(window, id, rect, text; name)` | One line of editable text, with selection and the clipboard. |
+| `text_area!(window, id, rect, area; line_numbers, indent_with_tab, name)` | Text of many lines to edit: wrapped to the width and scrolled, with undo and, if wanted, line numbers. `area` is a `TextArea`, which the application keeps. See [Text of many lines](#text-of-many-lines). |
+| `selectable_text!(window, id, rect, area; line_numbers)` | The same without the editing: a log or a file to read, select and copy. |
 | `color_picker!(window, id, rect, color; name)` | A swatch that opens a popup with a color wheel (a ring of hues around a saturation/value square) and a hex field. |
 | `file_picker!(window, id; save, folders, multiple, ...)` | Asks for files: a panel over the window to drop them on or type a path into, and the system's file dialog beside it. See [Choosing files](#choosing-files). |
 | `push_overlay!(window)` / `pop_overlay!(window)` | What is drawn between them goes over the rest of the frame, for the eye and the mouse: for popups, menus and tooltips. Overlays nest. |
@@ -404,7 +409,7 @@ the input the interface does not take:
 begin_drawing!(window)
 pressed(window, Buttons.key_space) && (paused = !paused)   # not while typing into a text field
 shortcut_pressed(window, Buttons.key_s; command = true) && save(scene)   # Ctrl+S, Cmd+S on macOS
-_, dy = scrolled(window)                                   # not over a scroll area
+_, dy = scrolled(window)                                   # not over a scroll area or a text area
 dx, _ = dragged(window)                                    # from a press that was not on it
 ```
 
@@ -412,10 +417,12 @@ dx, _ = dragged(window)                                    # from a press that w
 given (`command`, which is Ctrl or Cmd on macOS, `shift`, `alt`, `control`,
 `super`), as held when the key went down. A shortcut with Ctrl (Cmd) reaches
 the application even while a text field is being typed into, unless text
-fields use it (select all, copy, cut, paste, and moving by words).
+fields use it (select all, copy, cut, paste, and moving by words). While a
+text area has focus, undo and redo (Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y) are its
+own as well; the rest of the time they are the application's.
 
 The interface is the widgets, backgrounds, scroll areas and rectangles given
-to `block_mouse!`; of these, only scroll areas take the wheel. For going through `window.events` yourself,
+to `block_mouse!`; of these, only scroll areas and text areas take the wheel. For going through `window.events` yourself,
 `over_gui(window, event.mouse)` says whether an event landed on it, and
 `wants_mouse(window)` and `wants_keyboard(window)` whether the interface is
 using them as of the last frame. Widgets drawn later are on
@@ -424,9 +431,10 @@ the mouse is over the widget `id`, before or after it is drawn, for a
 tooltip or for highlighting what it stands for in the scene.
 
 **Keyboard.** Tab and Shift+Tab move the focus; Escape leaves the widget that
-has it, and Enter a text field. Enter or Space clicks a button
+has it, and Enter a text field (in a text area it starts a new line). Enter
+or Space clicks a button
 or checkbox, Left and Right change a slider or choice. Clicking with the mouse
-only gives keyboard focus to text fields and selectable labels, so that an
+only gives keyboard focus to widgets with text to type or select, so that an
 application's own shortcuts keep working after a button or slider has been used.
 
 **Text fields** support selecting with the mouse or Shift and the arrow keys,
@@ -434,9 +442,55 @@ double and triple clicks, moving and deleting by words, and copy, cut and paste
 (Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+A; Cmd on macOS). Selectable labels do the
 same, without the editing.
 
-**Looks.** `window.gui.style` has the colors and the font size.
+**Looks.** `window.gui.style` has the colors, the font size, and the line
+spacing of text of many lines.
 
-Not there yet: drop-down lists, multi-line text and undo.
+Not there yet: drop-down lists, and undo in text fields.
+
+### Text of many lines
+
+`text_area!` is an editor for text of many lines, and `selectable_text!` the
+same for text that is only read. The text, with its caret, how far it is
+scrolled and its undo history, is a `TextArea`, which the application makes
+and keeps, and gives to the widget in every frame:
+
+```julia
+notes = TextArea(read(path, String))            # once
+...
+result = text_area!(window, ID(NOTES), rect, notes; line_numbers = true, name = "Notes")
+result[] && (unsaved = true)                    # the user changed the text in this frame
+result.edit_done && write(path, notes.bytes)    # ... and has now left it
+
+console = TextArea()
+append_text!(console, "Loaded $path\n")         # the view follows the end while it is in view
+selectable_text!(window, ID(CONSOLE), rect, console)
+```
+
+| | |
+|---|---|
+| `TextArea(text = "")` | A text for a text area, from a `String` or from UTF-8 bytes in a `Vector{UInt8}`. |
+| `area.bytes` | The text as it is now, as UTF-8: `String(copy(area.bytes))`, or `StringView(area.bytes)` without a copy. Not to be changed directly. |
+| `set_text!(area, text)` | Another text, from the program rather than the user; the undo history is forgotten. |
+| `append_text!(area, text)` | Text added at the end, as to a log, without going through what is there again. |
+
+Rows are wrapped to the width between words; a line too long for one row
+has its number beside the first. `window.gui.style.line_spacing` is how high
+a row is, as a multiple of the font's line height: 1.2 unless it is assigned,
+and 1 for rows as close as a terminal has them. In the editor, Enter keeps the indentation
+of the line it leaves, and with `indent_with_tab = true` Tab and Shift+Tab
+indent and unindent, a selection of several lines at once. Ctrl+Z undoes,
+and Ctrl+Shift+Z or Ctrl+Y does again (Cmd on macOS), a typed word at a
+time. Line breaks are kept as they are, `"\r\n"` included, and Enter types
+the kind the text has.
+
+Long texts are what they are made for. The lines are found by going through
+the text once, when the `TextArea` is made. After that a frame lays out and
+draws the rows in view and nothing else, wherever they are in the text and
+however long it or any single line of it is: the scroll bar goes by an
+estimate of the rows that have not been looked at yet. A frame of a text
+area with a hundred megabytes in it takes what one with a page in it takes,
+and typing in it a few milliseconds a key, for moving the bytes after the
+caret.
 
 ## Pixels and `window.scale`
 
@@ -994,6 +1048,7 @@ use_checkbox!(window, PAUSED, true)
 use_slider!(window, SPEED, 2.0)
 use_choice!(window, MODE, :pan)
 use_text_field!(window, TITLE, "Hello")
+use_text_area!(window, NOTES, "Dear all,\n")    # in place of the text there; Ctrl+Z brings it back
 use_color_picker!(window, COLOR, colorant"teal")
 use_scroll!(window, LIST, 0.3)                  # or `by = 0.05` from where it is
 use_file_picker!(window, FILES, "/data/scene.json")     # an open file picker; `nothing` cancels

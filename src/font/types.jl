@@ -1,6 +1,11 @@
 # Every type of the fonts: they come first, so that the rest of the package,
 # and the other files here, can use them in their own definitions.
 
+# The text that the font functions lay out, one line of it at a time: a
+# `String`, or a `StringView` of bytes that are UTF-8, such as part of a
+# longer text, which is then laid out where it is, without a copy.
+const StringOrView = Union{String,StringView}
+
 """
     FontMetrics
 

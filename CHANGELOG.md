@@ -8,6 +8,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- `text_area!`, a widget for editing text of many lines, and
+  `selectable_text!`, the same for text that is only read, selected and
+  copied. Both wrap the text to their width, scroll it with the wheel, the
+  keyboard and a bar of their own, and can show line numbers. The editor has
+  undo and redo, keeps the indentation of a line on Enter, and can indent and
+  unindent with Tab. They lay out and draw only the rows in view, so a text
+  of a hundred megabytes, or a single line of that length, costs a frame no
+  more than a page does.
+- `Style` has a `line_spacing`, for how high the rows of these two are, as
+  a multiple of the font's line height: 1.2 unless it is assigned.
+- `TextArea`, the text of such a widget with its caret, scrolling and undo
+  history, which the application makes and keeps; `set_text!` and
+  `append_text!`, to change it from the program; and `use_text_area!`.
+- Text to draw or measure (`draw_text!`, `measure_text`, `measure_ink`) can
+  be a `StringView` from StringViews.jl as well as a `String`, so that a
+  line of a longer text is drawn without copying it. StringViews is a new
+  dependency.
 - `file_picker!`, a widget that asks the user for files: a file to open,
   several, a folder, or where to save. While it is called it shows a panel
   over the window, onto which files or text naming them can be dropped and

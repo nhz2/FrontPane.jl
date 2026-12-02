@@ -3,6 +3,7 @@ using Artifacts: artifact_hash, artifact_path
 using Colors
 using Colors: N0f8
 using Logging
+using Random
 using Test
 using FrontPane.LibVulkan
 using Base.ScopedValues: @with
@@ -42,6 +43,7 @@ with_logger(logger) do
         include("drawing.jl")
         include("text.jl")
         include("widgets.jl")
+        include("text_area.jl")
         get(ENV, "FRONTPANE_TEST_DISPLAY", "false") == "true" && include("onscreen.jl")
     end
 end

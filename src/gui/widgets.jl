@@ -31,14 +31,19 @@
 #    other area that takes the mouse goes through `_add_region!`, never
 #    `push!(gui.mouse_taking_regions, ...)`, or overlays put it in the wrong order.
 #    A widget with text to type into passes `focus_on_click = true`; one that
-#    uses Tab itself, such as an editor that indents with it, `takes_tab = true`.
+#    uses Tab itself, such as an editor that indents with it, `takes_tab = true`
+#    (see `_interact!` for the other keys, and the wheel, that a widget can keep).
 #    Its keys are those `_key_event_indices_for` gives it, never all of
 #    `frame_events`.
 #    A widget with a value the user can change returns a `WidgetResult`.
 #    One whose edits last several frames calls `_edit_done!` for its
 #    `edit_done`, once the frame's input is taken in.
 # 3. What it keeps between frames goes in `Gui` (`gui.jl`): a field with its
-#    starting value, keyed by ID if each widget has its own.
+#    starting value, keyed by ID if each widget has its own. That is for the
+#    little a widget needs to do its work. What is the application's to keep,
+#    a value or a whole text with its caret and history, is given to the
+#    widget by the application in every frame, which keeps it in a variable
+#    of its own: the offset of a scroll area, the `TextArea` of a `text_area!`.
 #    A popup's state is a `PopupState` subtype in the widget's own file
 #    instead; see "Popups" below.
 # 4. `use_thing!(window, id, value) = _use!(window, id, Use(:thing; ...))`, and
@@ -54,10 +59,11 @@
 # 6. No dynamic dispatch, so that `juliac --trim` can compile it: keyword
 #    arguments of a `Union` type, and calls that pick a method by a value,
 #    are the usual causes. JET's `@report_opt` finds them.
-# 7. Tests in `test/widgets.jl`, through the mouse and keyboard and through
-#    `use_thing!`; a row in the README's widget table and, if it has a
-#    `use_thing!`, a line in the README's `use_*!` example. Widgets stay out of
-#    `_precompile_workload` (`precompile.jl`).
+# 7. Tests in `test/widgets.jl`, or in a file of its own beside it, through
+#    the mouse and keyboard and through `use_thing!`; a row in the README's
+#    widget table and, if it has a `use_thing!`, a line in the README's
+#    `use_*!` example. Widgets stay out of `_precompile_workload`
+#    (`precompile.jl`).
 
 # ---------------------------------------------------------------------------
 # The frame.
@@ -69,7 +75,7 @@ function _key_presses_for(window::Window, id::ID, button::Button; repeats::Bool 
     for index in _key_event_indices_for(window, id)
         event = window.frame_events[index]
         if event.tag === EventTags.button && event.button === button && event.pressed &&
-           (repeats || !event.repeat) && !_is_application_shortcut(event)
+           (repeats || !event.repeat) && !_is_application_shortcut(window.gui, index, event)
             count += 1
         end
     end
@@ -173,8 +179,9 @@ end
 # `drop_targets_taking_focus`). Escape moves it away from the widget that has
 # it, and Enter from a text field or selectable label (which take the focus
 # from a click), to no widget; but while a popup is open, Escape closes the
-# popup, unless a text field in it has the focus. Anything that leaves the
-# focus where it is moves nothing. While a popup is open, the focus is on its
+# popup, unless a text field in it has the focus. A widget that takes Enter
+# (see `_interact!`), as a text area does for a new line, keeps it as one of
+# its keys. Anything that leaves the focus where it is moves nothing. While a popup is open, the focus is on its
 # widget, in it or nowhere: if Tab took it elsewhere in the frame the popup
 # opened, it comes back to the popup's widget.
 function _fold_keyboard!(window::Window)
@@ -185,6 +192,7 @@ function _fold_keyboard!(window::Window)
     gui.popup_open_at_start = gui.popup != NO_ID
     gui.tabbed = false
     gui.focus_left_from, gui.focus_left_by = NO_ID, Buttons.none
+    empty!(gui.undo_shortcut_events)
     order = gui.focusable_before
     # While a popup is open, Tab stays inside it.
     if gui.popup != NO_ID
@@ -197,9 +205,13 @@ function _fold_keyboard!(window::Window)
     for (index, event) in pairs(events)
         tag = event.tag
         moved = focus
+        # The shortcuts for undo are the widget's where they are typed, if
+        # it takes them, and the application's everywhere else.
+        takes_undo = focus in gui.undo_takers_before
+        takes_undo && _is_shortcut_with(event, _UNDO_SHORTCUT_KEYS) && push!(gui.undo_shortcut_events, index)
         if tag === EventTags.drop_text || tag === EventTags.drop_paths
             event.target in gui.drop_targets_taking_focus_before && (moved = event.target)
-        elseif _is_application_shortcut(event)
+        elseif _is_application_shortcut(event, takes_undo)
             continue                        # neither a key nor a move: the application's
         elseif tag === EventTags.button && event.pressed && !event.repeat && !event.locked &&
                focus != NO_ID && _leaves_focus(gui, focus, event.button)
@@ -238,12 +250,12 @@ end
 # Whether pressing `button` moves the focus away from the widget `focus`, to no
 # widget (see `_fold_keyboard!`): Escape does from any, unless a popup is open
 # and `focus` is not a line of text, when Escape closes the popup; Enter does
-# from a line of text.
+# from a line of text, unless it takes Enter itself.
 function _leaves_focus(gui::Gui, focus::ID, button::Button)
     if button === Buttons.key_escape
         return gui.popup == NO_ID || _focus_on_click(gui, focus)
     elseif button === Buttons.key_enter || button === Buttons.key_kp_enter
-        return _focus_on_click(gui, focus)
+        return _focus_on_click(gui, focus) && !(focus in gui.enter_takers_before)
     end
     return false
 end
@@ -253,17 +265,17 @@ end
 _focus_on_click(gui::Gui, id::ID) =
     any(region -> region.id == id && region.focus_on_click, gui.mouse_taking_regions_before)
 
-# Whether `event` is a key for `_fold_keyboard!`: a press of a key other than
-# a modifier, text, or what an input method composes. A shortcut that is the
-# application's wherever it is typed is not one, nor is text that comes with
-# a shortcut, nor an input method ending what it composed.
+# Whether `event` is a key for `_fold_keyboard!`, which has dealt with the
+# shortcuts that are the application's: a press of a key other than a
+# modifier, text, or what an input method composes. Text that comes with a
+# shortcut is not one, nor is an input method ending what it composed.
 function _is_key(event::Event)
     tag = event.tag
     tag === EventTags.text && return !_is_shortcut_text(event)
     tag === EventTags.composition && return !isempty(event.text)
     tag === EventTags.button && event.pressed || return false
     button = event.button
-    return Int(button) < _FIRST_MOUSE_BUTTON && !_is_modifier(button) && !_is_application_shortcut(event)
+    return Int(button) < _FIRST_MOUSE_BUTTON && !_is_modifier(button)
 end
 
 # Whether text in `event` comes with a shortcut, as some systems also report
@@ -288,17 +300,36 @@ const _WIDGET_SHORTCUT_KEYS = (Buttons.key_a, Buttons.key_c, Buttons.key_x, Butt
                                Buttons.key_right, Buttons.key_up, Buttons.key_down, Buttons.key_home,
                                Buttons.key_end, Buttons.key_backspace, Buttons.key_delete, Buttons.key_tab)
 
-# Whether `event` is a shortcut that is the application's wherever it is
-# typed, even while a widget has the keys, so that Ctrl+S saves while a text
-# field is being typed into: a key that widgets do not use with Ctrl (Cmd on
-# macOS), pressed with it. Ctrl and Alt together are AltGr on Windows, which
+# The keys that a widget with an undo history of its own, a text area, also
+# uses with Ctrl (Cmd on macOS): Z, which undoes, and with Shift does again,
+# and Y, which does again. They are such a widget's only while it has the
+# focus (see `_interact!`): everywhere else they are the application's, so
+# that its own undo works while a slider or a text field has the focus.
+const _UNDO_SHORTCUT_KEYS = (Buttons.key_z, Buttons.key_y)
+
+# Whether `event` is a press of one of `keys` with Ctrl (Cmd on macOS) held.
+function _is_shortcut_with(event::Event, keys::Tuple{Vararg{Button}})
+    event.tag === EventTags.button && event.pressed || return false
+    return event.button in keys && _shortcut_held(event.buttons)
+end
+
+# Whether `event` is a shortcut that is the application's although a widget
+# has the keys, so that Ctrl+S saves while a text field is being typed into:
+# a key that widgets do not use with Ctrl (Cmd on macOS), pressed with it.
+# `takes_undo` says that the widget with the focus when it was pressed takes
+# the shortcuts for undo. Ctrl and Alt together are AltGr on Windows, which
 # types characters (`@` on a German keyboard), so that is typing.
-function _is_application_shortcut(event::Event)
+function _is_application_shortcut(event::Event, takes_undo::Bool)
     event.tag === EventTags.button && event.pressed || return false
     button, buttons = event.button, event.buttons
     return Int(button) < _FIRST_MOUSE_BUTTON && !_is_modifier(button) && !(button in _WIDGET_SHORTCUT_KEYS) &&
-           _shortcut_held(buttons)
+           !(takes_undo && button in _UNDO_SHORTCUT_KEYS) && _shortcut_held(buttons)
 end
+
+# The same for the event at `index` of this frame's input, once
+# `_fold_keyboard!` has gone through it.
+_is_application_shortcut(gui::Gui, index::Int, event::Event) =
+    _is_application_shortcut(event, index in gui.undo_shortcut_events)
 
 # What the interface leaves to the application in this frame, for `pressed`
 # and `shortcut_pressed`, worked out at its start so that they answer the same
@@ -319,7 +350,7 @@ function _fold_application_presses!(window::Window)
             event.locked || mouse || continue
         else
             gui.popup_open_at_start && continue
-            _is_application_shortcut(event) || (gui.key_widget == NO_ID && index in gui.key_run) || continue
+            _is_application_shortcut(gui, index, event) || (gui.key_widget == NO_ID && index in gui.key_run) || continue
             push!(gui.application_key_presses, (button, event.buttons))
         end
         presses = _with(presses, Integer(button), true)
@@ -453,6 +484,12 @@ function _begin_gui_frame!(window::Window)
     empty!(gui.tab_takers_before)
     append!(gui.tab_takers_before, gui.tab_takers)
     empty!(gui.tab_takers)
+    empty!(gui.enter_takers_before)
+    append!(gui.enter_takers_before, gui.enter_takers)
+    empty!(gui.enter_takers)
+    empty!(gui.undo_takers_before)
+    append!(gui.undo_takers_before, gui.undo_takers)
+    empty!(gui.undo_takers)
     empty!(gui.drop_targets_taking_focus_before)
     append!(gui.drop_targets_taking_focus_before, gui.drop_targets_taking_focus)
     empty!(gui.drop_targets_taking_focus)
@@ -876,15 +913,25 @@ end
 # `_key_event_indices_for`) rather than moving the focus on. Ctrl+Tab and
 # Ctrl+Shift+Tab move the focus away from it, so that the keyboard alone
 # can always leave it.
+#
+# Likewise, one that `takes_enter` keeps Enter, which otherwise leaves a
+# widget that takes the focus from a click; Escape still leaves it. One that
+# `takes_undo` keeps the shortcuts for undo (see `_UNDO_SHORTCUT_KEYS`), which
+# otherwise are the application's. And one that `takes_wheel` scrolls
+# something of its own: the wheel over it is its own, not that of a scroll
+# area it is in, nor the application's (see `scrolled`).
 function _interact!(window::Window, id::ID, rect::PixelRect; focus_on_click::Bool = false,
-                    takes_tab::Bool = false)
+                    takes_tab::Bool = false, takes_enter::Bool = false, takes_undo::Bool = false,
+                    takes_wheel::Bool = false)
     gui = window.gui
     gui.used = true
     _claim_id!(gui, id)
     push!(gui.focusable, id)
     takes_tab && push!(gui.tab_takers, id)
+    takes_enter && push!(gui.enter_takers, id)
+    takes_undo && push!(gui.undo_takers, id)
     visible = _visible(window, rect)
-    _add_region!(gui, id, visible; focus_on_click)
+    _add_region!(gui, id, visible; owner = takes_wheel ? id : _scroll_owner(gui), focus_on_click)
     # The mouse is over this widget if it was the topmost thing there in the
     # last frame, and still is where the widget is now. While the button is
     # held on one widget, the others do not react to the mouse passing over.
@@ -1273,8 +1320,9 @@ this; in a frame with no other key, they go where the focus ends up.
 Shortcuts are the exception: a key pressed with Ctrl (Cmd on macOS) is the
 application's even while a widget has the focus, unless widgets use it: A,
 C, X and V (select all, copy, cut, paste), the arrows, Home, End, Backspace,
-Delete and Tab. Ctrl and Alt together are AltGr on Windows, which types
-characters, so they are left to the widgets.
+Delete and Tab; and, while a [`text_area!`](@ref) has the focus, Z and Y,
+with which it undoes its own edits. Ctrl and Alt together are AltGr on
+Windows, which types characters, so they are left to the widgets.
 
 A mouse button press is the interface's if the mouse is over the interface
 (see [`over_gui`](@ref)) where this frame's input left it, as the widgets take
@@ -1347,10 +1395,11 @@ end
     scrolled(window) -> (dx, dy)
 
 How far the mouse wheel or touchpad scrolled in this frame's input, leaving out
-what was scrolled over a scroll area (see [`scroll!`](@ref)); `(0, 0)` if
-nothing was. One notch of a wheel is 1, and positive `dy` is the wheel turning
-away from the user (see `scroll` under [`Event`](@ref)). Other widgets do not
-use the wheel, so scrolling over them is included, but not while a widget is
+what was scrolled over a scroll area (see [`scroll!`](@ref)) or a text area
+(see [`text_area!`](@ref)); `(0, 0)` if nothing was. One notch of a wheel is
+1, and positive `dy` is the wheel turning away from the user (see `scroll`
+under [`Event`](@ref)). Other widgets do not use the wheel, so scrolling
+over them is included, but not while a widget is
 held, such as a slider being dragged, or a popup is open, which have the whole
 mouse. Call it between [`begin_drawing!`](@ref) and [`end_drawing!`](@ref).
 

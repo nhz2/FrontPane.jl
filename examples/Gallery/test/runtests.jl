@@ -86,6 +86,48 @@ using Base.ScopedValues: @with
         @test !wants_keyboard(window)
     end
 
+    @testset "text" begin
+        show!(:text)
+        edited, shown = state.edited, state.shown
+        text() = String(copy(edited.bytes))
+        @test startswith(text(), "# Text of many lines") && length(shown.bytes) > 10_000_000
+        # Typed into, as a user would: click it, select everything, type.
+        feed_click!(window, ID(7, 2)); step!(app)
+        @test wants_keyboard(window)
+        command = Sys.isapple() ? Buttons.key_left_super : Buttons.key_left_control
+        feed_key!(window, Buttons.key_a; holding = command)
+        feed_text!(window, "if x")
+        feed_key!(window, Buttons.key_enter)
+        feed_key!(window, Buttons.key_tab)              # it indents
+        feed_text!(window, "y")
+        step!(app)
+        @test text() == "if x\n    y" && state.text_changes == 1 && state.text_edits == 0
+        feed_key!(window, Buttons.key_z; holding = command); step!(app)
+        @test text() == "if x\n    "
+        feed_key!(window, Buttons.key_escape); step!(app)     # leaving it finishes the edit
+        @test state.text_edits == 1 && !wants_keyboard(window) && !should_close(window)
+        use_text_area!(window, ID(7, 2), "All new"); step!(app)
+        @test text() == "All new" && state.text_edits == 2
+        # The long text is only read; a line added to it is followed while its end is in view.
+        bytes = length(shown.bytes)
+        use_button!(window, ID(7, 3)); step!(app)
+        @test length(shown.bytes) == bytes + ncodeunits("Added line 1\n") && !shown.at_end
+        feed_click!(window, ID(7, 4)); step!(app)
+        feed_key!(window, Buttons.key_end; holding = command); step!(app)
+        @test shown.at_end
+        use_button!(window, ID(7, 3)); step!(app)
+        @test shown.at_end && endswith(String(shown.bytes[end - 12:end]), "Added line 2\n")
+        feed_text!(window, "typed"); step!(app)
+        @test length(shown.bytes) == bytes + 2 * ncodeunits("Added line 1\n")
+        feed_key!(window, Buttons.key_escape); step!(app)
+        use_checkbox!(window, ID(7, 1), false); step!(app)
+        @test !state.line_numbers && step!(app)
+        rows = length(shown.shown)
+        use_slider!(window, ID(7, 5), 2.0); step!(app); step!(app)
+        @test window.gui.style.line_spacing == 2.0 && length(shown.shown) < 0.75 * rows
+        use_slider!(window, ID(7, 5), 1.2); step!(app)
+    end
+
     @testset "input is reported" begin
         show!(:input)
         empty!(state.log)

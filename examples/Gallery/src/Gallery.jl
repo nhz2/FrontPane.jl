@@ -24,8 +24,36 @@ using StaticArrays: SA, SA_F32, SMatrix, SVector, @SMatrix, push
 
 include("cube.jl")
 
-const PAGES = (:widgets, :drawing, :input, :drop, :files, :window)
+const PAGES = (:widgets, :text, :drawing, :input, :drop, :files, :window)
 const FRUITS = (:apple, :pear, :plum)
+
+# What the text page starts with, to edit.
+const EDITED_TEXT = """
+    # Text of many lines, to edit.
+    function greet(names)
+        for name in names
+            println("Hello, ", name, "!")
+        end
+    end
+
+    A line that is too long for the width is wrapped onto as many rows as it takes, between its words, and the number of the line stays beside the first of them.
+
+    Select with the mouse or with Shift and the arrows. Tab indents the lines that are selected, and Ctrl+Z undoes.
+    """
+
+# A text of `lines` lines for the text page to show: long enough that laying
+# all of it out would be felt. Only what is in view is.
+function long_text(lines::Int)
+    io = IOBuffer()
+    for line in 1:lines
+        print(io, "Line ", line, " of ", lines, ':')
+        for _ in 1:line % 6
+            print(io, " the quick brown fox jumps over the lazy dog")
+        end
+        print(io, '\n')
+    end
+    return take!(io)
+end
 
 """
     State
@@ -48,6 +76,15 @@ Base.@kwdef mutable struct State
     row_clicked::Int = 0
     list_offset::Float64 = 0
     font_size::Int = 14
+    # The text page. A `TextArea` is a text with its caret, its scrolling and
+    # its undo history: the application keeps one for each text.
+    edited::TextArea = TextArea(EDITED_TEXT)
+    shown::TextArea = TextArea(long_text(200_000))
+    line_numbers::Bool = true
+    line_spacing::Float64 = 1.2
+    text_changes::Int = 0                   # frames in which the user changed the text to edit
+    text_edits::Int = 0                     # edits that were finished
+    added_lines::Int = 0
     # The drawing page.
     radius::Float64 = 12.0
     text_size::Float64 = 28.0
@@ -348,6 +385,43 @@ function input_page!(app::App, at)
             label!(window, row!(list), text)
         end
     end
+    return
+end
+
+function text_page!(app::App, at)
+    window, state = app.window, app.state
+    style = window.gui.style
+    height = row_height(window)
+    gap = 0.012
+
+    # Text to edit. What is typed goes into the `TextArea`; the result says
+    # whether it changed in this frame, and when an edit is finished.
+    rows = Rows(at.left, height; gap)
+    label!(window, row!(rows), "Text to edit. Tab indents, Ctrl+Z undoes."; color = style.dim_text)
+    state.line_numbers = checkbox!(window, ID(7, 1), row!(rows), "Line numbers", state.line_numbers)[]
+    # How high a row of text is belongs to the style, like the font size.
+    place, name = named(window, rows, "Line spacing")
+    state.line_spacing = slider!(window, ID(7, 5), place, state.line_spacing, (1.0, 2.0); name)[]
+    style.line_spacing = state.line_spacing
+    status, place = cut_bottom(rows.area, height; gap)
+    result = text_area!(window, ID(7, 2), place, state.edited; line_numbers = state.line_numbers,
+                        indent_with_tab = true, name = "Text to edit")
+    result[] && (state.text_changes += 1)
+    result.edit_done && (state.text_edits += 1)
+    label!(window, status, "$(length(state.edited.bytes)) bytes   $(state.text_changes) changes   " *
+                           "$(state.text_edits) edits done")
+
+    # Text to read and copy, and to add to. It is megabytes long, and costs
+    # no more than a page of it does.
+    rows = Rows(at.right, height; gap)
+    megabytes = round(length(state.shown.bytes) / 1e6; digits = 1)
+    label!(window, row!(rows), "Text to read and copy: $megabytes MB."; color = style.dim_text)
+    if button!(window, ID(7, 3), row!(rows), "Add a line at the end")
+        state.added_lines += 1
+        # While the end is in view, the view follows what is added.
+        append_text!(state.shown, "Added line $(state.added_lines)\n")
+    end
+    selectable_text!(window, ID(7, 4), rows.area, state.shown; line_numbers = state.line_numbers)
     return
 end
 
@@ -660,6 +734,7 @@ function step!(app::App)
     background!(window, at.panel)
     page = state.page
     page === :widgets ? widgets_page!(app, at) :
+    page === :text ? text_page!(app, at) :
     page === :drawing ? drawing_page!(app, at) :
     page === :input ? input_page!(app, at) :
     page === :drop ? drop_page!(app, at) :

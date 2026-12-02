@@ -28,6 +28,7 @@ using Colors: Colors, Colorant, Color, TransparentColor, RGB, RGBA, BGRA, HSV, G
 using Colors.FixedPointNumbers: Normed
 using FreeType: FreeType
 using SHA: sha256
+using StringViews: StringView
 # Whether this system's windows are X11 or Wayland ones: Linux and the BSDs,
 # but not macOS, which `Sys.isbsd()` counts as a BSD. Both use the system's
 # own libraries, which nothing loads until a window is opened.
@@ -46,7 +47,8 @@ export open_window, begin_drawing!, end_drawing!, Commands, begin_commands!, beg
        draw_tri!, poll_events!, wait_events!, should_close, should_close!, feed_button!,
        feed_text!, feed_composition!, feed_mouse_position!, feed_scroll!, feed_drag!, feed_drag_end!, feed_drop!, feed_file_dialog!, feed_close!, feed_visible!, feed_time!, sleep_until,
        feed_key!, feed_click!, feed_locked_motion!, feed_focus!, lock_mouse!, locked_motion,
-       use_button!, use_checkbox!, use_slider!, use_choice!, use_text_field!, use_color_picker!, use_scroll!,
+       use_button!, use_checkbox!, use_slider!, use_choice!, use_text_field!, use_text_area!, use_color_picker!,
+       use_scroll!,
        use_file_picker!,
        screenshot,
        set_cursor!, start_text_input!, stop_text_input!, get_clipboard, set_clipboard!,
@@ -56,6 +58,7 @@ export open_window, begin_drawing!, end_drawing!, Commands, begin_commands!, beg
        GPUBuffer, GPUPipeline, AbstractGPUTexture, GPUTexture, RenderTexture, write_buffer!, write_texture!, is_srgb, draw_pipeline!, @glsl_str, @glsl_file,
        Font, JULIAMONO, DEJAVU_SANS, font_metrics, draw_text!, measure_text, measure_ink, clear_atlas!, draw_rect!,
        ID, Style, WidgetResult, label!, button!, checkbox!, slider!, choice!, text_field!, selectable_label!,
+       TextArea, set_text!, append_text!, text_area!, selectable_text!,
        color_picker!, begin_scroll!, end_scroll!, scroll!, push_overlay!, pop_overlay!, drop_target!,
        file_picker!, FilePickerResult,
        background!, block_mouse!, over_gui, wants_mouse, wants_keyboard, hovered, pressed, shortcut_pressed, scrolled, dragged,
@@ -111,6 +114,8 @@ include("gui/widgets/slider.jl")
 include("gui/widgets/choice.jl")
 include("gui/widgets/text_field.jl")
 include("gui/widgets/selectable_label.jl")
+include("gui/text_area_state.jl")
+include("gui/widgets/text_area.jl")
 include("gui/widgets/color_picker.jl")
 include("gui/widgets/scroll.jl")
 include("gui/widgets/file_picker.jl")

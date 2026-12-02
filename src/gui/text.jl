@@ -3,8 +3,9 @@
 """
     draw_text!(window, text, x, y; size, color, font = window.gui.font) -> (width, height)
 
-Draw `text` on one line with its top-left corner at `(x, y)`, in pixels, and
-return the size it took up, the same as [`measure_text`](@ref).
+Draw `text`, a `String` or a `StringView`, on one line with its top-left
+corner at `(x, y)`, in pixels, and return the size it took up, the same as
+[`measure_text`](@ref).
 
 - `size`: the font size in pixels. For text that should look the same size on
   every display, multiply by `window.scale`.
@@ -34,7 +35,7 @@ atlas (see [`clear_atlas!`](@ref)).
 
 This must be called between `begin_drawing!` and `end_drawing!`.
 """
-function draw_text!(window::Window, text::String, x::Real, y::Real; size::Real,
+function draw_text!(window::Window, text::StringOrView, x::Real, y::Real; size::Real,
                     color::Colorant = RGBA{Float32}(1, 1, 1, 1), font::Font = window.gui.font)
     _check_drawing(window)
     atlas = window.gui.atlas

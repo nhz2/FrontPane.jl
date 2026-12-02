@@ -232,7 +232,7 @@ function _line_input!(window::Window, widget::ID, inner::PixelRect, text::String
                     gui.composing = filter(!iscntrl, event.text)
                     isempty(gui.composing) || (changed |= _delete_selection!(gui, characters))
                 end
-            elseif event.tag === EventTags.button && event.pressed && !_is_application_shortcut(event)
+            elseif event.tag === EventTags.button && event.pressed && !_is_application_shortcut(gui, index, event)
                 key = event.button
                 shift, words = _shift_held(event.buttons), _word_held(event.buttons)
                 from, to = minmax(gui.anchor, gui.caret)

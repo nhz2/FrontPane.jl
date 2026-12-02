@@ -127,7 +127,7 @@ end
 # Measuring and laying out text.
 
 """
-    measure_text(font::Font, text::String; size::Real) -> (width::Float64, height::Float64)
+    measure_text(font::Font, text::Union{String,StringView}; size::Real) -> (width::Float64, height::Float64)
 
 The size in pixels that `text` takes up when drawn with [`draw_text!`](@ref)
 in `font` at `size` pixels: the width is how far the pen moves, and the
@@ -139,13 +139,13 @@ Text is laid out on one line. Line breaks are laid out as spaces.
 A tab moves to the next tab stop; they are four spaces apart,
 counted from the start of the text. Other control characters take no room.
 """
-function measure_text(font::Font, text::String; size::Real)
+function measure_text(font::Font, text::StringOrView; size::Real)
     width = layout_text(Returns(nothing), Returns(nothing), font, text, font_size_key(size))
     return width, font_metrics(font, size).line_height
 end
 
 """
-    measure_ink(font::Font, text::String; size::Real) -> PixelRect
+    measure_ink(font::Font, text::Union{String,StringView}; size::Real) -> PixelRect
 
 The rectangle the glyphs of `text` cover when drawn with [`draw_text!`](@ref)
 in `font` at `size` pixels, relative to the text's top-left corner: drawn at
@@ -159,7 +159,7 @@ gives `PixelRect(0, 0, 0, 0)`.
 Use it to center text by how it looks rather than by its line, or to fit a
 frame tightly around it. All four values are whole pixels.
 """
-function measure_ink(font::Font, text::String; size::Real)
+function measure_ink(font::Font, text::StringOrView; size::Real)
     left = top = typemax(Int)
     right = bottom = typemin(Int)
     ascent = Int(font_metrics(font, size).ascent)
@@ -173,8 +173,8 @@ function measure_ink(font::Font, text::String; size::Real)
 end
 
 """
-    layout_text(place, font::Font, text::String, size_key::Int32) -> width::Float64
-    layout_text(place, pen_at, font::Font, text::String, size_key::Int32) -> width::Float64
+    layout_text(place, font::Font, text::Union{String,StringView}, size_key::Int32) -> width::Float64
+    layout_text(place, pen_at, font::Font, text::Union{String,StringView}, size_key::Int32) -> width::Float64
 
 Lay out `text` on one line in `font` at `size_key` (see `font_size_key`),
 calling `place(face::Int, glyph::UInt32, x::Int, y::Int, width::Int, height::Int)`
@@ -205,11 +205,11 @@ pixels wherever it is drawn.
 Measuring, drawing and the caret positions of text fields all come from the
 same layout, so they agree to the pixel.
 """
-layout_text(place::F, font::Font, text::String, size_key::Int32) where {F} =
+layout_text(place::F, font::Font, text::StringOrView, size_key::Int32) where {F} =
     layout_text(place, Returns(nothing), font, text, size_key)
 
 """
-    text_pens!(pens::Vector{Float64}, font::Font, text::String, size_key::Int32) -> pens
+    text_pens!(pens::Vector{Float64}, font::Font, text::Union{String,StringView}, size_key::Int32) -> pens
 
 Replace the contents of `pens` with where the pen is before each character of
 `text`, and then where it ends, as [`layout_text`](@ref) lays `text` out:
@@ -221,13 +221,13 @@ a combining mark, a control character, or the line feed of a `"\\r\\n"`. A
 letter's position is after any kerning with the letter before it, so it is
 the left of the letter, and a control character's is before that kerning.
 """
-function text_pens!(pens::Vector{Float64}, font::Font, text::String, size_key::Int32)
+function text_pens!(pens::Vector{Float64}, font::Font, text::StringOrView, size_key::Int32)
     empty!(pens)
     width = layout_text(Returns(nothing), pen -> push!(pens, pen), font, text, size_key)
     return push!(pens, width)
 end
 
-function layout_text(place::F, pen_at::G, font::Font, text::String, size_key::Int32) where {F,G}
+function layout_text(place::F, pen_at::G, font::Font, text::StringOrView, size_key::Int32) where {F,G}
     key = Int64(size_key)
     pen = 0
     tab = 0                            # the distance between tab stops, once needed
