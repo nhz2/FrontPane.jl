@@ -58,6 +58,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - A combining mark that has a width of its own, as in JuliaMono, and that
   does not attach to the character before it, a quotation mark for one, is
   drawn on that character, where it was drawn on the one after it.
+- Laying out text takes a half to a third of the time it took, so measuring
+  it, drawing it and wrapping it do. What is laid out is the same.
 - `draw_text!` no longer renders or draws a glyph that cannot be seen,
   because it is outside the window or the clip. The whole line is still
   laid out, and the size returned is the same.

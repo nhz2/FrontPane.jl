@@ -133,6 +133,9 @@ struct FontFace
     line_gap::Int32
     glyph_count::Int32
     charmap::CharMap
+    low_glyphs::Vector{UInt32}  # the glyphs of the first characters of Unicode, by character, as
+                                # `charmap` has them: most text is of these, and reading one is
+                                # faster than finding it (see `_glyph_of`)
     advances::Vector{UInt16}    # by glyph; glyphs past the end have the last one
     boxes::Vector{NTuple{4,Int32}}  # by glyph: (left, bottom, right, top) of the control box of
                                     # its outline (see `_outline_boxes`), all zeros for a glyph
@@ -147,6 +150,11 @@ struct FontFace
     lookups::Vector{PositioningLookup}      # the 'GPOS' lookups of kerning and marks
     script_lookups::Vector{Vector{Int32}}   # by `SCRIPT_DEFAULT` and the other scripts: the
                                             # indices in `lookups` of those it uses, in order
+    kern_lookups::Vector{Vector{Int32}}     # by script: those of `script_lookups` that kern
+    mark_lookups::Vector{Dict{UInt32,Vector{Int32}}}    # by script, and then by mark: those of
+                                            # `script_lookups` that can place the mark, in order
+                                            # (see `_mark_lookups`); a font can have a hundred
+                                            # lookups for marks, of which a mark is in a few
 end
 
 # See the docstring in api.jl.

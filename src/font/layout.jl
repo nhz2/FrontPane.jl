@@ -6,23 +6,34 @@
 # symbols, numbers and combining marks. They stay in the face of the text
 # around them. Private-use characters mean whatever each font makes them
 # mean, so they follow the order of the faces instead.
-function _neutral(character::Char)
+_neutral(character::Char) = _neutral(character, isletter(character))
+function _neutral(character::Char, letter::Bool)        # `letter`: whether it is a letter
+    letter && return false
     code = UInt32(character)
-    private = 0xe000 <= code <= 0xf8ff || code >= 0xf0000
-    return !isletter(character) && !private
+    return !(0xe000 <= code <= 0xf8ff || code >= 0xf0000)
+end
+
+# Whether `character` is a letter, as `isletter` has it. Most text is ASCII,
+# which need not be looked up. What is not a character is not a letter:
+# `isletter` throws for some of it.
+function _is_letter(character::Char)
+    isascii(character) && return 'a' <= character <= 'z' || 'A' <= character <= 'Z'
+    return isvalid(character) && isletter(character)
 end
 
 # The face (its number in `font.faces`) and glyph that draw `character`, when
 # the text before it is in face `current` (0 for none).
-function _choose_glyph(font::Font, current::Int, character::Char)
+_choose_glyph(font::Font, current::Int, character::Char) =
+    _choose_glyph(font, current, character, _is_letter(character))
+function _choose_glyph(font::Font, current::Int, character::Char, letter::Bool)
     isvalid(character) || return 1, UInt32(0)
     code = UInt32(character)
-    if current != 0 && _neutral(character)
-        glyph = _glyph_index(font.faces[current].charmap, code)
+    if current != 0 && _neutral(character, letter)
+        glyph = _glyph_of(font.faces[current], code)
         glyph == 0 || return current, glyph
     end
     for (number, face) in enumerate(font.faces)
-        glyph = _glyph_index(face.charmap, code)
+        glyph = _glyph_of(face, code)
         glyph == 0 || return number, glyph
     end
     return 1, UInt32(0)                 # the first face's "missing glyph"
@@ -64,7 +75,20 @@ end
 # A distance of `value / unit` pixels as a whole number of them. It is
 # rounded up, since letters that are a little too far apart read better than
 # ones that touch, unless it is less than a tenth of a pixel over.
-_whole_pixels(value::Integer, unit::Integer) = cld(value - unit ÷ 10, unit)
+#
+# Dividing integers is slow, and this is done for every character. Dividing
+# them as floating point numbers and rounding up is the same number as long
+# as it is exact, which it is at the sizes of fonts: the quotient is then
+# either a whole number, or further from one than rounding moves it.
+function _whole_pixels(value::Integer, unit::Integer)
+    over = Int64(value) - Int64(unit) ÷ 10
+    (unit > 0 && -EXACT_PIXELS < over < EXACT_PIXELS) || return cld(over, Int64(unit))
+    return unsafe_trunc(Int64, ceil(Float64(over) / Float64(unit)))
+end
+
+# Below this, with a unit that is far below it too, `_whole_pixels` is exact
+# in floating point. Text is thousands of times smaller.
+const EXACT_PIXELS = Int64(2)^50
 
 # A distance of `value / unit` pixels as the nearest whole number of them.
 _nearest_pixels(value::Integer, unit::Integer) = fld(2 * value + unit, 2 * unit)

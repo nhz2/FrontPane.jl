@@ -28,8 +28,9 @@ const SCRIPT_TAGS = ("DFLT", "latn", "grek", "cyrl")
 # The script of `character`, or 0 if it has none of its own and takes that of
 # the text before it. Only letters have one: Latin, Greek and Cyrillic ones
 # theirs, and all others the default.
-function _script(character::Char)
-    isletter(character) || return 0
+_script(character::Char) = _script(character, isletter(character))
+function _script(character::Char, letter::Bool)         # `letter`: whether it is a letter
+    letter || return 0
     code = UInt32(character)
     (code < 0x370 || 0x1d00 <= code <= 0x1eff || 0x2c60 <= code <= 0x2c7f || 0xa720 <= code <= 0xa7ff ||
      0xab30 <= code <= 0xab6f || 0xff21 <= code <= 0xff5a) && return SCRIPT_LATIN
@@ -59,21 +60,59 @@ _glyph_class(classes::Vector{<:Unsigned}, glyph::UInt32) = glyph < length(classe
 
 _is_mark(face::FontFace, glyph::UInt32) = _glyph_class(face.glyph_classes, glyph) == MARK_CLASS
 
+# The lookup flags that make a lookup pass over glyphs: those that
+# `_passes_over` reads.
+const PASSING_FLAGS = 0xff1e
+
 # Whether `lookup` passes over `glyph` as if it were not there, by the
 # glyph's classes in 'GDEF' and the lookup's flags.
-function _passes_over(face::FontFace, lookup::PositioningLookup, glyph::UInt32)
+_passes_over(face::FontFace, lookup::PositioningLookup, glyph::UInt32) =
+    _passes_over(face.glyph_classes, face.mark_classes, face.mark_sets, lookup, glyph)
+function _passes_over(glyph_classes::Vector{UInt8}, mark_classes::Vector{UInt8}, mark_sets::Vector{Coverage},
+                      lookup::PositioningLookup, glyph::UInt32)
     flags = lookup.flags
-    class = _glyph_class(face.glyph_classes, glyph)
+    class = _glyph_class(glyph_classes, glyph)
     class == 1 && return flags & 0x0002 != 0           # IgnoreBaseGlyphs
     class == 2 && return flags & 0x0004 != 0           # IgnoreLigatures
     class == MARK_CLASS || return false
     flags & 0x0008 != 0 && return true                 # IgnoreMarks
     if flags & 0x0010 != 0                             # UseMarkFilteringSet: only the marks in it
         set = Int(lookup.mark_set)
-        return !(0 <= set < length(face.mark_sets) && _coverage_index(face.mark_sets[set + 1], glyph) >= 0)
+        return !(0 <= set < length(mark_sets) && _coverage_index(mark_sets[set + 1], glyph) >= 0)
     end
     type = Int(flags >> 8)                             # MarkAttachmentType: only the marks of that class
-    return type != 0 && _glyph_class(face.mark_classes, glyph) != type
+    return type != 0 && _glyph_class(mark_classes, glyph) != type
+end
+
+# For each script, the lookups of `script_lookups` that can place each mark,
+# in order: the mark attachment lookups that do not pass over it and that
+# have it among the marks of a subtable. The others do nothing to it, so
+# `_attach_mark` goes through these alone. Scripts that use the same lookups
+# share what is found.
+function _mark_lookups(glyph_classes::Vector{UInt8}, mark_classes::Vector{UInt8}, mark_sets::Vector{Coverage},
+                       lookups::Vector{PositioningLookup}, script_lookups::Vector{Vector{Int32}})
+    found = Dict{UInt32,Vector{Int32}}[]
+    for (n, indices) in enumerate(script_lookups)
+        same = findfirst(==(indices), view(script_lookups, 1:n - 1))
+        if same !== nothing
+            push!(found, found[same])
+            continue
+        end
+        by_mark = Dict{UInt32,Vector{Int32}}()
+        for i in indices
+            lookup = lookups[i]
+            lookup.type in (4, 5, 6) || continue
+            for subtable in lookup.marks, (first, last) in zip(subtable.marks.starts, subtable.marks.stops)
+                for mark in UInt32(first):UInt32(last)
+                    _passes_over(glyph_classes, mark_classes, mark_sets, lookup, mark) && continue
+                    list = get!(() -> Int32[], by_mark, mark)
+                    (isempty(list) || list[end] != i) && push!(list, i)
+                end
+            end
+        end
+        push!(found, by_mark)
+    end
+    return found
 end
 
 # The glyph that `lookup` sees before the one being placed, which follows the
@@ -114,20 +153,30 @@ end
 # the glyph. A pair whose first glyph is a mark moves nothing, as marks take
 # no room. A script without kerning in 'GPOS' uses the 'kern' table, whose
 # pairs marks break.
-function _kerning(face::FontFace, script::Int, letter::UInt32, recent::RecentMarks, glyph::UInt32)
+@inline function _kerning(face::FontFace, script::Int, letter::UInt32, recent::RecentMarks, glyph::UInt32)
     if !face.gpos_kerning[script]
         recent.count == 0 || return 0
         return Int(get(face.kerning, _kern_key(letter, glyph), Int32(0)))
     end
     total = 0
-    for i in face.script_lookups[script]
+    for i in face.kern_lookups[script]
         lookup = face.lookups[i]
-        lookup.type == 2 || continue
-        (_passes_over(face, lookup, glyph) || _glyph_before(face, lookup, letter, recent) != 0) && continue
+        if lookup.flags & PASSING_FLAGS == 0
+            # It passes over no glyph, as most do: it sees the letter right
+            # before the glyph unless a mark is between them.
+            recent.count == 0 || continue
+        elseif _passes_over(face, lookup, glyph) || _glyph_before(face, lookup, letter, recent) != 0
+            continue
+        end
         total += _pair_value(lookup, letter, glyph)
     end
     return total
 end
+
+# Whether `face` has any kerning for text of `script`. Many faces have none,
+# those whose characters are all one width among them, and `layout_text`
+# then asks for none.
+_has_kerning(face::FontFace, script::Int) = face.gpos_kerning[script] || !isempty(face.kerning)
 
 # Where the first subtable among `subtables` that attaches `mark` to `base`
 # puts it: whether one does, and the offset of the mark's origin from the
@@ -157,10 +206,10 @@ end
 # right before it.
 function _attach_mark(face::FontFace, script::Int, letter::UInt32, recent::RecentMarks, mark::UInt32)
     found, x, y = false, 0, 0
-    for i in face.script_lookups[script]
+    placing = get(face.mark_lookups[script], mark, nothing)     # the lookups that can place it
+    placing === nothing && return found, x, y
+    for i in placing
         lookup = face.lookups[i]
-        lookup.type in (4, 5, 6) || continue
-        _passes_over(face, lookup, mark) && continue
         if lookup.type != 6
             attached, dx, dy = _attachment(lookup.marks, letter, mark)
             attached && ((found, x, y) = (true, dx, dy))

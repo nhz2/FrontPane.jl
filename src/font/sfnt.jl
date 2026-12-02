@@ -62,6 +62,19 @@ _required(tables::Dict{String,SfntTable}, tag::String) =
 # ---------------------------------------------------------------------------
 # The character map.
 
+# Characters below this are in `FontFace.low_glyphs`: Latin, Greek and
+# Cyrillic, with the combining marks between them.
+const LOW_CODES = 0x0530
+
+_low_glyphs(map::CharMap) = [_glyph_index(map, code) for code in UInt32(0):UInt32(LOW_CODES - 1)]
+
+# The glyph of the character `code` in `face`, or 0 if it has none.
+function _glyph_of(face::FontFace, code::UInt32)
+    low = face.low_glyphs
+    code < length(low) && return @inbounds low[code + 1]
+    return _glyph_index(face.charmap, code)
+end
+
 function _glyph_index(map::CharMap, code::UInt32)
     i = searchsortedlast(map.starts, code)
     (i == 0 || code > @inbounds map.stops[i]) && return UInt32(0)
@@ -268,7 +281,10 @@ function FontFace(data::Vector{UInt8}, index::Int)
     gpos_kerning, glyph_classes, mark_classes, mark_sets, lookups, script_lookups = _read_positioning(tables, Int(glyph_count))
     # The outlines are read by FreeType, which reads them as it renders them.
     boxes = _outline_boxes(data, index, glyph_count)
+    kern_lookups = [filter(i -> lookups[i].type == 2, indices) for indices in script_lookups]
+    mark_lookups = _mark_lookups(glyph_classes, mark_classes, mark_sets, lookups, script_lookups)
     return FontFace(data, Int32(index), _face_id(data, index), family, style, units_per_em,
-                    ascender, descender, line_gap, glyph_count, charmap, advances, boxes, kerning,
-                    gpos_kerning, glyph_classes, mark_classes, mark_sets, lookups, script_lookups)
+                    ascender, descender, line_gap, glyph_count, charmap, _low_glyphs(charmap), advances, boxes,
+                    kerning, gpos_kerning, glyph_classes, mark_classes, mark_sets, lookups, script_lookups,
+                    kern_lookups, mark_lookups)
 end

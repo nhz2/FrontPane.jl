@@ -268,34 +268,41 @@ function layout_text(place::F, pen_at::G, font::Font, text::StringOrView, size_k
     recent = NO_MARKS                   # the marks placed after it
     after_return = false                # whether the character before was '\r'
     for character in text
-        if character == '\n' && after_return       # the rest of "\r\n"
+        # Most text is the ASCII that is printed, which is none of what is
+        # looked for first.
+        if !(' ' <= character <= '~')
+            if character == '\n' && after_return       # the rest of "\r\n"
+                after_return = false
+                pen_at(pen, true)
+                continue
+            end
+            after_return = character == '\r'
+            if islinebreak(character)
+                character = ' '
+            elseif character == '\t'
+                pen_at(pen, false)
+                tab == 0 && (tab = _tab_stop(font, key))
+                pen = (fld(pen, tab) + 1) * tab
+                previous = UInt32(0)
+                continue
+            elseif isvalid(character) && iscntrl(character)
+                # Invisible, and the letters on either side are still kerned.
+                pen_at(pen, false)
+                continue
+            end
+        else
             after_return = false
-            pen_at(pen, true)
-            continue
         end
-        after_return = character == '\r'
-        if islinebreak(character)
-            character = ' '
-        elseif character == '\t'
-            pen_at(pen, false)
-            tab == 0 && (tab = _tab_stop(font, key))
-            pen = (fld(pen, tab) + 1) * tab
-            previous = UInt32(0)
-            continue
-        elseif isvalid(character) && iscntrl(character)
-            # Invisible, and the letters on either side are still kerned.
-            pen_at(pen, false)
-            continue
-        end
-        number, glyph = _choose_glyph(font, current, character)
+        letter = _is_letter(character)
+        number, glyph = _choose_glyph(font, current, character, letter)
         face = font.faces[number]
         unit = _pixel_unit(face)
-        own_script = _script(character)
+        own_script = _script(character, letter)
         own_script == 0 || (script = own_script)
         after_letter = number == current && previous != 0 && glyph != 0
         # Kerning, rounded up like the advances to keep the pen on whole
         # pixels. It can be between a letter and a mark after it too.
-        if after_letter
+        if after_letter && _has_kerning(face, script)
             units = _kerning(face, script, previous, recent, glyph)
             if units != 0
                 pen += _whole_pixels(units * key, unit)
@@ -310,7 +317,7 @@ function layout_text(place::F, pen_at::G, font::Font, text::StringOrView, size_k
                 # dotted circle instead, which takes room as a letter does,
                 # if its face has one. After a space it is on the space.
                 pen_at(pen, false)
-                circle = _glyph_index(face.charmap, UInt32(DOTTED_CIRCLE))
+                circle = _glyph_of(face, UInt32(DOTTED_CIRCLE))
                 if circle != 0
                     _place_glyph(place, face, number, circle, pen, 0, 0, key)
                     letter_pen = pen

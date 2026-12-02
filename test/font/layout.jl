@@ -126,6 +126,13 @@ end
     pens(text) = FrontPane.text_pens!(Float64[9.0], font, text, key)
     m(text) = measure_text(font, text; size = 20)[1]
     @test pens("") == [0]
+    # Bytes that are not UTF-8 are laid out too, as missing glyphs: overlong
+    # forms, surrogates, bytes that start nothing.
+    for bytes in ([0xc0, 0x80, 0x61], [0xe0, 0x80, 0x80], [0xed, 0xa0, 0x80], [0xff, 0x61], [0xf4, 0x90, 0x80, 0x80])
+        text = String(copy(bytes))
+        @test length(pens(text)) == length(text) + 1 && pens(text)[end] == m(text) > 0
+    end
+    @test all(FrontPane._is_letter(c) == isletter(c) for c in Char(0):Char(0x3000))
     # One for every character, then the width.
     for text in ("Hello", "AVA", "a b", "a\tb\t", "x\r\ny", string("a\0b", Char(0x2028), 'c'))
         p = pens(text)
