@@ -555,7 +555,7 @@ end
         PICKER = ID(1)
         function frame(; picking::Bool = true)
             begin_drawing!(window)
-            picked = picking ? file_picker!(window, PICKER; folder = tempdir(), filters = ["Text" => ["*.txt"]]) : nothing
+            picked = picking ? open_file_dialog!(window, PICKER; folder = tempdir(), filters = ["Text" => ["*.txt"]]) : nothing
             end_drawing!(window)
             return picked
         end

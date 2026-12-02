@@ -26,16 +26,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   be a `StringView` from StringViews.jl as well as a `String`, so that a
   line of a longer text is drawn without copying it. StringViews is a new
   dependency.
-- `file_picker!`, a widget that asks the user for files: a file to open,
+- `open_file_dialog!`, which asks the user for files: a file to open,
   several, a folder, or where to save. While it is called it shows a panel
   over the window, onto which files or text naming them can be dropped and
   into which a path can be typed, and at the same time the system's own file
   dialog, where there is one: on Windows, on macOS, and on Linux through the
   XDG desktop portal. Nothing waits for the dialog: frames go on being drawn,
-  and not calling the widget closes it. It returns a `FilePickerResult`.
-- `use_file_picker!`, to make an open file picker return paths or a cancel
-  in a test, and `feed_file_dialog!`, to answer in the system dialog's place,
-  which is also how a file is chosen on a headless window.
+  and not calling it closes it. It returns a `FileDialogResult`. It is for
+  asking from a shortcut, a menu or the program.
+- `file_picker!`, a button that opens that file dialog when clicked and keeps
+  it open until it is answered, and, unless it is for saving, takes files
+  dropped on the button itself. It returns a `WidgetResult` of the paths.
+- `use_file_picker!` and `use_file_dialog!`, to make a file picker or an open
+  file dialog return paths or a cancel in a test, and `feed_file_dialog!`, to
+  answer in the system dialog's place, which is also how a file is chosen on
+  a headless window.
 - `EventTags.file_dialog`: the answer of the system's file dialog, as an
   event, so that a loop waiting in `wait_events!` wakes for it.
 

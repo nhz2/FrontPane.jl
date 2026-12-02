@@ -2813,7 +2813,7 @@ end
     close(window)
 end
 
-@testset "file picker" begin
+@testset "file dialog" begin
     window = headless(size = (400, 300))
     gui = window.gui
     PICKER, OTHER, UNDER = ID(1), ID(2), ID(3)
@@ -2827,7 +2827,7 @@ end
         gui_frame(window) do
             button!(window, UNDER, placed(window, 0, 0, 400, 300), "Under") && (clicks += 1)
             answer = ask()
-            picked = id === nothing ? nothing : file_picker!(window, id; options...)
+            picked = id === nothing ? nothing : open_file_dialog!(window, id; options...)
             return answer === nothing ? picked : answer
         end
     end
@@ -3071,7 +3071,7 @@ end
 
         # An answer that comes as the picker closes is not the next one's.
         frame()
-        use_file_picker!(window, PICKER, nothing)
+        use_file_dialog!(window, PICKER, nothing)
         @test gave_up(frame(ask = () -> (feed_file_dialog!(window, file); nothing)))
         @test still(frame())
         @test any(event -> event.tag === EventTags.file_dialog, window.frame_events)
@@ -3101,42 +3101,42 @@ end
         # Two in one frame are an error, but one after another has closed is not.
         frame()
         @test_throws "both open in the same frame" gui_frame(window) do
-            file_picker!(window, PICKER)
-            file_picker!(window, OTHER)
+            open_file_dialog!(window, PICKER)
+            open_file_dialog!(window, OTHER)
         end
         frame()
-        use_file_picker!(window, PICKER, file)
+        use_file_dialog!(window, PICKER, file)
         first, second = gui_frame(window) do
-            file_picker!(window, PICKER), file_picker!(window, OTHER)
+            open_file_dialog!(window, PICKER), open_file_dialog!(window, OTHER)
         end
         @test answered(first, [file]) && still(second) && gui.file_picker == OTHER && gui.focus == FIELD
         feed_text!(window, other)
         @test answered(enter!(OTHER), [other]) && closed()
         @test_throws ArgumentError gui_frame(window) do
-            file_picker!(window, PICKER)
-            file_picker!(window, PICKER)
+            open_file_dialog!(window, PICKER)
+            open_file_dialog!(window, PICKER)
         end
         frame(nothing)
     end
 
     @testset "using it" begin
-        @test_throws ArgumentError use_file_picker!(window, PICKER, file)   # it is not open
+        @test_throws ArgumentError use_file_dialog!(window, PICKER, file)   # it is not open
         frame()
-        use_file_picker!(window, PICKER, file)
+        use_file_dialog!(window, PICKER, file)
         @test answered(frame(), [file]) && closed()
         frame()
-        use_file_picker!(window, PICKER, ["anything", "at all"])            # as given, whatever is asked for
+        use_file_dialog!(window, PICKER, ["anything", "at all"])            # as given, whatever is asked for
         @test answered(frame(), ["anything", "at all"])
         frame()
-        use_file_picker!(window, PICKER, nothing)
+        use_file_dialog!(window, PICKER, nothing)
         @test gave_up(frame()) && closed()
         frame()
         use_button!(window, PICKER)
         @test_throws "use_button!" frame()
         frame(nothing)
         frame()
-        use_file_picker!(window, UNDER, file)
-        @test_throws "use_file_picker!" frame()
+        use_file_dialog!(window, UNDER, file)
+        @test_throws "use_file_dialog!" frame()
         frame(nothing)
     end
 
@@ -3148,7 +3148,7 @@ end
         feed_key!(window, Buttons.key_escape)
         picked = nothing
         @test gui_frame(window) do
-            picked = file_picker!(window, PICKER)
+            picked = open_file_dialog!(window, PICKER)
             pressed(window, Buttons.key_escape)
         end
         @test still(picked) && gui.file_picker == PICKER && waiting()
@@ -3164,7 +3164,7 @@ end
 
     @testset "closing the window" begin
         other_window = headless(size = (200, 100))
-        gui_frame(() -> file_picker!(other_window, PICKER), other_window)
+        gui_frame(() -> open_file_dialog!(other_window, PICKER), other_window)
         inbox = other_window.inbox
         @test other_window.gui.file_dialog !== nothing
         close(other_window)
@@ -3181,6 +3181,129 @@ end
         @test FrontPane._filter_extensions(["All" => ["*"], "Text" => ["*.txt"]]) == String[]
         @test FrontPane._filter_extensions(["Odd" => ["*.tar.gz"]]) == String[]
         @test FrontPane._filter_extensions(Pair{String,Vector{String}}[]) == String[]
+    end
+    close(window)
+end
+
+@testset "file picker" begin
+    window = headless(size = (400, 300))
+    gui = window.gui
+    PICKER = ID(1)
+    FIELD = FrontPane._FILE_PICKER_FIELD
+    dir = realpath(mktempdir())
+    file, other = joinpath(dir, "a.txt"), joinpath(dir, "b.txt")
+    write(file, "a"); write(other, "b")
+    # The button, unless not `drawn`, given the paths it last returned.
+    paths = String[]
+    function frame(; drawn = true, options...)
+        drawn || return gui_frame(() -> nothing, window)
+        picked = gui_frame(window) do
+            file_picker!(window, PICKER, placed(window, 20, 20, 120, 30), "Open…", paths; options...)
+        end
+        paths = picked[]
+        return picked
+    end
+    waiting() = @lock window.inbox.lock window.inbox.file_dialog != 0
+    closed() = gui.file_picker == FrontPane.NO_ID && gui.file_dialog === nothing && !waiting() &&
+               gui.popup == FrontPane.NO_ID
+    chose(picked, chosen) = picked.edit_done && !picked.in_edit && picked[] == chosen && closed()
+    asking(picked) = picked.in_edit && !picked.edit_done && gui.file_picker == PICKER && waiting()
+
+    @testset "click, choose, cancel" begin
+        picked = frame()
+        @test !picked.in_edit && !picked.edit_done && picked[] === paths && closed()
+        feed_click!(window, PICKER)
+        @test asking(frame()) && gui.focus == FIELD
+        @test asking(frame())                                 # until it is answered
+        feed_text!(window, file); frame()
+        feed_key!(window, Buttons.key_enter)
+        @test chose(frame(), [file])
+        @test !frame().edit_done
+        # Choosing the same again is done again, as a command would be.
+        feed_click!(window, PICKER); frame()
+        feed_file_dialog!(window, file)
+        @test chose(frame(), [file])
+        # Canceling leaves the paths as they were.
+        feed_click!(window, PICKER); frame()
+        feed_key!(window, Buttons.key_escape)
+        picked = frame()
+        @test !picked.edit_done && !picked.in_edit && picked[] == [file] && closed()
+        @test gui.focus == FrontPane.NO_ID                  # opened with the mouse
+        # Not drawing the button closes it.
+        feed_click!(window, PICKER); frame()
+        frame(drawn = false)
+        @test closed()
+        picked = frame()
+        @test !picked.edit_done && !picked.in_edit && picked[] == [file]
+    end
+
+    @testset "the keyboard" begin
+        feed_key!(window, Buttons.key_tab); frame()
+        @test gui.focus == PICKER
+        feed_key!(window, Buttons.key_enter)
+        @test asking(frame()) && gui.focus == FIELD
+        # Opened from the keyboard, it gives the focus back.
+        feed_key!(window, Buttons.key_escape); frame()
+        @test closed() && gui.focus == PICKER
+        frame()
+        @test gui.focus == PICKER
+        feed_key!(window, Buttons.key_space); frame()
+        feed_text!(window, other); frame()
+        feed_key!(window, Buttons.key_enter)
+        @test chose(frame(), [other]) && gui.focus == PICKER
+        feed_key!(window, Buttons.key_escape); frame()
+    end
+
+    @testset "dropped on the button" begin
+        # What is asked for is chosen, with no dialog.
+        feed_drop!(window, [file], PICKER)
+        @test chose(frame(), [file])
+        feed_drop!(window, [file, other], PICKER)
+        @test chose(frame(; multiple = true), [file, other])
+        feed_drop!(window, [dir], PICKER)
+        @test chose(frame(; folders = true), [dir])
+        # What is not opens the dialog, whose panel says why.
+        feed_drop!(window, [dir], PICKER)
+        @test asking(frame()) && paths == [dir]
+        frame()
+        @test occursin("is a folder", gui.file_picker_message) && gui.focus == FIELD
+        feed_drop!(window, [other], PICKER)                 # on the panel now
+        @test chose(frame(), [other])
+        feed_drop!(window, [file, other], PICKER)
+        @test asking(frame()); frame()
+        @test occursin("One file", gui.file_picker_message)
+        feed_key!(window, Buttons.key_escape); frame()
+        # A button for saving takes nothing: a file dropped on it would be
+        # one to replace. Its panel does take a drop.
+        frame(; save = true)
+        @test_throws "no drop target" feed_drop!(window, [file], PICKER)
+        feed_click!(window, PICKER)
+        @test asking(frame(; save = true))
+        feed_drop!(window, [dir], PICKER)
+        frame(; save = true)
+        @test occursin("add a file name", gui.file_picker_message)
+        feed_key!(window, Buttons.key_escape); frame(; save = true)
+        @test_throws "no drop target" feed_drop!(window, [file], PICKER)   # nor once it closes
+        frame()
+    end
+
+    @testset "using it" begin
+        use_file_picker!(window, PICKER, other)             # its dialog need not be open
+        @test chose(frame(), [other])
+        use_file_picker!(window, PICKER, nothing)           # nothing to cancel
+        picked = frame()
+        @test !picked.edit_done && picked[] == [other] && closed()
+        feed_click!(window, PICKER); frame()
+        use_file_picker!(window, PICKER, ["anything", "at all"])
+        @test chose(frame(), ["anything", "at all"])
+        feed_click!(window, PICKER); frame()
+        use_file_picker!(window, PICKER, nothing)
+        picked = frame()
+        @test !picked.edit_done && !picked.in_edit && picked[] == ["anything", "at all"] && closed()
+        use_file_dialog!(window, PICKER, file)
+        @test_throws "use_file_dialog!" frame()
+        frame()
+        @test_throws ArgumentError frame(; save = true, multiple = true)
     end
     close(window)
 end

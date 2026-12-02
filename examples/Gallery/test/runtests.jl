@@ -202,48 +202,72 @@ using Base.ScopedValues: @with
 
     @testset "choosing files" begin
         show!(:files)
-        picker = Gallery.FILE_PICKER
-        ask!() = (use_button!(window, ID(6, 6)); step!(app); step!(app))    # the frame it opens in
-        # The button opens the picker, which stays open until it is answered.
+        picker, shortcut = Gallery.FILE_PICKER, Gallery.SHORTCUT_DIALOG
+        ask!() = (feed_click!(window, picker); step!(app))      # the frame it opens in
+        open_one() = window.gui.file_picker                     # the file dialog that is open
+        # The button opens a file dialog, which stays open until it is answered.
         ask!()
-        @test state.picking && step!(app) && state.picking
+        @test open_one() == picker && step!(app) && open_one() == picker
         use_file_picker!(window, picker, @__FILE__); step!(app)
-        @test !state.picking && state.pick_answer === :chosen && state.picked == [@__FILE__]
-        @test state.pick_frames >= 3
+        @test open_one() == FrontPane.NO_ID && state.picked == [@__FILE__]
         # Several, when several are asked for.
         use_choice!(window, ID(6, 1), :files); step!(app)
         ask!()
         use_file_picker!(window, picker, [@__FILE__, "/no/such/file"]); step!(app)
-        @test !state.picking && state.picked == [@__FILE__, "/no/such/file"]
-        # What is dropped on it is chosen, if it is what is asked for.
+        @test open_one() == FrontPane.NO_ID && state.picked == [@__FILE__, "/no/such/file"]
+        # What is dropped on the button is chosen, if it is what is asked
+        # for, with no dialog; if not, the dialog opens and says why.
+        project = joinpath(dirname(@__DIR__), "Project.toml")
+        use_choice!(window, ID(6, 1), :file); step!(app)
+        feed_drop!(window, [project], picker); step!(app)
+        @test open_one() == FrontPane.NO_ID && state.picked == [project]
+        feed_drop!(window, [@__DIR__], picker); step!(app)
+        @test open_one() == picker && step!(app)
+        @test occursin("is a folder", window.gui.file_picker_message)
+        feed_drop!(window, [@__FILE__], picker); step!(app)     # on its panel now
+        @test open_one() == FrontPane.NO_ID && state.picked == [@__FILE__]
+        # So is what is dropped on the panel.
         use_choice!(window, ID(6, 1), :folder); step!(app)
         ask!()
         feed_drop!(window, [@__FILE__], picker); step!(app)
-        @test state.picking                             # a file is not a folder
+        @test open_one() == picker                              # a file is not a folder
         feed_drop!(window, [@__DIR__], picker); step!(app)
-        @test !state.picking && state.picked == [@__DIR__]
+        @test open_one() == FrontPane.NO_ID && state.picked == [@__DIR__]
         # Escape cancels it, and does not quit the gallery.
         ask!()
         feed_key!(window, Buttons.key_escape); step!(app)
-        @test !state.picking && state.pick_answer === :canceled && !should_close(window)
+        @test open_one() == FrontPane.NO_ID && !should_close(window)
         @test state.picked == [@__DIR__]                # what was chosen before stays
         # The system's file dialog answers too; closing it cancels.
         use_choice!(window, ID(6, 1), :save); use_text_field!(window, ID(6, 4), "saved.txt"); step!(app)
         ask!()
         feed_file_dialog!(window, nothing); step!(app)
-        @test !state.picking && state.pick_answer === :canceled
+        @test open_one() == FrontPane.NO_ID && state.picked == [@__DIR__]
         ask!()
         feed_file_dialog!(window, "/tmp/saved.txt"); step!(app)
-        @test !state.picking && state.pick_answer === :chosen && state.picked == ["/tmp/saved.txt"]
-        # Leaving the page closes it: it is open only while it is called.
-        ask!()
-        @test state.picking && window.gui.file_picker == picker
-        show!(:window)
-        @test window.gui.file_picker == FrontPane.NO_ID
-        show!(:files)
-        use_file_picker!(window, picker, nothing); step!(app)
-        @test !state.picking
+        @test open_one() == FrontPane.NO_ID && state.picked == ["/tmp/saved.txt"]
+        # Ctrl+O (Cmd+O on macOS) asks for one file to open, with no button,
+        # whatever the button asks for.
+        command = Sys.isapple() ? Buttons.key_left_super : Buttons.key_left_control
+        feed_key!(window, Buttons.key_o; holding = command); step!(app)
+        @test state.opening && open_one() == shortcut
+        options = window.gui.file_dialog.options
+        @test !options.save && !options.folders && !options.multiple && options.title == "Open a file"
+        feed_key!(window, Buttons.key_o; holding = command); step!(app)     # the dialog has the keyboard
+        @test state.opening && open_one() == shortcut
+        use_file_dialog!(window, shortcut, @__FILE__); step!(app)
+        @test !state.opening && open_one() == FrontPane.NO_ID && state.picked == [@__FILE__]
+        feed_key!(window, Buttons.key_o; holding = command); step!(app)
+        feed_key!(window, Buttons.key_escape); step!(app)
+        @test !state.opening && state.picked == [@__FILE__] && !should_close(window)
         use_choice!(window, ID(6, 1), :file); step!(app)
+        # Leaving the page closes it: it is open only while its button is drawn.
+        ask!()
+        @test open_one() == picker
+        show!(:window)
+        @test open_one() == FrontPane.NO_ID
+        show!(:files)
+        @test open_one() == FrontPane.NO_ID
     end
 
     @testset "the window" begin

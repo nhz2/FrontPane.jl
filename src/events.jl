@@ -342,9 +342,9 @@ type; `tag` says which kind it is and which other fields are meaningful.
 - `target::ID`: for `EventTags.drag` events, the drop target (see
   [`drop_target!`](@ref)) that what is dragged would be dropped on; for
   `EventTags.drop_text` and `EventTags.drop_paths` events, the one it was
-  dropped on; for `EventTags.file_dialog` events, the file picker (see
-  [`file_picker!`](@ref)) whose dialog it was. `FrontPane.NO_ID`, which no
-  widget has, for none and otherwise.
+  dropped on; for `EventTags.file_dialog` events, the file dialog (see
+  [`open_file_dialog!`](@ref) and [`file_picker!`](@ref)) it was for.
+  `FrontPane.NO_ID`, which no widget has, for none and otherwise.
 - `position::Tuple{Float64,Float64}`: for `EventTags.drag`, `EventTags.drop_text`
   and `EventTags.drop_paths` events, where in the window what is dragged is,
   or was dropped, in pixels like `mouse`; `NaN`s otherwise. It is not the
@@ -407,9 +407,9 @@ type; `tag` says which kind it is and which other fields are meaningful.
   `text`, which may be empty. A target that takes text but not paths gets
   dropped files as text too, their paths one per line, and a link as its URL.
 - `EventTags.file_dialog`: the user answered the system's file dialog that the
-  file picker `target` had open (see [`file_picker!`](@ref)): chose `paths`
-  in it, or, if that is empty, closed it without choosing. The file picker
-  returns the answer in the next frame; this event is what wakes a loop that
+  file dialog `target` had open (see [`open_file_dialog!`](@ref)): chose
+  `paths` in it, or, if that is empty, closed it without choosing. The file
+  dialog returns the answer in the next frame; this event is what wakes a loop that
   waits for events while the dialog is open.
 - `EventTags.close`: the user asked for the window to be closed. This also makes
   [`should_close`](@ref) return `true`. Nothing else happens unless the application

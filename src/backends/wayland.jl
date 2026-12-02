@@ -1094,9 +1094,9 @@ function _desktop_double_click(::WaylandBackend)
 end
 
 # The file dialog is the desktop portal's (see "The file dialog" in dbus.jl).
-_open_file_dialog!(::WaylandBackend, platform::Platform, handle::Ptr{Cvoid}, dialog::FileDialog) =
+_open_system_dialog!(::WaylandBackend, platform::Platform, handle::Ptr{Cvoid}, dialog::FileDialog) =
     _portal_open_file_dialog!(platform, handle, dialog)
-_close_file_dialog!(::WaylandBackend, ::Platform, dialog::FileDialog) = _portal_close_file_dialog!(dialog)
+_close_system_dialog!(::WaylandBackend, ::Platform, dialog::FileDialog) = _portal_close_file_dialog!(dialog)
 
 # The portal knows a window by the name the compositor gives it for other
 # programs (xdg-foreign). It is asked for once, and stands until the window

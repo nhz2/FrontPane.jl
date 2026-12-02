@@ -95,8 +95,8 @@ A window system. Each subtype has methods for:
   the task that opens a window calls it outside the platform, holding no
   lock, so that a desktop slow to answer holds up no other window. Optional:
   `nothing`, for what `_double_click` gives.
-- `_open_file_dialog!(backend, platform, handle, dialog)` and
-  `_close_file_dialog!(backend, platform, dialog)`: show the system's file
+- `_open_system_dialog!(backend, platform, handle, dialog)` and
+  `_close_system_dialog!(backend, platform, dialog)`: show the system's file
   dialog beside the window `handle`, and close it (see "File dialogs" below).
   Not platform code. Optional: by default they send the requests that
   `_show_file_dialog!(backend, handle, dialog)` and
@@ -126,20 +126,20 @@ const PUMP_INTERVAL = 0.004
 
 # --- File dialogs.
 #
-# A file picker (`file_picker!`) is an overlay in the window, and beside it,
+# A file dialog (`open_file_dialog!`) is a panel over the window, and beside it,
 # where the system has one, the system's own file dialog, in a window of its
 # own. Both are open at once and neither keeps the user from the other, so the
 # dialog is shown without waiting for it, and never as one that takes the
 # window's input away ("modal").
 #
-# `_open_file_dialog!` shows the dialog for a window and returns at once. When
+# `_open_system_dialog!` shows the dialog for a window and returns at once. When
 # the user answers, the backend calls `_answer_file_dialog!` (events.jl) with
 # what was chosen, as absolute paths, or with no paths if the dialog was
 # closed without choosing: the window gets an `EventTags.file_dialog` event.
 # A dialog that cannot be shown, or that ends in some other way, is simply
 # never answered, and the overlay is what there is.
 #
-# `_close_file_dialog!` closes a dialog that is still open. By then the window
+# `_close_system_dialog!` closes a dialog that is still open. By then the window
 # no longer waits for its answer, so whatever a backend still reports for it
 # is dropped: a backend need not tell a dialog it closed from one the user
 # did.
@@ -151,7 +151,7 @@ const PUMP_INTERVAL = 0.004
 # platform code. One whose dialog is somebody else's, as the desktop portal's
 # is on Linux, has methods for the first two instead.
 
-# What a file dialog is asked for: the keywords of `file_picker!`.
+# What a file dialog is asked for: the keywords of `open_file_dialog!`.
 struct FileDialogOptions
     save::Bool                  # choose where to save a file, rather than what to open
     folders::Bool               # choose folders, not files
@@ -406,9 +406,9 @@ end
 _set_mouse_lock!(::Backend, handle::Ptr{Cvoid}, inbox::Inbox, locked::Bool,
                  at::Tuple{Float64,Float64}) = nothing
 
-_open_file_dialog!(::Backend, platform::Platform, handle::Ptr{Cvoid}, dialog::FileDialog) =
+_open_system_dialog!(::Backend, platform::Platform, handle::Ptr{Cvoid}, dialog::FileDialog) =
     (_request(platform, :show_file_dialog; handle, dialog); nothing)
-_close_file_dialog!(::Backend, platform::Platform, dialog::FileDialog) =
+_close_system_dialog!(::Backend, platform::Platform, dialog::FileDialog) =
     (_request(platform, :hide_file_dialog; dialog); nothing)
 _show_file_dialog!(::Backend, handle::Ptr{Cvoid}, dialog::FileDialog) = nothing
 _hide_file_dialog!(::Backend, dialog::FileDialog) = nothing

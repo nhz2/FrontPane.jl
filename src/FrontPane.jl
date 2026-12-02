@@ -49,7 +49,7 @@ export open_window, begin_drawing!, end_drawing!, Commands, begin_commands!, beg
        feed_key!, feed_click!, feed_locked_motion!, feed_focus!, lock_mouse!, locked_motion,
        use_button!, use_checkbox!, use_slider!, use_choice!, use_text_field!, use_text_area!, use_color_picker!,
        use_scroll!,
-       use_file_picker!,
+       use_file_picker!, use_file_dialog!,
        screenshot,
        set_cursor!, start_text_input!, stop_text_input!, get_clipboard, set_clipboard!,
        get_clipboard_paths, set_clipboard_paths!,
@@ -60,7 +60,7 @@ export open_window, begin_drawing!, end_drawing!, Commands, begin_commands!, beg
        ID, Style, WidgetResult, label!, button!, checkbox!, slider!, choice!, text_field!, selectable_label!,
        TextArea, set_text!, append_text!, text_area!, selectable_text!,
        color_picker!, begin_scroll!, end_scroll!, scroll!, push_overlay!, pop_overlay!, drop_target!,
-       file_picker!, FilePickerResult,
+       file_picker!, open_file_dialog!, FileDialogResult,
        background!, block_mouse!, over_gui, wants_mouse, wants_keyboard, hovered, pressed, shortcut_pressed, scrolled, dragged,
        pixel_rect, relative_rect, text_box, ink_box,
        Rows, row!, inset, cut_top, cut_bottom, cut_left, cut_right, split_columns, split_rows

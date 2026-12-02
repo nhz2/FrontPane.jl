@@ -194,7 +194,7 @@ Every event is the same concrete `Event` type with a `tag`, an `EventTag`:
   `EventTags.drop_paths` — something is being dragged over the window from
   another program, or was dropped on it: see [Drag and drop](#drag-and-drop).
 - `EventTags.file_dialog` — the user answered the system's file dialog that a
-  file picker had open, with `event.paths`, or closed it, with none: see
+  file dialog had open, with `event.paths`, or closed it, with none: see
   [Choosing files](#choosing-files).
 
 Every event also carries `event.mouse`, the `(x, y)` of the mouse in pixels
@@ -315,7 +315,7 @@ end_drawing!(window)
 | `text_area!(window, id, rect, area; line_numbers, wrap, indent_with_tab, name)` | Text of many lines to edit: wrapped to the width, or scrolled sideways, with undo and, if wanted, line numbers. `area` is a `TextArea`, which the application keeps. See [Text of many lines](#text-of-many-lines). |
 | `selectable_text!(window, id, rect, area; line_numbers, wrap)` | The same without the editing: a log or a file to read, select and copy. |
 | `color_picker!(window, id, rect, color; name)` | A swatch that opens a popup with a color wheel (a ring of hues around a saturation/value square) and a hex field. |
-| `file_picker!(window, id; save, folders, multiple, ...)` | Asks for files: a panel over the window to drop them on or type a path into, and the system's file dialog beside it. See [Choosing files](#choosing-files). |
+| `file_picker!(window, id, rect, label, paths; save, folders, multiple, ...)` | A button that asks for files: a panel over the window to drop them on or type a path into, and the system's file dialog beside it. Files can be dropped on the button too, unless it is for saving. See [Choosing files](#choosing-files). |
 | `push_overlay!(window)` / `pop_overlay!(window)` | What is drawn between them goes over the rest of the frame, for the eye and the mouse: for popups, menus and tooltips. Overlays nest. |
 | `background!(window, rect)` | A rounded surface behind a group of widgets; the mouse on it belongs to the interface. |
 | `scroll!(window, id, area, offset) do rows ... end` | Content of any height, laid out in `rows`, with a bar to drag and the wheel to scroll it. Returns the new offset. `begin_scroll!` / `end_scroll!` do the same without a function. |
@@ -579,23 +579,42 @@ over one with `feed_drag!(window, id; paths = true)`.
 ## Choosing files
 
 `file_picker!` asks the user for a file to open, for several, for a folder,
-or for where to save. It is a widget like the others: it is open for as long
-as it is called, and returns in every frame.
+or for where to save. It is a button, with the label it is given, and
+returns a `WidgetResult` like the other widgets: its value is the paths it
+was given, or in the frame the user chose, what was chosen, which is then
+`edit_done` (even if the same files were chosen again). Clicking it opens a
+file dialog, which stays open, frame after frame, until it is answered or
+canceled; it is `in_edit` meanwhile. Files dropped on the button itself are
+chosen at once, if they are what is asked for; a button for saving takes no
+drops, as a file dropped on it would be one to replace.
 
 ```julia
-if state.opening                    # set by a button or a shortcut
-    picked = file_picker!(window, ID(FILES, 1); title = "Open an image",
-                          filters = ["Images" => ["*.png", "*.jpg"], "All files" => ["*"]])
-    picked.chosen && load_image!(state, only(picked.paths))
+label = isempty(state.image) ? "Choose an image…" : basename(only(state.image))
+state.image = file_picker!(window, ID(FILES, 1), rect, label, state.image;
+                           filters = ["Images" => ["*.png", "*.jpg"], "All files" => ["*"]])[]
+
+opened = file_picker!(window, ID(FILES, 2), rect2, "Open…", String[])  # a command: nothing kept
+opened.edit_done && load_scene!(state, only(opened[]))
+```
+
+What has no button to click, such as a shortcut or a menu, calls
+`open_file_dialog!`, which is the same dialog, open for as long as it is
+called:
+
+```julia
+shortcut_pressed(window, Buttons.key_o; command = true) && (state.opening = true)   # Ctrl+O
+if state.opening
+    picked = open_file_dialog!(window, ID(FILES, 3); title = "Open a scene")
+    picked.chosen && load_scene!(state, only(picked.paths))
     state.opening = picked.open     # false once something was chosen, or it was canceled
 end
 ```
 
-While it is open, the user has two ways to answer, and whichever comes first
-counts:
+While a file dialog is open, the user has two ways to answer, and whichever
+comes first counts:
 
-- **A panel over the window**, by default most of it (pass a `Rect` after the
-  ID for another place). Files dragged from other programs can be dropped on
+- **A panel over the window**, by default most of it (pass a `Rect` after
+  the ID of `open_file_dialog!` for another place). Files dragged from other programs can be dropped on
   it, as can text that names them; and it has a field to type or paste a path
   into, with Enter or a button to take it and Escape or a button to cancel.
   The rest of the window is dimmed and gets no input meanwhile.
@@ -606,12 +625,14 @@ counts:
 Nothing waits for the dialog. Frames go on being drawn while it is open, the
 window stays in use, and its answer comes as an `EventTags.file_dialog` event,
 which also wakes a loop sleeping in `wait_events!`. Stop calling
-`file_picker!` and both the panel and the dialog go away; so they do when the
-window is closed.
+`open_file_dialog!`, or drawing the `file_picker!` that opened it, and both
+the panel and the dialog go away; so they do when the window is closed. A
+window has one file dialog open at a time.
 
-The result is a `FilePickerResult`: `chosen` in the frame the user chose,
-with the absolute `paths`; `canceled` in the frame the user gave up; `open`
-in every other frame. Keywords say what is asked for: `save = true` for where
+`open_file_dialog!` returns a `FileDialogResult`: `chosen` in the frame the
+user chose, with the absolute `paths`; `canceled` in the frame the user gave
+up; `open` in every other frame. Keywords, the same for both, say what is
+asked for: `save = true` for where
 to save a file (the user is asked before an existing one is chosen),
 `folders = true`, `multiple = true`, a `title`, the `folder` to start in, the
 `name` to start with when saving, and `filters`, the kinds of file the dialog
@@ -621,13 +642,15 @@ not fit; filters are not a check, so look at what you get.
 
 On a headless window there is no dialog, and everything else works, which
 makes file choosing testable and usable without a screen:
-`use_file_picker!(window, id, path)` makes the open picker return a path (or
-several, or `nothing` to cancel); `feed_file_dialog!(window, path)` answers
-as the system's dialog would, event and all; and `feed_drop!(window, [path],
-id)` drops on the panel, whose drop target has the picker's ID.
+`use_file_picker!(window, id, path)` makes a file picker return a path (or
+several), and `use_file_dialog!(window, id, path)` an open
+`open_file_dialog!`, either of them canceling with `nothing`;
+`feed_file_dialog!(window, path)` answers as the system's dialog would, event
+and all; and `feed_drop!(window, [path], id)` drops on the panel, whose drop
+target has the ID it was opened with, or on a file picker's button.
 
-Like every widget, a file picker is compiled the first time it is called,
-which for this one is when the user first asks for a file, and takes about a
+Like every widget, the file dialog is compiled the first time it is opened,
+which is when the user first asks for a file, and takes about a
 second. An application that opens one on a headless window in its own
 `PrecompileTools` workload does not have that pause.
 
@@ -1053,7 +1076,8 @@ use_text_field!(window, TITLE, "Hello")
 use_text_area!(window, NOTES, "Dear all,\n")    # in place of the text there; Ctrl+Z brings it back
 use_color_picker!(window, COLOR, colorant"teal")
 use_scroll!(window, LIST, 0.3)                  # or `by = 0.05` from where it is
-use_file_picker!(window, FILES, "/data/scene.json")     # an open file picker; `nothing` cancels
+use_file_picker!(window, FILES, "/data/scene.json")     # `nothing` cancels its open dialog
+use_file_dialog!(window, OPENING, "/data/scene.json")   # an open `open_file_dialog!`
 step!(app)                                      # the application's frame
 ```
 
@@ -1061,7 +1085,7 @@ step!(app)                                      # the application's frame
 keyboard instead, and `feed_drop!(window, paths_or_text, id)` drops files or
 text on a drop target, as a user would from another program.
 `feed_file_dialog!(window, paths)` answers the system's file dialog for an
-open file picker, as a user would in that dialog.
+open file dialog, as a user would in that dialog.
 
 A few defaults of `open_window` can be set without passing a keyword through
 the application, with a scoped value. A keyword wins over a scoped value:
@@ -1136,5 +1160,5 @@ The one rule for applications: use a given window from one task at a time.
 On Linux, setting `FRONTPANE_BACKEND` to `wayland` or `x11` picks the backend
 instead of leaving it to the session. The file dialog on Linux is the XDG
 desktop portal's (`org.freedesktop.portal.FileChooser`), asked for over
-D-Bus with no library in between; without a portal, a file picker is its
+D-Bus with no library in between; without a portal, a file dialog is its
 panel alone.

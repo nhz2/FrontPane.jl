@@ -45,10 +45,10 @@ _in_popup(id::ID) = id.d == _POPUP
 struct Use
     kind::Symbol
     number::Float64             # a slider's value
-    flag::Bool                  # a checkbox's state; whether a file picker is given paths, rather than canceled
+    flag::Bool                  # a checkbox's state; whether a file dialog is given paths, rather than canceled
     text::String                # a text field's or text area's text, a choice's option (its `string`)
     color::RGB{Float32}         # a color picker's color
-    paths::Vector{String}       # a file picker's paths
+    paths::Vector{String}       # a file dialog's or file picker's paths
 end
 
 Use(kind::Symbol; number::Real = 0.0, flag::Bool = false, text::String = "",
@@ -282,17 +282,18 @@ Base.@kwdef mutable struct Gui
     popup_restore_focus::Bool = false   # opened from the keyboard: give the focus back on closing
     popup_state::PopupState = NoPopup() # what that widget keeps (see `PopupState`)
 
-    # The open file picker (see `widgets/file_picker.jl`): one at a time. It
-    # is an overlay that takes all input, as a popup does, and is open for as
-    # long as it is drawn. It goes through the popup's fields for that; what
-    # it keeps itself is here.
-    file_picker::ID = NO_ID             # the open file picker, or NO_ID
+    # The open file dialog's panel (see `widgets/file_picker.jl`): that of
+    # `open_file_dialog!`, or of a `file_picker!` whose button opened it; one
+    # at a time. It is an overlay that takes all input, as a popup does, and
+    # is open for as long as it is drawn. It goes through the popup's fields
+    # for that; what it keeps itself is here.
+    file_picker::ID = NO_ID             # the ID it was opened with, or NO_ID
     file_picker_seen::Bool = false      # ... and it was drawn this frame
     file_picker_text::String = ""       # what is typed in its field
     file_picker_message::String = ""    # what it says about a path it did not take
     file_picker_replacing::String = ""  # the existing file that Save asked about replacing, if it just did
     # The system's file dialog that is open with it, or that waits for an
-    # answer in its place on a headless window (see `_open_file_dialog!`).
+    # answer in its place on a headless window (see `_open_system_dialog!`).
     file_dialog::Union{Nothing,FileDialog} = nothing
 
     # What `use_*!` functions asked of widgets: for the next frame, and what
