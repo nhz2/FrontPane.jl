@@ -140,6 +140,23 @@ end
     @test p[2] < p[3] == p[4] < p[5]
     p = pens(string('e', Char(0x0301), 'e'))
     @test p[2] == p[3] == m("e")
+    # Which characters are part of the one before: a mark on a letter, and
+    # the line feed of a "\r\n".
+    joined(text) = (out = Bool[true]; FrontPane.text_pens!(Float64[], out, font, text, key); out)
+    @test joined("") == [] && joined("ab c") == [false, false, false, false]
+    @test joined("e\u0301\u0302e") == [false, true, true, false]
+    @test joined("x\r\ny\n") == [false, false, true, false, false]
+    # A mark with no letter before it is on a dotted circle, which takes room.
+    for text in ("\u0301e", "e\t\u0301e")
+        p = pens(text)
+        @test joined(text)[end - 1:end] == [false, false] && p[end] - p[end - 1] == m("e")
+        @test p[end - 1] - p[end - 2] == m("\u25cc") > 0
+    end
+    @test joined("e \u0301e") == [false, false, true, false]      # after a space it is on the space
+    @test joined("\u0301\u0302") == [false, true] && m("\u0301\u0302") == m("\u25cc")
+    glyphs = UInt32[]
+    FrontPane.layout_text((face, glyph, _...) -> push!(glyphs, glyph), font, "\u0301", key)
+    @test glyphs == [FrontPane._glyph_index(font.faces[1].charmap, UInt32(c)) for c in "\u25cc\u0301"]
     # Kerning: a letter's position is after it, a control character's before it.
     p = pens("A\x01V")
     @test p[2] == m("A") > p[3] == m("AV") - m("V")

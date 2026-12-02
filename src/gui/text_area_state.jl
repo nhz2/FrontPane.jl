@@ -183,6 +183,8 @@ Base.@kwdef mutable struct TextArea
     const shown::Vector{TextRow} = TextRow[]
     const digits::Vector{UInt8} = UInt8[]   # scratch: a line number
     const pens::Vector{Float64} = Float64[] # scratch: pen positions, for wrapping
+    const cluster_pens::Vector{Float64} = Float64[]     # scratch: the same, for finding clusters
+    const joined::Vector{Bool} = Bool[]     # scratch: the characters that are part of the one before
 
     # The undo history: the steps that can be undone, the last one last, and
     # those that were, which can be done again; and the bytes they hold.
@@ -692,8 +694,8 @@ end
 # `x`, in pixels from the start of the row.
 function _offset_in_row!(pens::Vector{Float64}, area::TextArea, from::Int, to::Int, x::Float64)
     text = _text_between(area.bytes, from, to)
-    text_pens!(pens, _wrapping_font(area), text, area.size_key)
-    return from + _bytes_of_characters(text, _nearest_boundary(pens, x))
+    text_pens!(pens, area.joined, _wrapping_font(area), text, area.size_key)
+    return from + _bytes_of_characters(text, _nearest_boundary(pens, area.joined, x))
 end
 
 # ---------------------------------------------------------------------------
@@ -962,30 +964,57 @@ end
 # ---------------------------------------------------------------------------
 # The caret.
 
-# The nearest offset to `offset` that the caret can be at: in the text, not
-# inside a character, and not between the two characters of a "\r\n".
-function _caret_offset(area::TextArea, offset::Int)
+# The offsets on either side of the cluster (see clusters.jl) that the byte
+# after `offset`, which is in the text, is in: the last that the caret can be
+# at that is not after `offset`, and the first that is.
+#
+# A piece is laid out by itself, so its clusters are found in it alone, in
+# time in proportion to its length and not to its line's. A line break is one
+# cluster. Until the text area is drawn there is no font to lay the text out
+# in, and every character is one.
+function _cluster_span(area::TextArea, offset::Int)
     bytes = area.bytes
-    offset = clamp(offset, 0, length(bytes))
-    offset < length(bytes) && (offset = thisind(_text_between(bytes, 0, length(bytes)), offset + 1) - 1)
-    0 < offset < length(bytes) && bytes[offset] == 0x0d && bytes[offset + 1] == 0x0a && (offset -= 1)
-    return offset
+    whole = _text_between(bytes, 0, length(bytes))
+    offset = thisind(whole, offset + 1) - 1
+    piece = _piece_at(area, offset)
+    from, to = _piece_start(area, piece), _piece_text_stop(area, piece)
+    offset >= to && return to, _piece_stop(area, piece)
+    font = area.font
+    font === nothing && return offset, nextind(whole, offset + 1) - 1
+    text = _text_between(bytes, from, to)
+    text_pens!(area.cluster_pens, area.joined, font, text, area.size_key)
+    lower, upper = _cluster_span(area.joined, length(_text_between(bytes, from, offset)))
+    return from + _bytes_of_characters(text, lower), from + _bytes_of_characters(text, upper)
 end
 
-# The offsets one character before and after `offset`; a "\r\n" is one.
-function _offset_before(area::TextArea, offset::Int)
+# The nearest offset to `offset` that the caret can be at: in the text, and
+# not inside a cluster, so not inside a character, between a letter and a
+# mark on it, or between the two characters of a "\r\n".
+function _caret_offset(area::TextArea, offset::Int)
+    offset = clamp(offset, 0, length(area.bytes))
+    return offset < length(area.bytes) ? first(_cluster_span(area, offset)) : offset
+end
+
+# The nearest offsets to `caret` and `anchor` that the caret can be at. They
+# are most often the same, and then the piece is laid out once.
+function _caret_offsets(area::TextArea, caret::Int, anchor::Int)
+    near = _caret_offset(area, caret)
+    return near, anchor == caret ? near : _caret_offset(area, anchor)
+end
+
+# The offsets one cluster before and after `offset`.
+_offset_before(area::TextArea, offset::Int) = offset <= 0 ? 0 : first(_cluster_span(area, offset - 1))
+_offset_after(area::TextArea, offset::Int) =
+    offset >= length(area.bytes) ? length(area.bytes) : last(_cluster_span(area, offset))
+
+# The offset one character before `offset`, which is what Backspace removes:
+# the last mark on a letter, not the letter too. A "\r\n" is one.
+function _character_before(area::TextArea, offset::Int)
     offset <= 0 && return 0
     bytes = area.bytes
     before = prevind(_text_between(bytes, 0, length(bytes)), offset + 1) - 1
     before > 0 && bytes[before + 1] == 0x0a && bytes[before] == 0x0d && (before -= 1)
     return before
-end
-function _offset_after(area::TextArea, offset::Int)
-    bytes = area.bytes
-    offset >= length(bytes) && return length(bytes)
-    after = nextind(_text_between(bytes, 0, length(bytes)), offset + 1) - 1
-    bytes[offset + 1] == 0x0d && after < length(bytes) && bytes[after + 1] == 0x0a && (after += 1)
-    return after
 end
 
 # The start of the word at or before `offset`, and the end of the word at or
@@ -1094,7 +1123,7 @@ function _edit!(area::TextArea, from::Int, to::Int, inserted::AbstractVector{UIn
     from == to && isempty(inserted) && return false
     caret_before, anchor_before = area.caret, area.anchor
     removed = _replace_bytes!(area, from, to, inserted)
-    area.caret, area.anchor = _caret_offset(area, caret), _caret_offset(area, anchor)
+    area.caret, area.anchor = _caret_offsets(area, caret, anchor)
     area.caret_ends_row = false
     area.goal_x = NaN
     area.reveal_caret = area.changed = true
@@ -1174,7 +1203,7 @@ function _redo!(area::TextArea)
 end
 
 function _after_history_step!(area::TextArea, caret::Int, anchor::Int)
-    area.caret, area.anchor = _caret_offset(area, caret), _caret_offset(area, anchor)
+    area.caret, area.anchor = _caret_offsets(area, caret, anchor)
     area.caret_ends_row = area.joins_typing = false
     area.goal_x = NaN
     area.reveal_caret = area.changed = true
@@ -1202,7 +1231,7 @@ function set_text!(area::TextArea, text::Union{String,Vector{UInt8}})
     area.bytes = text isa String ? Vector{UInt8}(text) : text
     _find_all_pieces!(area)
     _forget_history!(area)
-    area.caret, area.anchor = _caret_offset(area, area.caret), _caret_offset(area, area.anchor)
+    area.caret, area.anchor = _caret_offsets(area, area.caret, area.anchor)
     area.goal_x, area.composing = NaN, ""
     area.widest_seen = 0.0
     return area

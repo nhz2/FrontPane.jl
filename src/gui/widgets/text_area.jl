@@ -415,8 +415,8 @@ function _offset_at_point!(pens::Vector{Float64}, area::TextArea, x::Float64, y:
     row = shown[index]
     bytes, start, _, _ = _shown_piece!(area, row.piece)
     text = _text_between(bytes, start + row.from, start + row.to)
-    text_pens!(pens, _wrapping_font(area), text, area.size_key)
-    place = row.from + _bytes_of_characters(text, _nearest_boundary(pens, x - row.x))
+    text_pens!(pens, area.joined, _wrapping_font(area), text, area.size_key)
+    place = row.from + _bytes_of_characters(text, _nearest_boundary(pens, area.joined, x - row.x))
     ends_row = area.wraps && place == row.to && row.to > row.from &&
                (row.number < row.count || !_ends_line(area, row.piece))
     return _text_offset(area, row.piece, place), ends_row
@@ -442,10 +442,12 @@ function _insert_text!(area::TextArea, text::String; kind::Symbol = :other)
     return _edit!(area, from, to, codeunits(text); kind)
 end
 
-# Move the caret to `offset`, with the selection if `selecting`.
+# Move the caret to `offset`, with the selection if `selecting`: to the
+# nearest place to it that the caret can be at, unless it is known to be one
+# (`exact`), which saves finding the clusters around it.
 function _move_caret!(area::TextArea, offset::Int, selecting::Bool; ends_row::Bool = false,
-                      keeps_goal::Bool = false)
-    area.caret = _caret_offset(area, offset)
+                      keeps_goal::Bool = false, exact::Bool = false)
+    area.caret = exact ? offset : _caret_offset(area, offset)
     selecting || (area.anchor = area.caret)
     area.caret_ends_row = ends_row
     keeps_goal || (area.goal_x = NaN)
@@ -479,9 +481,14 @@ function _text_area_key!(window::Window, area::TextArea, event::Event, view_rows
     elseif (key === Buttons.key_left || key === Buttons.key_right) && !to_end
         # Without Shift, a selection collapses to its near end.
         left = key === Buttons.key_left
-        _move_caret!(area, !shift && selected ? (left ? from : to) :
-                     words ? (left ? _word_start_offset(area, area.caret) : _word_end_offset(area, area.caret)) :
-                     left ? _offset_before(area, area.caret) : _offset_after(area, area.caret), shift)
+        if !shift && selected
+            _move_caret!(area, left ? from : to, shift; exact = true)
+        elseif words
+            _move_caret!(area, left ? _word_start_offset(area, area.caret) : _word_end_offset(area, area.caret), shift)
+        else
+            _move_caret!(area, left ? _offset_before(area, area.caret) : _offset_after(area, area.caret), shift;
+                         exact = true)
+        end
     elseif key === Buttons.key_home || key === Buttons.key_end || key === Buttons.key_left ||
            key === Buttons.key_right
         # The ends of the row; with Ctrl, of the text.
@@ -509,7 +516,7 @@ function _text_area_key!(window::Window, area::TextArea, event::Event, view_rows
         if selected
             _edit!(area, from, to, _NO_BYTES)
         elseif area.caret > 0
-            start = words ? _word_start_offset(area, area.caret) : _offset_before(area, area.caret)
+            start = words ? _word_start_offset(area, area.caret) : _character_before(area, area.caret)
             _edit!(area, start, area.caret, _NO_BYTES; kind = words ? :other : :backspace)
         end
     elseif editable && key === Buttons.key_delete

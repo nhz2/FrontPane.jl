@@ -46,6 +46,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- The caret of a text field, a selectable label and a text area no longer
+  goes between a letter and the combining marks that are drawn on it. The
+  arrow keys, Delete and the mouse take the letter and its marks whole, so
+  selecting a letter with the mouse selects its marks too, and a word that
+  is double clicked includes them. Backspace still removes one character,
+  so the last mark of a letter before the letter.
+- A combining mark with nothing before it, as at the start of a text, is
+  drawn on a dotted circle and takes room, where it was drawn at the pen,
+  over the letter after it.
+- A combining mark that has a width of its own, as in JuliaMono, and that
+  does not attach to the character before it, a quotation mark for one, is
+  drawn on that character, where it was drawn on the one after it.
 - `draw_text!` no longer renders or draws a glyph that cannot be seen,
   because it is outside the window or the clip. The whole line is still
   laid out, and the size returned is the same.

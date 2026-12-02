@@ -633,6 +633,89 @@ end
     close(window)
 end
 
+@testset "text field: clusters" begin
+    # A letter with two combining marks on it is one place to the caret.
+    window = headless(size = (240, 200))
+    window.gui.double_click_time = 0
+    rect = placed(window, 20, 20, 200, 26)
+    text = Ref("aé̂b")
+    draw() = gui_frame(() -> (text[] = text_field!(window, ID(1), rect, text[])[]), window)
+    gui = window.gui
+    selected() = String(collect(text[])[min(gui.anchor, gui.caret) + 1:max(gui.anchor, gui.caret)])
+    function chord!(modifier, button)
+        feed_button!(window, modifier, true)
+        key!(window, button)
+        feed_button!(window, modifier, false)
+    end
+    draw()
+    click!(window, 210, 33)
+    draw()
+    key!(window, Buttons.key_home)
+    key!(window, Buttons.key_right)
+    draw()
+    @test gui.caret == 1
+    left = window.text_input.x                  # the left of the letter
+    chord!(Buttons.key_left_shift, Buttons.key_right)
+    draw()
+    @test gui.caret == 4 && selected() == "é̂"
+    right = window.text_input.x                 # ... and its right
+    @test right > left
+    key!(window, Buttons.key_right)              # to the end of the selection
+    key!(window, Buttons.key_left)
+    draw()
+    @test gui.caret == 1 && gui.anchor == 1
+
+    # The mouse: a click on the right half of the letter is after its marks,
+    # and dragging over the letter selects them with it.
+    click!(window, right - 1, 33)
+    draw()
+    @test gui.caret == 4 && gui.anchor == 4
+    press!(window, left + 1, 33)
+    draw()
+    feed_mouse_position!(window, right - 1, 33)
+    draw()
+    release!(window)
+    draw()
+    @test selected() == "é̂"
+    # A double click: the marks are of the word.
+    window.gui.double_click_time = 400_000_000
+    feed_time!(window, 1_000_000_000)
+    click!(window, right - 1, 33)
+    click!(window, right - 1, 33)
+    draw()
+    @test selected() == "aé̂b"
+    window.gui.double_click_time = 0
+
+    # Delete takes the letter with its marks; Backspace one mark at a time.
+    key!(window, Buttons.key_home)
+    key!(window, Buttons.key_right)
+    key!(window, Buttons.key_delete)
+    @test draw() == "ab"
+    text[] = "aé̂b"
+    key!(window, Buttons.key_right)
+    draw()
+    @test gui.caret == 4
+    key!(window, Buttons.key_backspace)
+    @test draw() == "aéb" && gui.caret == 3
+    key!(window, Buttons.key_backspace)
+    @test draw() == "aeb" && gui.caret == 2
+
+    # A "\r\n" is one place too. What the layout draws one after the other
+    # is not: the two characters of a flag.
+    text[] = "a\r\n🇫🇷"
+    key!(window, Buttons.key_home)
+    key!(window, Buttons.key_right; repeat = 1)
+    draw()
+    @test gui.caret == 3
+    key!(window, Buttons.key_right)
+    draw()
+    @test gui.caret == 4
+    key!(window, Buttons.key_left; repeat = 1)
+    draw()
+    @test gui.caret == 1
+    close(window)
+end
+
 @testset "selection and clipboard" begin
     window = headless(size = (240, 200))
     style = window.gui.style

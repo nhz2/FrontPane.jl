@@ -1293,3 +1293,71 @@ end
     @test text_of(t.area) == "abc def"
     close(window)
 end
+
+@testset "text area: clusters" begin
+    # A letter with two combining marks on it, five bytes, is one place to the caret.
+    t = area_test("aé̂b\r\nc")
+    area, window = t.area, t.window
+    shift = Buttons.key_left_shift
+    digit = parts_of(t).digit
+    click_at!(t, 0, 0)
+    keys!(t, Buttons.key_right; times = 2)
+    @test area.caret == 6
+    keys!(t, Buttons.key_left)
+    @test area.caret == 1
+    keys!(t, Buttons.key_right; holding = shift)
+    @test selected_of(area) == "é̂"
+    @test [FrontPane._caret_offset(area, offset) for offset in 0:9] == [0, 1, 1, 1, 1, 1, 6, 7, 7, 9]
+
+    # The mouse: a click on the right half of the letter is after its marks,
+    # and dragging over the letter selects them with it.
+    x, y = point_at(t, 0, 1)
+    click!(window, x + 0.3 * digit, y)
+    draw!(t)
+    @test area.caret == 6 && area.anchor == 6
+    press!(window, x - 0.3 * digit, y)
+    draw!(t)
+    feed_mouse_position!(window, x + 0.3 * digit, y)
+    draw!(t)
+    release!(window)
+    draw!(t)
+    @test selected_of(area) == "é̂"
+    # A double click: the marks are of the word.
+    window.gui.double_click_time = 400_000_000
+    feed_time!(window, 1_000_000_000)
+    click!(window, x, y)
+    click!(window, x, y)
+    draw!(t)
+    @test selected_of(area) == "aé̂b"
+    window.gui.double_click_time = 0
+    feed_time!(window, 3_000_000_000)
+
+    # Delete takes the letter with its marks; Backspace one mark at a time.
+    click_at!(t, 0, 1)
+    keys!(t, Buttons.key_delete)
+    @test text_of(area) == "ab\r\nc" && area.caret == 1
+    keys!(t, Buttons.key_z; holding = COMMAND)
+    @test text_of(area) == "aé̂b\r\nc"
+    click_at!(t, 0, 1)
+    keys!(t, Buttons.key_right)
+    keys!(t, Buttons.key_backspace)
+    @test text_of(area) == "aéb\r\nc" && area.caret == 4
+    keys!(t, Buttons.key_backspace)
+    @test text_of(area) == "aeb\r\nc" && area.caret == 2
+
+    # In a long line they are found in the piece they are in. What the
+    # layout draws one after the other is not one: the two characters of a flag.
+    set_text!(area, "x"^5000 * "é" * "y"^5000)
+    @test FrontPane._offset_after(area, 5000) == 5003 && FrontPane._offset_before(area, 5003) == 5000
+    @test FrontPane._caret_offset(area, 5001) == 5000 && FrontPane._offset_before(area, 10003) == 10002
+    set_text!(area, "\U1F1EB\U1F1F7")
+    @test FrontPane._offset_after(area, 0) == 4 && FrontPane._caret_offset(area, 2) == 0
+    # A mark with no letter before it has a place of its own.
+    set_text!(area, "\u0301a")
+    @test FrontPane._offset_after(area, 0) == 2 && FrontPane._caret_offset(area, 2) == 2
+    # A text area that was never drawn has no font: every character is one.
+    fresh = TextArea("e\u0301\r\nx")
+    @test FrontPane._offset_after(fresh, 0) == 1 && FrontPane._offset_after(fresh, 3) == 5
+    @test FrontPane._caret_offset(fresh, 4) == 3 && FrontPane._caret_offset(fresh, 2) == 1
+    close(window)
+end

@@ -195,8 +195,16 @@ Returns the width: where the pen ends, in pixels.
 Line breaks are laid out as spaces, as described for [`measure_text`](@ref).
 Spaces, tabs, other control characters and the line feed of a `"\\r\\n"`
 draw nothing, so `place` is not called for them. The second form also calls
-`pen_at(pen::Int)` once for every character, these included, in order, with
-where the pen is before it. This is what [`text_pens!`](@ref) uses.
+`pen_at(pen::Int, joined::Bool)` once for every character, these included, in
+order, with where the pen is before it, and whether the character is laid out
+as part of the one before it: a combining mark, which is drawn on its letter,
+or the line feed of a `"\\r\\n"`. This is what [`text_pens!`](@ref) uses.
+
+A combining mark with nothing before it, as at the start of the text or
+after a tab, is drawn on a dotted circle (U+25CC) of its face, which `place`
+is called for and which takes room as a letter does. The mark
+is then not joined to the character before it. If the face has no dotted
+circle the mark is drawn at the pen and takes no room.
 
 Glyphs are placed on whole pixels and each advances the pen by a whole number
 of them, so the same letters are evenly spaced and a string is the same
@@ -210,6 +218,7 @@ layout_text(place::F, font::Font, text::StringOrView, size_key::Int32) where {F}
 
 """
     text_pens!(pens::Vector{Float64}, font::Font, text::Union{String,StringView}, size_key::Int32) -> pens
+    text_pens!(pens::Vector{Float64}, joined::Vector{Bool}, font::Font, text, size_key::Int32) -> pens
 
 Replace the contents of `pens` with where the pen is before each character of
 `text`, and then where it ends, as [`layout_text`](@ref) lays `text` out:
@@ -217,15 +226,34 @@ Replace the contents of `pens` with where the pen is before each character of
 `pens[i + 1]` is where a caret after `i` characters goes.
 
 A character that takes no room has the same position as the one after it:
-a combining mark, a control character, or the line feed of a `"\\r\\n"`. A
+a combining mark on a letter, a control character, or the line feed of a
+`"\\r\\n"`. A
 letter's position is after any kerning with the letter before it, so it is
 the left of the letter, and a control character's is before that kerning.
+
+The second form also replaces the contents of `joined` with whether each
+character of `text` is laid out as part of the one before it, `length(text)`
+of them: a combining mark that `font` has, which is drawn on its letter, and
+the line feed of a `"\\r\\n"`. A caret has no place of its own before such a
+character, so a text field does not put it there. A mark that the font does
+not have, or one with nothing before it, is drawn by itself, and is not
+joined.
 """
 function text_pens!(pens::Vector{Float64}, font::Font, text::StringOrView, size_key::Int32)
     empty!(pens)
-    width = layout_text(Returns(nothing), pen -> push!(pens, pen), font, text, size_key)
+    width = layout_text(Returns(nothing), (pen, _) -> push!(pens, pen), font, text, size_key)
     return push!(pens, width)
 end
+function text_pens!(pens::Vector{Float64}, joined::Vector{Bool}, font::Font, text::StringOrView, size_key::Int32)
+    empty!(pens)
+    empty!(joined)
+    width = layout_text(Returns(nothing), (pen, joins) -> (push!(joined, joins); push!(pens, pen)), font, text,
+                        size_key)
+    return push!(pens, width)
+end
+
+# What a combining mark with no letter before it is drawn on.
+const DOTTED_CIRCLE = '\u25cc'
 
 function layout_text(place::F, pen_at::G, font::Font, text::StringOrView, size_key::Int32) where {F,G}
     key = Int64(size_key)
@@ -242,21 +270,21 @@ function layout_text(place::F, pen_at::G, font::Font, text::StringOrView, size_k
     for character in text
         if character == '\n' && after_return       # the rest of "\r\n"
             after_return = false
-            pen_at(pen)
+            pen_at(pen, true)
             continue
         end
         after_return = character == '\r'
         if islinebreak(character)
             character = ' '
         elseif character == '\t'
-            pen_at(pen)
+            pen_at(pen, false)
             tab == 0 && (tab = _tab_stop(font, key))
             pen = (fld(pen, tab) + 1) * tab
             previous = UInt32(0)
             continue
         elseif isvalid(character) && iscntrl(character)
             # Invisible, and the letters on either side are still kerned.
-            pen_at(pen)
+            pen_at(pen, false)
             continue
         end
         number, glyph = _choose_glyph(font, current, character)
@@ -275,26 +303,51 @@ function layout_text(place::F, pen_at::G, font::Font, text::StringOrView, size_k
             end
         end
         if glyph != 0 && _is_mark(face, glyph)
+            joined = previous != 0
+            if !joined
+                # A mark with nothing before it, as at the start of the
+                # text, would be drawn over the letter after it. It is on a
+                # dotted circle instead, which takes room as a letter does,
+                # if its face has one. After a space it is on the space.
+                pen_at(pen, false)
+                circle = _glyph_index(face.charmap, UInt32(DOTTED_CIRCLE))
+                if circle != 0
+                    _place_glyph(place, face, number, circle, pen, 0, 0, key)
+                    letter_pen = pen
+                    after = _advance_units(face, circle)
+                    pen += _advance(face, circle, key)
+                    current, previous, recent = number, circle, NO_MARKS
+                    after_letter = true
+                end
+            end
             # Marks take no room. One is drawn where it attaches, rounded to
             # whole pixels from the letter it is on, so that it is the same
             # pixels wherever the letter is.
-            dx = dy = 0
+            #
+            # One that does not attach is drawn at the pen, which is right
+            # for a mark that is made to be: one that moves the pen nowhere,
+            # and is drawn left of it. A mark that has a width of its own, as
+            # in a face whose characters are all one width, is drawn in
+            # that width, so it is moved back by it, onto the letter before
+            # it and not the one after.
+            dx = joined ? -_advance(face, glyph, key) : 0
+            dy = 0
             if after_letter
                 attached, x, y = _attach_mark(face, script, previous, recent, glyph)
                 if attached
                     dx = letter_pen + _nearest_pixels(x * key, unit) - pen
                     dy = _nearest_pixels(y * key, unit)
                 else
-                    x, y = after, 0
+                    x, y = after - _advance_units(face, glyph), 0
                 end
                 recent = _push_mark(recent, glyph, x, y)
             end
-            pen_at(pen)
+            joined && pen_at(pen, true)         # it is part of the letter it is drawn on
             _place_glyph(place, face, number, glyph, pen, dx, dy, key)
             current = number
             continue
         end
-        pen_at(pen)
+        pen_at(pen, false)
         _place_glyph(place, face, number, glyph, pen, 0, 0, key)
         letter_pen = pen
         after = _advance_units(face, glyph)

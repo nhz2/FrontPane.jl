@@ -2,18 +2,16 @@
 # and how it draws its text, are shared with `selectable_label!`, which is the
 # same line of text without the editing.
 
-_in_word(character::Char) = isletter(character) || isnumeric(character) || character == '_'
-
-# The pen position at caret position `caret`, and the caret position whose pen
-# position is nearest to `target`.
+# The pen position at caret position `caret`.
 _pen_at(positions::Vector{Float64}, caret::Int) =
     positions[clamp(caret, 0, length(positions) - 1) + 1]
-function _nearest_boundary(positions::Vector{Float64}, target::Real)
-    nearest = 1
-    for i in eachindex(positions)
-        abs(positions[i] - target) < abs(positions[nearest] - target) && (nearest = i)
-    end
-    return nearest - 1
+
+# The caret positions on either side of the cluster that the character after
+# `position` is in (see clusters.jl), in the line of text `characters`.
+function _cluster_span(gui::Gui, characters::Vector{Char}, position::Int)
+    # What is joined does not depend on the size of the text.
+    text_pens!(gui.positions, gui.joined, gui.font, String(characters), Int32(64))
+    return _cluster_span(gui.joined, position)
 end
 
 # The editing steps of a text field, on the characters of its text. The first
@@ -41,6 +39,7 @@ function _insert_text!(gui::Gui, characters::Vector{Char}, text::String)
 end
 function _move_caret!(gui::Gui, characters::Vector{Char}, to::Int, selecting::Bool)
     gui.caret = clamp(to, 0, length(characters))
+    0 < gui.caret < length(characters) && (gui.caret = first(_cluster_span(gui, characters, gui.caret)))
     selecting || (gui.anchor = gui.caret)
     return
 end
@@ -91,6 +90,9 @@ all of its text. Then:
 - Typing inserts at the caret, replacing what is selected.
 - Left, Right, Home and End move the caret; with Shift they select. With
   Ctrl (Option on macOS), Left, Right, Backspace and Delete work on whole words.
+- A letter with combining marks on it is one place to the caret: the caret
+  goes before or after all of it, and so do a selection and Delete.
+  Backspace takes one mark at a time.
 - Dragging the mouse selects, a double click selects a word and a triple
   click everything.
 - Ctrl+A selects everything, and Ctrl+C, Ctrl+X and Ctrl+V copy, cut and
@@ -189,9 +191,9 @@ function _line_input!(window::Window, widget::ID, inner::PixelRect, text::String
         dragging = focused && gui.dragging_text && _left_down_on_during_frame(gui, widget)
         if (pressed || dragging) && !isnan(x)
             # The character boundary nearest to the mouse.
-            stops = text_pens!(gui.positions, window.gui.font, text, font_size_key(size))
+            stops = text_pens!(gui.positions, gui.joined, gui.font, text, font_size_key(size))
             shift = _align_shift(last(stops), inner.width, align)
-            nearest = _nearest_boundary(stops, x - inner.x + offset - shift)
+            nearest = _nearest_boundary(stops, gui.joined, x - inner.x + offset - shift)
             if pressed
                 if gui.click_count == 2
                     gui.anchor, gui.caret = _word_start(characters, nearest), _word_end(characters, nearest)
@@ -216,9 +218,11 @@ function _line_input!(window::Window, widget::ID, inner::PixelRect, text::String
             if event.tag === EventTags.drop_text
                 # It goes in where it is dropped, with the caret after it.
                 if event.target == widget && editable
-                    stops = text_pens!(gui.positions, gui.font, String(characters), font_size_key(size))
+                    stops = text_pens!(gui.positions, gui.joined, gui.font, String(characters),
+                                       font_size_key(size))
                     shift = _align_shift(last(stops), inner.width, align)
-                    gui.anchor = gui.caret = _nearest_boundary(stops, event.position[1] - inner.x + offset - shift)
+                    gui.anchor = gui.caret =
+                        _nearest_boundary(stops, gui.joined, event.position[1] - inner.x + offset - shift)
                     changed |= _insert_text!(gui, characters, event.text)
                 end
             elseif !(index in keys)
@@ -252,7 +256,7 @@ function _line_input!(window::Window, widget::ID, inner::PixelRect, text::String
                                  words ? _word_start(characters, gui.caret) : gui.caret - 1, shift)
                 elseif key === Buttons.key_right
                     _move_caret!(gui, characters, !shift && from != to ? to :
-                                 words ? _word_end(characters, gui.caret) : gui.caret + 1, shift)
+                                 words ? _word_end(characters, gui.caret) : last(_cluster_span(gui, characters, gui.caret)), shift)
                 elseif key === Buttons.key_home
                     _move_caret!(gui, characters, 0, shift)
                 elseif key === Buttons.key_end
@@ -261,6 +265,7 @@ function _line_input!(window::Window, widget::ID, inner::PixelRect, text::String
                     if _delete_selection!(gui, characters)
                         changed = true
                     elseif gui.caret > 0
+                        # One character, not its cluster: the last mark on a letter, not the letter too.
                         gui.anchor = words ? _word_start(characters, gui.caret) : gui.caret - 1
                         changed |= _delete_selection!(gui, characters)
                     end
@@ -268,7 +273,7 @@ function _line_input!(window::Window, widget::ID, inner::PixelRect, text::String
                     if _delete_selection!(gui, characters)
                         changed = true
                     elseif gui.caret < length(characters)
-                        gui.anchor = words ? _word_end(characters, gui.caret) : gui.caret + 1
+                        gui.anchor = words ? _word_end(characters, gui.caret) : last(_cluster_span(gui, characters, gui.caret))
                         changed |= _delete_selection!(gui, characters)
                     end
                 end

@@ -312,6 +312,7 @@ Base.@kwdef mutable struct Gui
     requested_cursor::Union{Nothing,Cursor} = nothing   # what `set_cursor!` asked for during the frame
     used::Bool = false                  # any widget was drawn this frame
     const positions::Vector{Float64} = Float64[]    # scratch: pen positions in a string
+    const joined::Vector{Bool} = Bool[]             # scratch: its characters that are part of the one before
     const shape::Vector{Vertex} = Vertex[]          # scratch: one rounded rectangle
 end
 

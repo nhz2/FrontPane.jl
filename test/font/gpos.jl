@@ -87,6 +87,13 @@ end
     # A mark from another face than its letter's is drawn at the pen.
     width, out = placed(Font(Font(dejavu("DejaVuSans-ExtraLight")), font), string('a', Char(0x0318)))
     @test [o[1] for o in out] == [1, 2] && out[2][3:4] == (width, 0)
+    # A mark that has a width of its own, and does not attach to what is
+    # before it, is drawn in that width back from the pen: on the character
+    # before it, not on the one after.
+    mono = FrontPane.JULIAMONO
+    width, out = placed(mono, "\"\u0302a")
+    @test FrontPane._advance_units(mono.faces[1], out[2][2]) > 0
+    @test out[2][3:4] == (0, 0) && out[3][3] == width ÷ 2
     # Marks do not count toward the width.
     @test measure_text(font, string('e', Char(0x0301), 'e', Char(0x0300), Char(0x0323)); size = 20) == measure_text(font, "ee"; size = 20)
 end
