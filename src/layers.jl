@@ -25,6 +25,43 @@
 # suite passes under validation over Lavapipe, and a headless window on a GPU
 # works over the system's loader (1.3.275).
 #
+# Why it is done this way:
+#
+# - The aim is that `validation = true` works with nothing installed: the
+#   layer is to come with FrontPane, as Lavapipe and MoltenVK do. Otherwise
+#   the layers come from a package of the system on Linux and from the Vulkan
+#   SDK on Windows and macOS, and a software window is only validated where
+#   the system's loader is of version 1.3.234 or newer. That matters most to
+#   whoever cannot install anything, or does not know to: a test run on a
+#   fresh machine, or an AI agent writing Vulkan code, for whom the layer's
+#   messages are the only sign of a call that is wrong and fails silently.
+# - A real loader (the system's, or Vulkan_Loader_jll, which is new enough)
+#   was the other way. A loader can be handed a driver, but not a layer: it
+#   only finds layers in the folders of the system and through an environment
+#   variable (VK_ADD_LAYER_PATH), which it reads again at every
+#   `vkCreateInstance` and `vkEnumerateInstance*`. It was not chosen: the
+#   variable changes the whole process, which drivers.jl avoids for drivers;
+#   setting it while other threads read the environment is not safe in C on
+#   Linux and macOS, and no lock of ours covers the readers in other
+#   libraries; and the loader ignores it in a process with elevated rights.
+#   Had it been chosen, it would have been set once, at the first window
+#   with validation, and left set, not in `__init__`.
+# - What is relied on instead is the interface between loader and layer
+#   (vk_layer.h, LoaderLayerInterface.md in Vulkan-Loader), which has a
+#   version that is negotiated and has to stay compatible, and the rule that
+#   the first word of a dispatchable object is the loader's. The layer is to
+#   be an artifact of a version chosen here, so if the part of a loader that
+#   is played here falls short of what a newer layer asks, the tests under
+#   validation show it when the version is changed, not a user's machine.
+# - The loader is only ever called as an application would call it. The link
+#   structures have types reserved for the loader
+#   (VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO and ..._DEVICE_CREATE_INFO),
+#   and what a loader does with ones it did not make is not specified. The
+#   current one passes them through, but they are taken out all the same.
+# - The same layer is meant for GPU windows too, over the system's loader,
+#   so that nothing has to be installed for them either. Until that has been
+#   tried on more machines it is behind FRONTPANE_LAYER_CHAIN=loader.
+#
 # TO DO before this is more than a prototype:
 #
 # 1. Take the layer from an artifact (lazy: it is large, and only for
