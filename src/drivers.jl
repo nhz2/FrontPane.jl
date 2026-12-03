@@ -179,7 +179,9 @@ struct Driver
     # to be the only one the instance sees.
     direct::Ptr{Cvoid}
     exclusive::Bool
+    layered::Bool           # PROTOTYPE: the validation layer is already in `entry` (see layers.jl)
 end
+Driver(entry, loader, direct, exclusive) = Driver(entry, loader, direct, exclusive, false)
 
 # A driver used without a loader is told the version of the loader's driver
 # interface a loader would tell it, as the first thing, as a loader would.
@@ -205,6 +207,12 @@ function _driver(software::Bool, validation::Bool)
     if software
         lavapipe = _lavapipe_entry()
         lavapipe == C_NULL && return nothing
+        # PROTOTYPE: FRONTPANE_LAYER_CHAIN=off for how it was, =loader to put
+        # the layer over the system's loader for GPU windows too.
+        chain = get(ENV, "FRONTPANE_LAYER_CHAIN", "")
+        if validation && chain != "off" && _validation_layer_entry() != C_NULL
+            return Driver(_layered_entry(1), false, C_NULL, false, true)
+        end
         if validation && loader != C_NULL &&
            "VK_LUNARG_direct_driver_loading" in _instance_extension_names(VulkanFunctions(loader))
             return Driver(loader, true, lavapipe, true)
@@ -222,6 +230,9 @@ function _driver(software::Bool, validation::Bool)
         return Driver(moltenvk, false, C_NULL, false)
     else
         loader == C_NULL && return nothing
+        if validation && get(ENV, "FRONTPANE_LAYER_CHAIN", "") == "loader" && _validation_layer_entry() != C_NULL
+            return Driver(_layered_entry(2), true, C_NULL, false, true)
+        end
         return Driver(loader, true, C_NULL, false)
     end
 end

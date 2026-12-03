@@ -73,6 +73,7 @@ include("namespaced_enum.jl")
 include("vulkan.jl")
 include("vkchain.jl")
 include("drivers.jl")
+include("layers.jl")
 include("events.jl")
 include("platform.jl")
 @static if X11_OR_WAYLAND

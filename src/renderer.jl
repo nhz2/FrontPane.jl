@@ -425,7 +425,10 @@ function _create_instance!(g::Graphics, title::String, extensions::Vector{String
         flags = _flags(VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR)
     end
     debug = false
-    if validation
+    if validation && driver.layered
+        push!(extensions, "VK_EXT_debug_utils")
+        debug = true
+    elseif validation
         # Layers are a part of the loader; a driver on its own has none.
         available = _vk_function_or_null(vk, :vkEnumerateInstanceLayerProperties) == C_NULL ?
             VkLayerProperties[] : @vklist VkLayerProperties vkEnumerateInstanceLayerProperties(vk)
