@@ -67,8 +67,10 @@ run_trim() {
     mkdir -p "$dir"
     rm -rf "$dir/$example" "$dir/build-$program"
     cp -r "$root/examples/$example" "$dir/$example"
-    # The copy finds FrontPane at its real path, not at ../..
-    sed -i "s|path = \"../..\"|path = \"$root\"|" "$dir/$example/Project.toml" "$dir/$example/Manifest.toml"
+    # The copy is outside the workspace: build it with this checkout of
+    # FrontPane, not the one its [sources] fetches for `pkg> app add`.
+    rm -rf "$dir/$example/test" "$dir/$example/Manifest.toml"
+    sed -i "s|^FrontPane = {.*}|FrontPane = {path = \"$root\"}|" "$dir/$example/Project.toml"
     if [ ${#pins[@]} -gt 0 ]; then
         julia --project="$dir/$example" -e '
             using Pkg

@@ -9,16 +9,33 @@ TriangleDemo/
 ├── src/
 │   ├── TriangleDemo.jl    the application: state, main loop, controls
 │   └── triangles.jl       the 3D part: the triangles, their transform, drawing them
-└── test/runtests.jl       tests, run without a display
+└── test/
+    ├── Project.toml       what the tests use
+    └── runtests.jl        tests, run without a display
 ```
 
 ## Running it
 
+Install it as an app, which puts a `triangledemo` command in `~/.julia/bin`:
+
 ```
-cd examples/TriangleDemo
-julia --project -e 'using Pkg; Pkg.instantiate()'     # once
-julia --project -m TriangleDemo
+pkg> app add https://github.com/nhz2/FrontPane.jl:examples/TriangleDemo
+$ triangledemo
 ```
+
+Or run it from a checkout of FrontPane, with that checkout:
+
+```
+julia --project=examples -e 'using Pkg; Pkg.instantiate()'     # once
+julia --project=examples -m TriangleDemo
+```
+
+`Project.toml` gets FrontPane from GitHub in its `[sources]`, since an
+installed app has only its own directory, not the rest of this repository. In
+the checkout, `examples` and the examples are projects of FrontPane's
+workspace, which uses the FrontPane they are in instead. So run Pkg with
+`--project=examples` (or an example's `test`), not `--project=examples/TriangleDemo`:
+there Pkg finds the two sources of FrontPane disagree and stops.
 
 `-m TriangleDemo` runs the function marked `@main` in `src/TriangleDemo.jl`;
 from the REPL, `using TriangleDemo; TriangleDemo.main()` does the same. The
@@ -76,7 +93,7 @@ into constants with `glsl"..."`.
 ## Testing
 
 ```
-julia --project -e 'using Pkg; Pkg.test()'
+julia --project=examples -e 'using Pkg; Pkg.test("TriangleDemo")'
 ```
 
 `test/runtests.jl` uses the application as a user would, without a display:

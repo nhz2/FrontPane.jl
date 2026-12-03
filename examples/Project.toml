@@ -1,0 +1,9 @@
+[deps]
+Gallery = "5b0c7b3e-2a1f-4d0e-9c64-7f3a1d6e8b21"
+TriangleDemo = "2e36a3a0-85cf-4ff0-9ee4-c7cdd675e412"
+
+[workspace]
+projects = [
+    "Gallery",
+    "TriangleDemo",
+]

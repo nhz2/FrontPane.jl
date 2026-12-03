@@ -4,8 +4,15 @@ Everything FrontPane does in one window, a page at a time, with a cube drawn
 with Vulkan turning behind it.
 
 ```
-julia --project=examples/Gallery -e 'using Pkg; Pkg.instantiate()'
-julia --project=examples/Gallery -m Gallery
+pkg> app add https://github.com/nhz2/FrontPane.jl:examples/Gallery
+$ gallery
+```
+
+or, from a checkout of FrontPane, with that checkout:
+
+```
+julia --project=examples -e 'using Pkg; Pkg.instantiate()'
+julia --project=examples -m Gallery
 ```
 
 Escape or closing the window quits.
@@ -24,7 +31,7 @@ Like [TriangleDemo](../TriangleDemo), it is a package that precompiles `main`, w
 tests that run without a display:
 
 ```
-julia --project=examples/Gallery -e 'using Pkg; Pkg.test()'
+julia --project=examples -e 'using Pkg; Pkg.test("Gallery")'
 ```
 
 The 3D scene, the cube, is in `src/cube.jl`.
