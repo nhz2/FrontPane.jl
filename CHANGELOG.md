@@ -46,6 +46,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- `validation = true` works with nothing installed. The Vulkan validation
+  layer (`VK_LAYER_KHRONOS_validation`, version 1.4.363) comes with
+  FrontPane, and a window is run under it whether it is drawn by the
+  software renderer or a GPU, headless or on screen. It was the layer
+  installed on the system, found through the system's Vulkan loader, and a
+  software window was only validated where that loader was of version
+  1.3.234 or newer. The exception, for now, is a window that a GPU draws on
+  macOS without the Vulkan SDK: it opens without validation, with a warning.
 - The caret of a text field, a selectable label and a text area no longer
   goes between a letter and the combining marks that are drawn on it. The
   arrow keys, Delete and the mouse take the letter and its marks whole, so

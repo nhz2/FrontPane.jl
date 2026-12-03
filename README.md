@@ -1062,11 +1062,22 @@ window = open_window(headless = true, software = true, size = (400, 300))   # (w
   uses Vulkan in the same process is not affected.
 
 The two do not depend on each other, and everything else about the window is
-the same as on screen. `validation = true` works with both, and runs the
-window under the Vulkan validation layers. That needs the layers and the
-system's Vulkan loader to be installed (with `software = true`, a loader of
-version 1.3.234 or newer); without them a warning is logged and the window
-opens without validation.
+the same as on screen.
+
+`validation = true` works with both, and with a window on screen that a GPU
+draws (on macOS, for now, only where the Vulkan SDK is installed; without it
+a warning is logged and such a window opens without validation). It runs the
+window under the Vulkan validation layer
+(`VK_LAYER_KHRONOS_validation`), which checks every Vulkan call that the
+application and FrontPane make. What is wrong is logged with
+`@error "Vulkan validation"`, with the rule that was broken, and what is only
+doubtful with `@warn`; a call that is wrong often fails silently otherwise.
+The layer comes with FrontPane, as Lavapipe does: nothing has to be installed
+for it, not the Vulkan SDK and not a Vulkan loader. It can be told what else
+to check as its
+[documentation](https://github.com/KhronosGroup/Vulkan-ValidationLayers/blob/main/docs/khronos_validation_layer.md)
+describes, with environment variables such as `VK_LAYER_VALIDATE_SYNC=1`, or
+a `vk_layer_settings.txt` file that `VK_LAYER_SETTINGS_PATH` names.
 
 ### Writing a test
 

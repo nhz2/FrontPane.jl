@@ -546,6 +546,31 @@ end
     end
 end
 
+@testset "validation of a window on screen" begin
+    # On a GPU the validation layer is over the system's loader, and sees the
+    # surface and the swapchain too (see src/layers.jl and validation.jl).
+    instances = length(FrontPane.LAYERED_INSTANCES)
+    window = open_window(; title = "FrontPane validation test", size = (160, 120), validation = true)
+    try
+        @test length(FrontPane.LAYERED_INSTANCES) == instances + 1
+        shown = 0
+        @test isempty(validation_messages() do
+            for _ in 1:10
+                empty!(poll_events!(window))
+                begin_drawing!(window)
+                rect!(window, 0, 0, window.size[1] / 2, window.size[2], colorant"orange")
+                shown += end_drawing!(window)
+            end
+        end)
+        @test shown == 10
+        messages = validation_messages(() -> wrong_call(window))
+        @test length(messages) == 1 && occursin("VUID-VkBufferCreateInfo-size-00912", messages[1][3])
+    finally
+        close(window)
+    end
+    @test length(FrontPane.LAYERED_INSTANCES) == instances
+end
+
 @testset "the system's file dialog" begin
     # Where the system has a file dialog, it appears for a moment, in a window
     # of its own. Nobody answers it: what is checked is that nothing waits

@@ -181,3 +181,170 @@ os = "macos"
     [[MoltenVK.download]]
     sha256 = "7a825f7360618a01cbcf864043ed6a39944753defcbb752526b73b522b428374"
     url = "https://github.com/nhz2/MoltenVK_jll.jl/releases/download/MoltenVK-v1.4.1+0/MoltenVK.v1.4.1.x86_64-apple-darwin.tar.gz"
+
+# The Vulkan validation layer (VK_LAYER_KHRONOS_validation) of the Khronos
+# Group, version 1.4.363, which `validation = true` runs a window under: the
+# archives that the Vulkan_ValidationLayers_jll package
+# (https://github.com/nhz2/Vulkan_ValidationLayers_jll.jl) is built from, one
+# per kind of machine. This section is that package's Artifacts.toml, whole.
+# See src/layers.jl.
+[[Vulkan_ValidationLayers]]
+arch = "aarch64"
+git-tree-sha1 = "ba63ec16f3cc94521d2fe002cdb6adad5146b9e3"
+os = "macos"
+
+    [[Vulkan_ValidationLayers.download]]
+    sha256 = "0cb4ee58af3620e5a579bc3c6d8ab9c9204d87ac0489e57f3e550a8fcc4ee832"
+    url = "https://github.com/nhz2/Vulkan_ValidationLayers_jll.jl/releases/download/Vulkan_ValidationLayers-v1.4.363+0/Vulkan_ValidationLayers.v1.4.363.aarch64-apple-darwin.tar.gz"
+[[Vulkan_ValidationLayers]]
+arch = "aarch64"
+git-tree-sha1 = "46bd81fded383035979a7b40b6d40a993ac0dc7d"
+libc = "glibc"
+os = "linux"
+
+    [[Vulkan_ValidationLayers.download]]
+    sha256 = "b93d0a842f2382248ecfb3730abc5310f59f0e2f8b6f5e958faf74d5cae2bcc8"
+    url = "https://github.com/nhz2/Vulkan_ValidationLayers_jll.jl/releases/download/Vulkan_ValidationLayers-v1.4.363+0/Vulkan_ValidationLayers.v1.4.363.aarch64-linux-gnu.tar.gz"
+[[Vulkan_ValidationLayers]]
+arch = "aarch64"
+git-tree-sha1 = "f5d98efef3ded3c92c65690b1eed8824cb9548ad"
+libc = "musl"
+os = "linux"
+
+    [[Vulkan_ValidationLayers.download]]
+    sha256 = "17d2e673f97478b307a14924ac8bc493b46aeac1f3efd2a7e60cf7f6601d1ad5"
+    url = "https://github.com/nhz2/Vulkan_ValidationLayers_jll.jl/releases/download/Vulkan_ValidationLayers-v1.4.363+0/Vulkan_ValidationLayers.v1.4.363.aarch64-linux-musl.tar.gz"
+[[Vulkan_ValidationLayers]]
+arch = "aarch64"
+git-tree-sha1 = "7e764e7236cd47848eda7ff2c09692b91ae94100"
+os = "freebsd"
+
+    [[Vulkan_ValidationLayers.download]]
+    sha256 = "7caaa7f433b45d6ed848fc0b9af5207abcd3702faec2ba4f91e90894ed648ca8"
+    url = "https://github.com/nhz2/Vulkan_ValidationLayers_jll.jl/releases/download/Vulkan_ValidationLayers-v1.4.363+0/Vulkan_ValidationLayers.v1.4.363.aarch64-unknown-freebsd.tar.gz"
+[[Vulkan_ValidationLayers]]
+arch = "armv6l"
+call_abi = "eabihf"
+git-tree-sha1 = "8f2efb73790c10996876a3d07205f50005fee129"
+libc = "glibc"
+os = "linux"
+
+    [[Vulkan_ValidationLayers.download]]
+    sha256 = "7c93ab78e1e0597840949634f19f0a13928b7c09e2d43af3e3aee3034a47978d"
+    url = "https://github.com/nhz2/Vulkan_ValidationLayers_jll.jl/releases/download/Vulkan_ValidationLayers-v1.4.363+0/Vulkan_ValidationLayers.v1.4.363.armv6l-linux-gnueabihf.tar.gz"
+[[Vulkan_ValidationLayers]]
+arch = "armv6l"
+call_abi = "eabihf"
+git-tree-sha1 = "66c38afbc489a91e1511d41c9a3f8e655852900a"
+libc = "musl"
+os = "linux"
+
+    [[Vulkan_ValidationLayers.download]]
+    sha256 = "c6ceb895231ec2bb04807aa45d66e9f63a1fe2392158d5ad27a1ae848b8a06f5"
+    url = "https://github.com/nhz2/Vulkan_ValidationLayers_jll.jl/releases/download/Vulkan_ValidationLayers-v1.4.363+0/Vulkan_ValidationLayers.v1.4.363.armv6l-linux-musleabihf.tar.gz"
+[[Vulkan_ValidationLayers]]
+arch = "armv7l"
+call_abi = "eabihf"
+git-tree-sha1 = "fed74ee14ae6cfaf9f69802bb3b7c357047138a9"
+libc = "glibc"
+os = "linux"
+
+    [[Vulkan_ValidationLayers.download]]
+    sha256 = "5340bbd54d903f1dfb456f12f41361e26deffdadf8cff489c92576d9e18d08d1"
+    url = "https://github.com/nhz2/Vulkan_ValidationLayers_jll.jl/releases/download/Vulkan_ValidationLayers-v1.4.363+0/Vulkan_ValidationLayers.v1.4.363.armv7l-linux-gnueabihf.tar.gz"
+[[Vulkan_ValidationLayers]]
+arch = "armv7l"
+call_abi = "eabihf"
+git-tree-sha1 = "a88a9ddde6d6d13b7c5b6d481c631270ba3c9b35"
+libc = "musl"
+os = "linux"
+
+    [[Vulkan_ValidationLayers.download]]
+    sha256 = "f84662dc064d7ad2c91cf957991394cfd16b8b48d2e580e4ac861ee03d953484"
+    url = "https://github.com/nhz2/Vulkan_ValidationLayers_jll.jl/releases/download/Vulkan_ValidationLayers-v1.4.363+0/Vulkan_ValidationLayers.v1.4.363.armv7l-linux-musleabihf.tar.gz"
+[[Vulkan_ValidationLayers]]
+arch = "i686"
+git-tree-sha1 = "2e4c74326a3f8e23aa96dd286b2ec6b0df755b65"
+libc = "glibc"
+os = "linux"
+
+    [[Vulkan_ValidationLayers.download]]
+    sha256 = "193d66d3ed1ca530c7463939f8e53ce6c43c57a4bd74ee9a9e05295263a08824"
+    url = "https://github.com/nhz2/Vulkan_ValidationLayers_jll.jl/releases/download/Vulkan_ValidationLayers-v1.4.363+0/Vulkan_ValidationLayers.v1.4.363.i686-linux-gnu.tar.gz"
+[[Vulkan_ValidationLayers]]
+arch = "i686"
+git-tree-sha1 = "a749b9c21ab47d2374c5a5cccdc1db68d957d201"
+libc = "musl"
+os = "linux"
+
+    [[Vulkan_ValidationLayers.download]]
+    sha256 = "6289f94c5db26473e065f95f08af6905af115812a73cf317e4b65a7aff50a139"
+    url = "https://github.com/nhz2/Vulkan_ValidationLayers_jll.jl/releases/download/Vulkan_ValidationLayers-v1.4.363+0/Vulkan_ValidationLayers.v1.4.363.i686-linux-musl.tar.gz"
+[[Vulkan_ValidationLayers]]
+arch = "i686"
+git-tree-sha1 = "1812aeec10f639533ff0c992d2143f0e5309ced1"
+os = "windows"
+
+    [[Vulkan_ValidationLayers.download]]
+    sha256 = "17dfd4da6c678cd12c8897c09468149b8ad09c71d4146b73d9f5929a16d6e6de"
+    url = "https://github.com/nhz2/Vulkan_ValidationLayers_jll.jl/releases/download/Vulkan_ValidationLayers-v1.4.363+0/Vulkan_ValidationLayers.v1.4.363.i686-w64-mingw32.tar.gz"
+[[Vulkan_ValidationLayers]]
+arch = "powerpc64le"
+git-tree-sha1 = "7a3dbb9dabaef3082f8b794a08b0c3e5aa29e23c"
+libc = "glibc"
+os = "linux"
+
+    [[Vulkan_ValidationLayers.download]]
+    sha256 = "d5f3967dd2e7d9a1e8a04b4de3417731ad83021864b37a2ba1d6fc8ee236c56d"
+    url = "https://github.com/nhz2/Vulkan_ValidationLayers_jll.jl/releases/download/Vulkan_ValidationLayers-v1.4.363+0/Vulkan_ValidationLayers.v1.4.363.powerpc64le-linux-gnu.tar.gz"
+[[Vulkan_ValidationLayers]]
+arch = "riscv64"
+git-tree-sha1 = "94a3faaef3aaba1499c368d51978d6282fd3cad0"
+libc = "glibc"
+os = "linux"
+
+    [[Vulkan_ValidationLayers.download]]
+    sha256 = "07083082428abbb48a166149a2f70267e86066bff93cb1eb87673de7c178eb48"
+    url = "https://github.com/nhz2/Vulkan_ValidationLayers_jll.jl/releases/download/Vulkan_ValidationLayers-v1.4.363+0/Vulkan_ValidationLayers.v1.4.363.riscv64-linux-gnu.tar.gz"
+[[Vulkan_ValidationLayers]]
+arch = "x86_64"
+git-tree-sha1 = "2ed681f7eca5d2c6fd24158d92c33ffc349e00da"
+os = "macos"
+
+    [[Vulkan_ValidationLayers.download]]
+    sha256 = "c259260a86bc668c1f9200ff58fc82396477485e0c39924b31be44da5fa7b37a"
+    url = "https://github.com/nhz2/Vulkan_ValidationLayers_jll.jl/releases/download/Vulkan_ValidationLayers-v1.4.363+0/Vulkan_ValidationLayers.v1.4.363.x86_64-apple-darwin.tar.gz"
+[[Vulkan_ValidationLayers]]
+arch = "x86_64"
+git-tree-sha1 = "ddc4f22798f2cf76f096726a347cf4b4553cdd9d"
+libc = "glibc"
+os = "linux"
+
+    [[Vulkan_ValidationLayers.download]]
+    sha256 = "6b68e63870da6d705a5f9c1aabc323aa39463efd1e0a50ee84cef156744ac5bd"
+    url = "https://github.com/nhz2/Vulkan_ValidationLayers_jll.jl/releases/download/Vulkan_ValidationLayers-v1.4.363+0/Vulkan_ValidationLayers.v1.4.363.x86_64-linux-gnu.tar.gz"
+[[Vulkan_ValidationLayers]]
+arch = "x86_64"
+git-tree-sha1 = "3f9f638cc0cc2314ebe32819f71f05618acea53e"
+libc = "musl"
+os = "linux"
+
+    [[Vulkan_ValidationLayers.download]]
+    sha256 = "2d09c37ca1a756592de1b7bcce5249b257d8f48802224a55fc2aa795a200c80e"
+    url = "https://github.com/nhz2/Vulkan_ValidationLayers_jll.jl/releases/download/Vulkan_ValidationLayers-v1.4.363+0/Vulkan_ValidationLayers.v1.4.363.x86_64-linux-musl.tar.gz"
+[[Vulkan_ValidationLayers]]
+arch = "x86_64"
+git-tree-sha1 = "dc2edce090443e578b9fa73bd38ceebe1b6a3d1a"
+os = "freebsd"
+
+    [[Vulkan_ValidationLayers.download]]
+    sha256 = "9a8eb5dd86abadbb52f7451ad65210c9ac498e53bd30d5f8ef38d10acead8fa5"
+    url = "https://github.com/nhz2/Vulkan_ValidationLayers_jll.jl/releases/download/Vulkan_ValidationLayers-v1.4.363+0/Vulkan_ValidationLayers.v1.4.363.x86_64-unknown-freebsd.tar.gz"
+[[Vulkan_ValidationLayers]]
+arch = "x86_64"
+git-tree-sha1 = "b5ba22679bb7841d14873aecb6e8d7671d21eb29"
+os = "windows"
+
+    [[Vulkan_ValidationLayers.download]]
+    sha256 = "b543c8431ff03f72bb4c309d22c289e66d8c6f16cdd7539ac38db0579b8d1400"
+    url = "https://github.com/nhz2/Vulkan_ValidationLayers_jll.jl/releases/download/Vulkan_ValidationLayers-v1.4.363+0/Vulkan_ValidationLayers.v1.4.363.x86_64-w64-mingw32.tar.gz"

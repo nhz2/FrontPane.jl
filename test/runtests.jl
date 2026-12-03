@@ -10,7 +10,7 @@ using Base.ScopedValues: @with
 using FrontPane: @vkout, @vkstruct, @vkcheck, @vklist, VkChain, VkView, VkCView, clear_value
 
 # Set FRONTPANE_TEST_VALIDATION=true to run everything under the Vulkan
-# validation layers (they must be installed) and fail on anything they report.
+# validation layer, which comes with FrontPane, and fail on anything it reports.
 # Set FRONTPANE_TEST_DISPLAY=true to also open real windows.
 get(ENV, "FRONTPANE_TEST_MAIN_THREAD_DRIVER", "false") == "true" && (FrontPane.MAIN_THREAD_DRIVER[] = true)
 const VALIDATION = get(ENV, "FRONTPANE_TEST_VALIDATION", "false") == "true"
@@ -41,6 +41,7 @@ with_logger(logger) do
             include("font/render.jl")
         end
         include("drawing.jl")
+        include("validation.jl")
         include("text.jl")
         include("widgets.jl")
         include("text_area.jl")

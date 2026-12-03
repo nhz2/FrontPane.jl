@@ -13,13 +13,16 @@
 # instance needs, it is called directly, without a loader: its own
 # `vk_icdGetInstanceProcAddr` is the instance's `vkGetInstanceProcAddr` (see
 # "Which driver a call goes to" in vulkan.jl). Where the system has a loader
-# and it is wanted (GPU drivers, validation layers), the driver is handed to
-# that loader, for the one instance that wants it
+# and it is wanted, for its GPU drivers, a driver of ours is handed to that
+# loader, for the one instance that wants it
 # (`VK_LUNARG_direct_driver_loading`). The usual way to tell the loader about
 # a driver is an environment variable, which this deliberately avoids: it
 # would change the whole process, make the driver show up for every other
 # user of Vulkan in it, and only work if it happened before the loader first
 # looked.
+#
+# The validation layer comes with FrontPane too, and is put over a driver or
+# over the system's loader without a loader's help: see layers.jl.
 
 # The libraries Lavapipe links against have to be loaded before it is.
 using Zlib_jll: Zlib_jll
@@ -32,11 +35,13 @@ end
 # Which artifacts are for this kind of machine is worked out when the package
 # is precompiled; where they are is looked up when they are needed, since that
 # differs from one machine to the next.
-const LAVAPIPE_ARTIFACT, MOLTENVK_ARTIFACT = let toml = joinpath(dirname(@__DIR__), "Artifacts.toml")
-    include_dependency(toml)
-    (Artifacts.artifact_hash("Lavapipe", toml),
-     Sys.isapple() ? Artifacts.artifact_hash("MoltenVK", toml) : nothing)
-end
+const LAVAPIPE_ARTIFACT, MOLTENVK_ARTIFACT, VALIDATION_LAYER_ARTIFACT =
+    let toml = joinpath(dirname(@__DIR__), "Artifacts.toml")
+        include_dependency(toml)
+        (Artifacts.artifact_hash("Lavapipe", toml),
+         Sys.isapple() ? Artifacts.artifact_hash("MoltenVK", toml) : nothing,
+         Artifacts.artifact_hash("Vulkan_ValidationLayers", toml))
+    end
 
 const LAVAPIPE_LIBRARY = Sys.iswindows() ? joinpath("bin", "vulkan_lvp.dll") :
                          Sys.isapple() ? joinpath("lib", "libvulkan_lvp.dylib") :
@@ -54,6 +59,13 @@ function __init__()
     MOLTENVK_ENTRY[] = C_NULL
     SYSTEM_LOADER_ENTRY[] = C_NULL
     SYSTEM_LOADER_LOOKED[] = false
+    # The same for the validation layer, if a workload asked for validation.
+    VALIDATION_LAYER_ENTRY[] = C_NULL
+    VALIDATION_LAYER_LOOKED[] = false
+    VALIDATION_LAYER_PROBLEM[] = ""
+    empty!(VALIDATION_LAYER_EXTENSIONS)
+    empty!(LAYERED_INSTANCES)
+    empty!(LAYERED_DEVICES)
     return
 end
 
@@ -111,6 +123,8 @@ end
 # can overwrite the loader's word at the start of a VkDevice, and the next
 # device call through the loader crashes reading 0x1cdc0de:
 # https://github.com/KhronosGroup/MoltenVK/issues/2878
+# The validation layer knows a device by that same word, so it is not put
+# over MoltenVK on its own (see `_driver`).
 function _moltenvk_negotiate(version::Ptr{UInt32})::Int32
     (version == C_NULL || unsafe_load(version) < 7) && return -9    # VK_ERROR_INCOMPATIBLE_DRIVER
     negotiate = ccall(MOLTENVK_ENTRY[], Ptr{Cvoid}, (Ptr{Cvoid}, Cstring),
@@ -174,14 +188,10 @@ end
 
 struct Driver
     entry::Ptr{Cvoid}       # the `vkGetInstanceProcAddr` the instance's functions come from
-    loader::Bool            # whether that is a Vulkan loader rather than a single driver
-    # With a loader: a driver to hand it with the instance, and whether it is
-    # to be the only one the instance sees.
-    direct::Ptr{Cvoid}
-    exclusive::Bool
-    layered::Bool           # PROTOTYPE: the validation layer is already in `entry` (see layers.jl)
+    loader::Bool            # whether a Vulkan loader, rather than a single driver, answers them
+    direct::Ptr{Cvoid}      # with a loader: a driver to hand it with the instance, next to its own
+    layered::Bool           # whether the validation layer is over that, in `entry` (see layers.jl)
 end
-Driver(entry, loader, direct, exclusive) = Driver(entry, loader, direct, exclusive, false)
 
 # A driver used without a loader is told the version of the loader's driver
 # interface a loader would tell it, as the first thing, as a loader would.
@@ -194,47 +204,47 @@ end
 # Where the functions of a new instance come from; `nothing` if nowhere.
 #
 # - Software: Lavapipe on its own. A loader would only stand between the two,
-#   and would have to be new enough to take a driver handed to it. Unless
-#   validation is asked for: the validation layers are a part of the loader,
-#   so then Lavapipe is handed to the system's loader if it can take it.
+#   and would have to be new enough to take a driver handed to it.
 # - On Linux and Windows: the system's loader, which knows the GPU drivers.
 #   Without one there is no GPU driver either, and windows fall back to
 #   software (see `_open_window`).
 # - On macOS: MoltenVK on its own, or, with the Vulkan SDK installed, handed
 #   to the SDK's loader next to whatever that knows of.
+#
+# With validation, the validation layer that comes with FrontPane is put over
+# whichever it is (see layers.jl), except over MoltenVK on its own, for now
+# (see `_moltenvk_negotiate`). Where it is not, the instance is made without
+# it, and `_create_instance!` says so, with `_no_validation_reason`.
 function _driver(software::Bool, validation::Bool)
+    layered = validation && _validation_layer_entry() != C_NULL
     loader = _system_loader_entry()
     if software
         lavapipe = _lavapipe_entry()
         lavapipe == C_NULL && return nothing
-        # PROTOTYPE: FRONTPANE_LAYER_CHAIN=off for how it was, =loader to put
-        # the layer over the system's loader for GPU windows too.
-        chain = get(ENV, "FRONTPANE_LAYER_CHAIN", "")
-        if validation && chain != "off" && _validation_layer_entry() != C_NULL
-            return Driver(_layered_entry(1), false, C_NULL, false, true)
-        end
-        if validation && loader != C_NULL &&
-           "VK_LUNARG_direct_driver_loading" in _instance_extension_names(VulkanFunctions(loader))
-            return Driver(loader, true, lavapipe, true)
-        end
-        return Driver(lavapipe, false, C_NULL, false)
+        return Driver(layered ? _layered_entry(BELOW_LAVAPIPE) : lavapipe, false, C_NULL, layered)
     end
     @static if Sys.isapple()
         moltenvk = _moltenvk_entry()
         if loader != C_NULL
             shim = moltenvk == C_NULL ? C_NULL :
                    @cfunction(_moltenvk_get_proc_addr, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring))
-            return Driver(loader, true, shim, false)
+            return Driver(layered ? _layered_entry(BELOW_LOADER) : loader, true, shim, layered)
         end
         moltenvk == C_NULL && return nothing
         return Driver(moltenvk, false, C_NULL, false)
     else
         loader == C_NULL && return nothing
-        if validation && get(ENV, "FRONTPANE_LAYER_CHAIN", "") == "loader" && _validation_layer_entry() != C_NULL
-            return Driver(_layered_entry(2), true, C_NULL, false, true)
-        end
-        return Driver(loader, true, C_NULL, false)
+        return Driver(layered ? _layered_entry(BELOW_LOADER) : loader, true, C_NULL, layered)
     end
+end
+
+# Why an instance that was to be validated is not, when `_driver` left the layer out.
+function _no_validation_reason()
+    problem = _validation_layer_problem()
+    problem == "" || return "the Vulkan validation layer that comes with FrontPane cannot be used: " * problem
+    return "the Vulkan validation layer is not used with MoltenVK, the driver for Apple GPUs, on its own " *
+           "(https://github.com/KhronosGroup/MoltenVK/issues/2878). A window opened with " *
+           "`software = true` is validated"
 end
 
 # Why there is no instance, when `_driver` found nothing.

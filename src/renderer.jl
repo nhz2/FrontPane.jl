@@ -384,7 +384,7 @@ end
 # ---------------------------------------------------------------------------
 # Instance and device.
 
-# What the validation layers have to say goes to the logger, so that it shows
+# What the validation layer has to say goes to the logger, so that it shows
 # up with everything else the program reports, and tests can count it.
 function _debug_callback(severity::UInt32, types::UInt32,
                          data::Ptr{VkDebugUtilsMessengerCallbackDataEXT}, ::Ptr{Cvoid})::UInt32
@@ -415,7 +415,6 @@ function _create_instance!(g::Graphics, title::String, extensions::Vector{String
     driver = _driver(software, validation)
     driver === nothing && return
     vk = g.vk = VulkanFunctions(driver.entry)
-    layers = String[]
     extensions = copy(extensions)
     offered = _instance_extension_names(vk)
     flags = UInt32(0)
@@ -424,35 +423,21 @@ function _create_instance!(g::Graphics, title::String, extensions::Vector{String
         push!(extensions, "VK_KHR_portability_enumeration")
         flags = _flags(VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR)
     end
-    debug = false
-    if validation && driver.layered
-        push!(extensions, "VK_EXT_debug_utils")
-        debug = true
+    if driver.layered
+        # The validation layer is in `driver.entry` already (see layers.jl),
+        # not enabled by its name. What it has to say goes to a messenger of
+        # this extension, which is the layer's own.
+        "VK_EXT_debug_utils" in extensions || push!(extensions, "VK_EXT_debug_utils")
     elseif validation
-        # Layers are a part of the loader; a driver on its own has none.
-        available = _vk_function_or_null(vk, :vkEnumerateInstanceLayerProperties) == C_NULL ?
-            VkLayerProperties[] : @vklist VkLayerProperties vkEnumerateInstanceLayerProperties(vk)
-        if any(layer -> layer.layerName == "VK_LAYER_KHRONOS_validation", available)
-            push!(layers, "VK_LAYER_KHRONOS_validation")
-        elseif !driver.loader
-            @warn "FrontPane: `validation = true` was requested, but the Vulkan validation layers " *
-                  "need a Vulkan loader, and this system has none that can be used here."
-        else
-            @warn "FrontPane: `validation = true` was requested but the Vulkan validation " *
-                  "layers are not installed (VK_LAYER_KHRONOS_validation was not found)."
-        end
-        if "VK_EXT_debug_utils" in offered
-            push!(extensions, "VK_EXT_debug_utils")
-            debug = true
-        end
+        @warn "FrontPane: `validation = true` was requested, but " * _no_validation_reason() *
+              ". The window is opened without validation."
     end
     # A driver of our own is handed to the loader with the instance.
     direct = driver.direct != C_NULL && "VK_LUNARG_direct_driver_loading" in offered
     direct && push!(extensions, "VK_LUNARG_direct_driver_loading")
     drivers = @vkstruct VkDirectDriverLoadingListLUNARG(driverCount = 1,
         pDrivers = @vkstruct(VkDirectDriverLoadingInfoLUNARG(pfnGetInstanceProcAddr = driver.direct)),
-        mode = driver.exclusive ? VK_DIRECT_DRIVER_LOADING_MODE_EXCLUSIVE_LUNARG :
-                                  VK_DIRECT_DRIVER_LOADING_MODE_INCLUSIVE_LUNARG)
+        mode = VK_DIRECT_DRIVER_LOADING_MODE_INCLUSIVE_LUNARG)
     # Vulkan 1.0 has no `vkEnumerateInstanceVersion`.
     available_version = _vk_function_or_null(vk, :vkEnumerateInstanceVersion) == C_NULL ?
         _vk_version(1, 0) : @vkout UInt32 vkEnumerateInstanceVersion(vk)
@@ -465,10 +450,10 @@ function _create_instance!(g::Graphics, title::String, extensions::Vector{String
         engineVersion = _vk_version(0, 1), apiVersion = g.api_version)
     # Two calls rather than `pNext = direct ? drivers : nothing`, which would
     # leave the type of the structure to be found out while running.
-    g.instance = direct ? _vk_create_instance(vk, drivers, flags, application, layers, extensions) :
-                          _vk_create_instance(vk, nothing, flags, application, layers, extensions)
+    g.instance = direct ? _vk_create_instance(vk, drivers, flags, application, extensions) :
+                          _vk_create_instance(vk, nothing, flags, application, extensions)
     _vk_load_instance!(vk, g.instance)
-    if debug && _vk_function_or_null(vk, :vkCreateDebugUtilsMessengerEXT) != C_NULL
+    if driver.layered && _vk_function_or_null(vk, :vkCreateDebugUtilsMessengerEXT) != C_NULL
         info = @vkstruct VkDebugUtilsMessengerCreateInfoEXT(
             messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
                               VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT,
@@ -483,10 +468,8 @@ function _create_instance!(g::Graphics, title::String, extensions::Vector{String
 end
 
 function _vk_create_instance(vk::VulkanFunctions, next, flags::Integer,
-                             application::VkChain{VkApplicationInfo},
-                             layers::Vector{String}, extensions::Vector{String})
+                             application::VkChain{VkApplicationInfo}, extensions::Vector{String})
     info = @vkstruct VkInstanceCreateInfo(flags = flags, pApplicationInfo = application, pNext = next,
-        enabledLayerCount = length(layers), ppEnabledLayerNames = layers,
         enabledExtensionCount = length(extensions), ppEnabledExtensionNames = extensions)
     return @vkout VkInstance vkCreateInstance(vk, info, C_NULL)
 end

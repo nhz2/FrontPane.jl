@@ -244,9 +244,12 @@ closes it for you.
 - `background = colorant"black"`: the color each frame is cleared to.
 - `font = JULIAMONO`: the [`Font`](@ref) that [`draw_text!`](@ref) uses
   when it is not given one.
-- `validation = false`: enable the Vulkan validation layers, if installed,
-  and log their messages: errors with `@error "Vulkan validation"`, the rest
-  with `@warn`.
+- `validation = false`: run the window under the Vulkan validation layer
+  (`VK_LAYER_KHRONOS_validation`), which checks every Vulkan call, and log
+  what it reports: errors with `@error "Vulkan validation"`, the rest with
+  `@warn`. The layer comes with FrontPane; nothing has to be installed for it.
+  For development and tests: it makes every call slower. On macOS, for now, a
+  window that a GPU draws is only validated where the Vulkan SDK is installed.
 - `device_extensions = String[]`: extra Vulkan device extensions to enable.
   Only a graphics device that has them all is used.
 - `device_features = ()`: the Vulkan device features to enable: a feature

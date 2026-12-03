@@ -1,114 +1,273 @@
-# PROTOTYPE: the Vulkan validation layer without a Vulkan loader.
+# The Vulkan validation layer, without a Vulkan loader to put it there.
+#
+# `validation = true` runs a window under VK_LAYER_KHRONOS_validation, the
+# validation layer of the Khronos Group. It comes with FrontPane, as an
+# artifact (see Artifacts.toml), so that nothing has to be installed for it:
+# no Vulkan SDK, no package of the system, no Vulkan loader. That matters most
+# where nothing can be installed, or nobody knows to: a test run on a fresh
+# machine, or whoever is writing Vulkan code for the first time, for whom the
+# layer's messages are the only sign of a call that is wrong and fails
+# silently.
 #
 # A layer sits between the application and the driver. Putting it there is
-# the loader's work; here FrontPane does that work itself, for this one layer:
+# the work of a Vulkan loader, and a loader only finds layers in the folders
+# of the system or through environment variables (VK_ADD_LAYER_PATH), which
+# change the whole process, are not safe to set while other threads read the
+# environment, and are ignored in a process with elevated rights. drivers.jl
+# avoids them for drivers, and this avoids them for the layer: FrontPane does
+# the loader's part itself, for this one layer.
 #
-#     FrontPane -> top (here) -> validation layer -> bottom (here) -> driver
+#     FrontPane -> top -> validation layer -> bottom -> a driver, or the system's loader
 #
-# - The top hands the layer, with `vkCreateInstance` and `vkCreateDevice`,
-#   where the functions below it are found (the "link" structures of the
-#   loader's layer interface, vk_layer.h).
-# - The bottom does what a loader does to the objects a driver makes. A layer
-#   tells instances and devices apart by the first word of an instance, a
-#   physical device, a device, a queue and a command buffer, which a driver
-#   leaves for the loader to fill in. So each instance and each device gets a
-#   word of its own, written into everything that belongs to it.
-#   Over the system's loader, which fills that word in itself, the bottom
-#   only takes the link structures out again before the loader is called.
+# What a loader and a layer owe each other is written down, in the loader's
+# LoaderLayerInterface.md and in vk_layer.h (Vulkan-Loader and Vulkan-Headers
+# of the Khronos Group), and has a version that the two agree on first. This
+# follows it:
 #
-# What it is used for is decided in `_driver` (drivers.jl): software windows
-# with validation use it whenever the layer's library is found. The
-# environment variable FRONTPANE_LAYER_CHAIN=off turns it off, and =loader
-# also uses it for GPU windows, over the system's loader.
+# - Loading: the library is opened by its path in the artifact, and asked for
+#   version 2 of the interface (`vkNegotiateLoaderLayerInterfaceVersion`)
+#   before anything else. Its manifest, the JSON file a loader finds a layer
+#   by, is not read: what it says is asked of the layer itself.
+# - The top is what FrontPane calls. With `vkCreateInstance` and
+#   `vkCreateDevice` it hands the layer the chain of structures a loader hands
+#   it: where the functions under it are found (VK_LAYER_LINK_INFO), and what
+#   to call for an object the layer makes itself (VK_LOADER_DATA_CALLBACK).
+#   Everything else it passes to the layer.
+# - The bottom is what the layer calls. It takes its link from that chain as a
+#   layer does, which also tells it what is under it, and calls that as a
+#   loader would call a driver, or as an application would call a loader:
+#   without the link structures, whose types are reserved for a loader and
+#   its layers, and without the extensions that only the layer has.
+# - A layer tells instances and devices apart by the first word of an
+#   instance, a physical device, a device, a queue and a command buffer. A
+#   driver leaves that word for the loader, which points it at its table of
+#   functions for the instance or device (LoaderDriverInterface.md). Over a
+#   driver on its own, the bottom gives each instance and each device a word
+#   of its own and writes it into every such object the driver hands out.
+#   Over the system's loader, that loader has done so already.
 #
-# State of the prototype: with layer 1.3.275 on Linux x86_64, the whole test
-# suite passes under validation over Lavapipe, and a headless window on a GPU
-# works over the system's loader (1.3.275).
+# What can be under the layer, and when, is decided in `_driver` (drivers.jl):
+# Lavapipe on its own, or the system's loader. Not MoltenVK on its own, for
+# now. With a debug messenger, which is how the layer is heard, MoltenVK
+# writes over the first word of a device whenever it reports something about
+# it (https://github.com/KhronosGroup/MoltenVK/issues/2878), and that is the
+# word the layer knows the device by. Mesa's drivers, Lavapipe among them,
+# write that word when an object is made and at no other time.
 #
-# Why it is done this way:
+# Why this and not a loader of our own (Vulkan_Loader_jll): only for the
+# reasons above. What is relied on instead is the interface between loader
+# and layer, which has to stay compatible, and the layer is of a version
+# chosen here. If the part of a loader that is played here falls short of what
+# a newer layer asks, the tests show it when the artifact is changed
+# (FRONTPANE_TEST_VALIDATION=true runs all of them under the layer), not a
+# user's machine.
 #
-# - The aim is that `validation = true` works with nothing installed: the
-#   layer is to come with FrontPane, as Lavapipe and MoltenVK do. Otherwise
-#   the layers come from a package of the system on Linux and from the Vulkan
-#   SDK on Windows and macOS, and a software window is only validated where
-#   the system's loader is of version 1.3.234 or newer. That matters most to
-#   whoever cannot install anything, or does not know to: a test run on a
-#   fresh machine, or an AI agent writing Vulkan code, for whom the layer's
-#   messages are the only sign of a call that is wrong and fails silently.
-# - A real loader (the system's, or Vulkan_Loader_jll, which is new enough)
-#   was the other way. A loader can be handed a driver, but not a layer: it
-#   only finds layers in the folders of the system and through an environment
-#   variable (VK_ADD_LAYER_PATH), which it reads again at every
-#   `vkCreateInstance` and `vkEnumerateInstance*`. It was not chosen: the
-#   variable changes the whole process, which drivers.jl avoids for drivers;
-#   setting it while other threads read the environment is not safe in C on
-#   Linux and macOS, and no lock of ours covers the readers in other
-#   libraries; and the loader ignores it in a process with elevated rights.
-#   Had it been chosen, it would have been set once, at the first window
-#   with validation, and left set, not in `__init__`.
-# - What is relied on instead is the interface between loader and layer
-#   (vk_layer.h, LoaderLayerInterface.md in Vulkan-Loader), which has a
-#   version that is negotiated and has to stay compatible, and the rule that
-#   the first word of a dispatchable object is the loader's. The layer is to
-#   be an artifact of a version chosen here, so if the part of a loader that
-#   is played here falls short of what a newer layer asks, the tests under
-#   validation show it when the version is changed, not a user's machine.
-# - The loader is only ever called as an application would call it. The link
-#   structures have types reserved for the loader
-#   (VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO and ..._DEVICE_CREATE_INFO),
-#   and what a loader does with ones it did not make is not specified. The
-#   current one passes them through, but they are taken out all the same.
-# - The same layer is meant for GPU windows too, over the system's loader,
-#   so that nothing has to be installed for them either. Until that has been
-#   tried on more machines it is behind FRONTPANE_LAYER_CHAIN=loader.
+# Not done, because the validation layer has no use for it:
 #
-# TO DO before this is more than a prototype:
-#
-# 1. Take the layer from an artifact (lazy: it is large, and only for
-#    development) instead of the library installed on the system
-#    (`_validation_layer_entry`). Needs a Yggdrasil recipe first.
-# 2. Proper structure definitions for what is now written as words of 64 bits
-#    (VkNegotiateLayerInterface, VkLayerInstanceCreateInfo, VkLayerInstanceLink,
-#    VkLayerDeviceCreateInfo, VkLayerDeviceLink, and the offsets into
-#    VkInstanceCreateInfo, VkDeviceCreateInfo, VkCommandBufferAllocateInfo and
-#    VkPhysicalDeviceGroupProperties). The functions that hand out an
-#    instance, physical device, device, queue or command buffer could be found
-#    in vk.xml rather than listed by hand.
-# 3. The bottom over a driver is written for Lavapipe only (`LAVAPIPE_ENTRY`).
-#    Make it take MoltenVK too, and test it on macOS.
-# 4. Over the system's loader, a `LayeredInstance` is never removed when its
-#    instance is destroyed: wrap `vkDestroyInstance` there too.
-# 5. Run it with a window on screen and a GPU (surface and swapchain through
-#    the layer); so far only headless windows were tried.
-# 6. Then: the README and the `open_window` docstring (what `validation = true`
-#    needs), the CHANGELOG, and tests that validation reports an error.
+# - Two more structures a loader puts in the chain of `vkCreateInstance`:
+#   VK_LOADER_LAYER_CREATE_DEVICE_CALLBACK, for layers that make devices of
+#   their own, and VK_LOADER_FEATURES, flags that say what else the loader can
+#   do, none of which applies here.
+# - `vk_layerGetPhysicalDeviceProcAddr`, by which a loader finds functions of
+#   physical devices that it does not know by name. FrontPane has no such
+#   functions: it looks every function up by name, through the layer.
+# - Listing the layer: `vkEnumerateInstanceLayerProperties` is answered by
+#   what is under the layer. The layer is not one to enable by name; it is
+#   there because of `validation = true`.
 
-const VALIDATION_LAYER_NAMES = Sys.iswindows() ? ["VkLayer_khronos_validation.dll"] :
-                               Sys.isapple() ? ["libVkLayer_khronos_validation.dylib"] :
-                               ["libVkLayer_khronos_validation.so"]
-const VALIDATION_LAYER_ENTRY = Ref{Ptr{Cvoid}}(C_NULL)       # the layer's `vkGetInstanceProcAddr`
+const VALIDATION_LAYER_NAME = "VK_LAYER_KHRONOS_validation"
+const VALIDATION_LAYER_LIBRARY =
+    Sys.iswindows() ? joinpath("bin", "VkLayer_khronos_validation.dll") :
+    Sys.isapple() ? joinpath("lib", "libVkLayer_khronos_validation.dylib") :
+    joinpath("lib", "libVkLayer_khronos_validation.so")
+
+# --- vk_layer.h: what a loader and a layer say to each other.
+
+const LAYER_NEGOTIATE_INTERFACE_STRUCT = UInt32(1)
+const LOADER_LAYER_INTERFACE_VERSION = UInt32(2)        # CURRENT_LOADER_LAYER_INTERFACE_VERSION
+# `VkLayerFunction`: what a structure of the chain is for.
+const VK_LAYER_LINK_INFO, VK_LOADER_DATA_CALLBACK = UInt32(0), UInt32(1)
+
+struct VkNegotiateLayerInterface
+    sType::UInt32
+    pNext::Ptr{Cvoid}
+    loaderLayerInterfaceVersion::UInt32
+    pfnGetInstanceProcAddr::Ptr{Cvoid}
+    pfnGetDeviceProcAddr::Ptr{Cvoid}
+    pfnGetPhysicalDeviceProcAddr::Ptr{Cvoid}
+end
+
+# Where a layer finds the functions under it. `pNext` is the link of whatever
+# is under that.
+struct VkLayerInstanceLink
+    pNext::Ptr{Cvoid}
+    pfnNextGetInstanceProcAddr::Ptr{Cvoid}
+    pfnNextGetPhysicalDeviceProcAddr::Ptr{Cvoid}
+end
+struct VkLayerDeviceLink
+    pNext::Ptr{Cvoid}
+    pfnNextGetInstanceProcAddr::Ptr{Cvoid}
+    pfnNextGetDeviceProcAddr::Ptr{Cvoid}
+end
+
+# The structures of the chain, of the types
+# VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO and ..._DEVICE_CREATE_INFO.
+# `u` is a union in C: a pointer to a link for VK_LAYER_LINK_INFO, a function
+# for VK_LOADER_DATA_CALLBACK. The instance's is two pointers wide, for a
+# member that is not used here.
+struct VkLayerInstanceCreateInfo
+    sType::UInt32
+    pNext::Ptr{Cvoid}
+    _function::UInt32
+    u::NTuple{2,Ptr{Cvoid}}
+end
+struct VkLayerDeviceCreateInfo
+    sType::UInt32
+    pNext::Ptr{Cvoid}
+    _function::UInt32
+    u::Ptr{Cvoid}
+end
+# Where `pNext`, `function` and `u` are, in both.
+const LINK_NEXT = Int(fieldoffset(VkLayerDeviceCreateInfo, 2))
+const LINK_FUNCTION = Int(fieldoffset(VkLayerDeviceCreateInfo, 3))
+const LINK_U = Int(fieldoffset(VkLayerDeviceCreateInfo, 4))
+
+# --- Where things are in Vulkan's own structures.
+
+_vk_offset(::Type{T}, name::Symbol) where {T} = LibVulkan.members(T)[_vk_member(T, name)].offset
+
+# `VkInstanceCreateInfo` and `VkDeviceCreateInfo` name what they have in
+# common the same.
+struct CreateInfoLayout
+    size::Int
+    next::Int
+    layer_count::Int
+    layer_names::Int
+    extension_count::Int
+    extension_names::Int
+end
+CreateInfoLayout(::Type{T}) where {T} = CreateInfoLayout(_vk_size(T), _vk_offset(T, :pNext),
+    _vk_offset(T, :enabledLayerCount), _vk_offset(T, :ppEnabledLayerNames),
+    _vk_offset(T, :enabledExtensionCount), _vk_offset(T, :ppEnabledExtensionNames))
+const INSTANCE_CREATE_INFO = CreateInfoLayout(VkInstanceCreateInfo)
+const DEVICE_CREATE_INFO = CreateInfoLayout(VkDeviceCreateInfo)
+
+const COMMAND_BUFFER_COUNT = _vk_offset(VkCommandBufferAllocateInfo, :commandBufferCount)
+const DEVICE_GROUP_SIZE = _vk_size(VkPhysicalDeviceGroupProperties)
+const DEVICE_GROUP_COUNT = _vk_offset(VkPhysicalDeviceGroupProperties, :physicalDeviceCount)
+const DEVICE_GROUP_DEVICES = _vk_offset(VkPhysicalDeviceGroupProperties, :physicalDevices)
+
+# --- Loading the layer.
+
+const VALIDATION_LAYER_ENTRY = Ref{Ptr{Cvoid}}(C_NULL)      # the layer's `vkGetInstanceProcAddr`
 const VALIDATION_LAYER_LOOKED = Ref(false)
+const VALIDATION_LAYER_PROBLEM = Ref("")                    # why there is no layer, if there is none
+# The instance extensions that the layer implements itself.
+const VALIDATION_LAYER_EXTENSIONS = String[]
 
-# The layer's `vkGetInstanceProcAddr`, or a null pointer if there is no layer.
+# The layer's `vkGetInstanceProcAddr`; a null pointer if the layer cannot be
+# used, and `_validation_layer_problem` says why.
 function _validation_layer_entry()
     @lock DRIVER_LOCK begin
         if !VALIDATION_LAYER_LOOKED[]
             VALIDATION_LAYER_LOOKED[] = true
-            for name in VALIDATION_LAYER_NAMES
-                handle = Libdl.dlopen(name, Libdl.RTLD_LAZY; throw_error = false)
-                handle === nothing && continue
-                negotiate = Libdl.dlsym(handle, :vkNegotiateLoaderLayerInterfaceVersion; throw_error = false)
-                negotiate === nothing && continue
-                # VkNegotiateLayerInterface: sType, pNext, version, then three functions.
-                interface = UInt64[1, 0, 2, 0, 0, 0]
-                ccall(negotiate, Int32, (Ptr{UInt64},), interface) == 0 || continue
-                interface[4] == 0 && continue
-                VALIDATION_LAYER_ENTRY[] = Ptr{Cvoid}(interface[4])
-                break
+            VALIDATION_LAYER_ENTRY[], VALIDATION_LAYER_PROBLEM[] = _load_validation_layer()
+            if VALIDATION_LAYER_ENTRY[] != C_NULL
+                list = _vk_global(VALIDATION_LAYER_ENTRY[], "vkEnumerateInstanceExtensionProperties")
+                append!(empty!(VALIDATION_LAYER_EXTENSIONS), _extension_names((count, properties) ->
+                    ccall(list, VkResult, (Cstring, Ptr{UInt32}, Ptr{VkExtensionProperties}),
+                          VALIDATION_LAYER_NAME, count, properties), list))
             end
         end
         return VALIDATION_LAYER_ENTRY[]
     end
+end
+_validation_layer_problem() = @lock DRIVER_LOCK VALIDATION_LAYER_PROBLEM[]
+
+function _load_validation_layer()
+    VALIDATION_LAYER_ARTIFACT === nothing &&
+        return C_NULL, "there is no build of it for this kind of machine"
+    path = joinpath(Artifacts.artifact_path(VALIDATION_LAYER_ARTIFACT), VALIDATION_LAYER_LIBRARY)
+    isfile(path) || return C_NULL, "its artifact is not installed (" * path * ")"
+    # The layer is written in C++, and uses the C++ library that comes with Julia.
+    @static isdefined(CompilerSupportLibraries_jll, :eager_mode) &&
+        CompilerSupportLibraries_jll.eager_mode()
+    handle = Libdl.dlopen(path, Libdl.RTLD_LAZY | Libdl.RTLD_DEEPBIND; throw_error = false)
+    handle === nothing &&
+        return C_NULL, "its library could not be loaded (`Libdl.dlopen(\"" * path * "\")` says why)"
+    negotiate = Libdl.dlsym(handle, :vkNegotiateLoaderLayerInterfaceVersion; throw_error = false)
+    negotiate === nothing && return C_NULL, "it has no `vkNegotiateLoaderLayerInterfaceVersion`"
+    # The first call a loader makes to a layer: the newest version of the
+    # interface the loader speaks goes in, the one both speak comes out, and
+    # with version 2 the layer's entry points do too.
+    interface = Ref(VkNegotiateLayerInterface(LAYER_NEGOTIATE_INTERFACE_STRUCT, C_NULL,
+                                              LOADER_LAYER_INTERFACE_VERSION, C_NULL, C_NULL, C_NULL))
+    result = ccall(negotiate, VkResult, (Ref{VkNegotiateLayerInterface},), interface)
+    version = interface[].loaderLayerInterfaceVersion
+    (result == VK_SUCCESS && version == LOADER_LAYER_INTERFACE_VERSION &&
+     interface[].pfnGetInstanceProcAddr != C_NULL) ||
+        return C_NULL, string("it does not speak version ", LOADER_LAYER_INTERFACE_VERSION,
+                              " of the interface between loader and layer (",
+                              vulkan_result_name(result), ", version ", version, ")")
+    return interface[].pfnGetInstanceProcAddr, ""
+end
+
+# The names of the extensions that `list(count, properties)` lists, a function
+# of Vulkan's with its first arguments filled in; none if `pointer`, the
+# function it calls, is null or it fails.
+function _extension_names(list::F, pointer::Ptr{Cvoid}) where {F}
+    pointer == C_NULL && return String[]
+    count = Ref{UInt32}(0)
+    while true
+        list(count, C_NULL) == VK_SUCCESS || return String[]
+        properties = Vector{VkExtensionProperties}(undef, count[])
+        code = list(count, properties)
+        code == VK_INCOMPLETE && continue           # there are more than a moment ago
+        code == VK_SUCCESS || return String[]
+        return String[properties[i].extensionName for i in 1:count[]]
+    end
+end
+
+# --- What is kept of the instances and devices made through the layer.
+#
+# By the first word of the instance or device, which is also that of what
+# belongs to it. The functions below are called from C, by the layer, so none
+# of them may throw, and what they wait for must not be something that lets
+# another task run in the middle of the layer.
+
+mutable struct LayeredInstance
+    const instance::Ptr{Cvoid}
+    const below::Ptr{Cvoid}             # the `vkGetInstanceProcAddr` of what is under the layer
+    const loader::Bool                  # whether that is a loader, which sees to its objects itself
+    const word::Ptr{Cvoid}              # the word of its own, to free; null over a loader
+    create_device::Ptr{Cvoid}           # the layer's `vkCreateDevice`
+    device_extensions::Vector{String}   # the device extensions the layer implements itself
+end
+struct LayeredDevice
+    get_proc_addr::Ptr{Cvoid}           # the driver's `vkGetDeviceProcAddr`
+end
+const LAYERED_INSTANCES = Dict{Ptr{Cvoid},LayeredInstance}()
+const LAYERED_DEVICES = Dict{Ptr{Cvoid},LayeredDevice}()        # only those over a driver on its own
+const LAYER_LOCK = Threads.SpinLock()
+
+_layered_instance(word::Ptr{Cvoid}) = @lock LAYER_LOCK get(LAYERED_INSTANCES, word, nothing)
+_layered_device(word::Ptr{Cvoid}) = @lock LAYER_LOCK get(LAYERED_DEVICES, word, nothing)
+
+_first_word(object::Ptr{Cvoid}) = unsafe_load(Ptr{Ptr{Cvoid}}(object))
+_stamp!(object::Ptr{Cvoid}, word::Ptr{Cvoid}) =
+    object == C_NULL ? nothing : unsafe_store!(Ptr{Ptr{Cvoid}}(object), word)
+# A function of `object`, or of none, from a `vkGetInstanceProcAddr` or `vkGetDeviceProcAddr`.
+_proc(entry::Ptr{Cvoid}, object::Ptr{Cvoid}, name::String) =
+    ccall(entry, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring), object, name)
+
+# The address of what a `Ref` holds, good for as long as the `Ref` is preserved.
+_address(ref::Base.RefValue{T}) where {T} = Ptr{Cvoid}(Base.unsafe_convert(Ptr{T}, ref))
+
+# The bytes of the structure at `info`, to change without changing the caller's.
+function _copy_structure(info::Ptr{Cvoid}, size::Int)
+    copy = Vector{UInt8}(undef, size)
+    GC.@preserve copy unsafe_copyto!(pointer(copy), Ptr{UInt8}(info), size)
+    return copy
 end
 
 # `@cfunction` wants its function to exist where it is written.
@@ -123,109 +282,313 @@ function _bottom_enumerate_physical_devices end
 function _bottom_get_device_queue end
 function _bottom_get_device_queue2 end
 function _bottom_instance_proc end
-function _loader_instance_proc end
-function _loader_create_instance end
-function _loader_create_device end
 function _layer_no_physical_device_proc end
 function _layer_set_loader_data end
-function _top_create_device_1 end
-function _top_create_device_2 end
-function _top_create_instance_1 end
-function _top_create_instance_2 end
-function _top_instance_proc_1 end
-function _top_instance_proc_2 end
+function _top_create_device end
+function _top_create_instance_lavapipe end
+function _top_create_instance_loader end
+function _top_instance_proc_lavapipe end
+function _top_instance_proc_loader end
 
-mutable struct LayeredInstance
-    const instance::Ptr{Cvoid}
-    const key::Ptr{Cvoid}               # the word of its own, to free; null if the loader below made it
-    create_device::Ptr{Cvoid}           # the layer's `vkCreateDevice`
+# --- The top: what FrontPane calls.
+
+# What is under the layer. A function called from C cannot be told, so there
+# is one entry point for each.
+const BELOW_LAVAPIPE, BELOW_LOADER = 1, 2
+_below_entry(below::Int) = below == BELOW_LAVAPIPE ? LAVAPIPE_ENTRY[] : SYSTEM_LOADER_ENTRY[]
+
+# The `vkGetInstanceProcAddr` of the validation layer over that. For once the
+# layer and what is under it are loaded (see `_driver`).
+_layered_entry(below::Int) =
+    below == BELOW_LAVAPIPE ? @cfunction(_top_instance_proc_lavapipe, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring)) :
+    @cfunction(_top_instance_proc_loader, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring))
+
+function _top_instance_proc(below::Int, instance::Ptr{Cvoid}, name::Cstring)
+    text = unsafe_string(name)
+    text == "vkGetInstanceProcAddr" && return _layered_entry(below)
+    text == "vkCreateInstance" && return (
+        below == BELOW_LAVAPIPE ?
+            @cfunction(_top_create_instance_lavapipe, Int32, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}})) :
+            @cfunction(_top_create_instance_loader, Int32, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}})))
+    text == "vkCreateDevice" &&
+        return @cfunction(_top_create_device, Int32, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}))
+    # What can be asked before there is an instance (the version, the
+    # extensions) is answered by what is under the layer.
+    instance == C_NULL && return _proc(_below_entry(below), C_NULL, text)
+    return _proc(VALIDATION_LAYER_ENTRY[], instance, text)
 end
-struct LayeredDevice
-    get_proc_addr::Ptr{Cvoid}           # the driver's `vkGetDeviceProcAddr`
+_top_instance_proc_lavapipe(instance::Ptr{Cvoid}, name::Cstring)::Ptr{Cvoid} =
+    _top_instance_proc(BELOW_LAVAPIPE, instance, name)
+_top_instance_proc_loader(instance::Ptr{Cvoid}, name::Cstring)::Ptr{Cvoid} =
+    _top_instance_proc(BELOW_LOADER, instance, name)
+
+# `vkCreateInstance`, through the layer. The chain a loader puts in front of
+# the application's own:
+#
+#     VK_LAYER_LINK_INFO -> the layer's link -> the bottom's link
+#     VK_LOADER_DATA_CALLBACK
+#
+# The layer's link names the bottom, the bottom's names what is under it.
+function _top_create_instance(below::Int, info::Ptr{Cvoid}, allocator::Ptr{Cvoid}, out::Ptr{Ptr{Cvoid}})
+    layer = VALIDATION_LAYER_ENTRY[]
+    create = _proc(layer, C_NULL, "vkCreateInstance")
+    create == C_NULL && return VK_ERROR_INITIALIZATION_FAILED
+    layout, sType = INSTANCE_CREATE_INFO, VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO
+    no_physical_device_proc = @cfunction(_layer_no_physical_device_proc, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring))
+    below_link = Ref(VkLayerInstanceLink(C_NULL, _below_entry(below), no_physical_device_proc))
+    layer_link = Ref(VkLayerInstanceLink(_address(below_link),
+        @cfunction(_bottom_instance_proc, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring)), no_physical_device_proc))
+    callback = Ref(VkLayerInstanceCreateInfo(sType, unsafe_load(Ptr{Ptr{Cvoid}}(info + layout.next)),
+        VK_LOADER_DATA_CALLBACK,
+        (@cfunction(_layer_set_loader_data, Int32, (Ptr{Cvoid}, Ptr{Cvoid})), C_NULL)))
+    links = Ref(VkLayerInstanceCreateInfo(sType, _address(callback), VK_LAYER_LINK_INFO,
+                                          (_address(layer_link), C_NULL)))
+    copy = _copy_structure(info, layout.size)
+    result = GC.@preserve below_link layer_link callback links copy begin
+        unsafe_store!(Ptr{Ptr{Cvoid}}(pointer(copy) + layout.next), _address(links))
+        ccall(create, VkResult, (Ptr{UInt8}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), copy, allocator, out)
+    end
+    result == VK_SUCCESS || return result
+    # The bottom has noted the instance. The layer's `vkCreateDevice` is where
+    # its devices are made (see `_top_create_device`).
+    instance = unsafe_load(out)
+    record = _layered_instance(_first_word(instance))
+    record === nothing && return VK_ERROR_INITIALIZATION_FAILED
+    record.create_device = _proc(layer, instance, "vkCreateDevice")
+    return result
 end
-# By the first word of the instance or device.
-const LAYERED_INSTANCES = Dict{Ptr{Cvoid},LayeredInstance}()
-const LAYERED_DEVICES = Dict{Ptr{Cvoid},LayeredDevice}()
-const LAYER_LOCK = ReentrantLock()
+_top_create_instance_lavapipe(info::Ptr{Cvoid}, allocator::Ptr{Cvoid}, out::Ptr{Ptr{Cvoid}})::Int32 =
+    _top_create_instance(BELOW_LAVAPIPE, info, allocator, out)
+_top_create_instance_loader(info::Ptr{Cvoid}, allocator::Ptr{Cvoid}, out::Ptr{Ptr{Cvoid}})::Int32 =
+    _top_create_instance(BELOW_LOADER, info, allocator, out)
 
-_first_word(object::Ptr{Cvoid}) = unsafe_load(Ptr{Ptr{Cvoid}}(object))
-_stamp!(object::Ptr{Cvoid}, key::Ptr{Cvoid}) =
-    object == C_NULL ? nothing : unsafe_store!(Ptr{Ptr{Cvoid}}(object), key)
-_proc(entry::Ptr{Cvoid}, object::Ptr{Cvoid}, name::String) =
-    ccall(entry, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring), object, name)
-_layered_instance(key::Ptr{Cvoid}) = @lock LAYER_LOCK LAYERED_INSTANCES[key]
-_layered_device(key::Ptr{Cvoid}) = @lock LAYER_LOCK LAYERED_DEVICES[key]
+# `vkCreateDevice`, through the layer, with the same chain for a device. Over
+# a driver on its own, the functions of the device that are under the layer
+# are the bottom's too; a loader's are the loader's own.
+function _top_create_device(physical_device::Ptr{Cvoid}, info::Ptr{Cvoid}, allocator::Ptr{Cvoid},
+                            out::Ptr{Ptr{Cvoid}})::Int32
+    record = _layered_instance(_first_word(physical_device))
+    (record === nothing || record.create_device == C_NULL) && return VK_ERROR_INITIALIZATION_FAILED
+    layer, layout, sType = VALIDATION_LAYER_ENTRY[], DEVICE_CREATE_INFO, VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO
+    if isempty(record.device_extensions)
+        # Asked here, not by the bottom, which the layer calls in the middle
+        # of making a device.
+        list = _proc(layer, record.instance, "vkEnumerateDeviceExtensionProperties")
+        record.device_extensions = _extension_names((count, properties) ->
+            ccall(list, VkResult, (Ptr{Cvoid}, Cstring, Ptr{UInt32}, Ptr{VkExtensionProperties}),
+                  physical_device, VALIDATION_LAYER_NAME, count, properties), list)
+    end
+    device_proc = _proc(record.below, record.instance, "vkGetDeviceProcAddr")
+    below_link = Ref(VkLayerDeviceLink(C_NULL, record.below, device_proc))
+    layer_link = Ref(VkLayerDeviceLink(_address(below_link),
+        @cfunction(_bottom_instance_proc, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring)),
+        record.loader ? device_proc : @cfunction(_bottom_device_proc, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring))))
+    callback = Ref(VkLayerDeviceCreateInfo(sType, unsafe_load(Ptr{Ptr{Cvoid}}(info + layout.next)),
+        VK_LOADER_DATA_CALLBACK, @cfunction(_layer_set_loader_data, Int32, (Ptr{Cvoid}, Ptr{Cvoid}))))
+    links = Ref(VkLayerDeviceCreateInfo(sType, _address(callback), VK_LAYER_LINK_INFO, _address(layer_link)))
+    copy = _copy_structure(info, layout.size)
+    return GC.@preserve below_link layer_link callback links copy begin
+        unsafe_store!(Ptr{Ptr{Cvoid}}(pointer(copy) + layout.next), _address(links))
+        ccall(record.create_device, VkResult, (Ptr{Cvoid}, Ptr{UInt8}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}),
+              physical_device, copy, allocator, out)
+    end
+end
 
-const VK_LAYER_CREATE_INFO_INSTANCE, VK_LAYER_CREATE_INFO_DEVICE = 47, 48    # the loader's sTypes
-const VK_LAYER_LINK_INFO, VK_LAYER_DATA_CALLBACK = 0, 1
-
-# What a layer calls to have the loader fill in an object it made itself.
+# VK_LOADER_DATA_CALLBACK: what a layer calls for an object it made itself by
+# calling down, a command buffer for one, to have it filled in as the loader
+# fills in the ones the application makes. The loader's word is that of the
+# instance or device the object belongs to.
 function _layer_set_loader_data(parent::Ptr{Cvoid}, object::Ptr{Cvoid})::Int32
+    (parent == C_NULL || object == C_NULL) && return VK_ERROR_INITIALIZATION_FAILED
     _stamp!(object, _first_word(parent))
-    return 0
+    return VK_SUCCESS
 end
+
+# The `vk_layerGetPhysicalDeviceProcAddr` of what is under the layer: it has
+# no functions of physical devices that are not found by name.
 _layer_no_physical_device_proc(::Ptr{Cvoid}, ::Cstring)::Ptr{Cvoid} = C_NULL
 
-# --- The bottom: what the layer calls, over a driver that has no loader.
+# --- The bottom: what the layer calls.
 
+# The structure of the type `sType` and for `kind` in the `pNext` chain of the
+# structure at `info`; a null pointer if there is none.
+function _chain_info(info::Ptr{Cvoid}, sType::UInt32, kind::UInt32)
+    node = unsafe_load(Ptr{Ptr{Cvoid}}(info + LINK_NEXT))
+    while node != C_NULL
+        unsafe_load(Ptr{UInt32}(node)) == sType && unsafe_load(Ptr{UInt32}(node + LINK_FUNCTION)) == kind &&
+            return node
+        node = unsafe_load(Ptr{Ptr{Cvoid}}(node + LINK_NEXT))
+    end
+    return C_NULL
+end
+
+# What a layer does first in `vkCreateInstance` and `vkCreateDevice`: take
+# the link that is for it out of the chain, and leave the next one in its
+# place for whatever it calls. A null pointer if there is no link.
+function _take_link(info::Ptr{Cvoid}, sType::UInt32)
+    node = _chain_info(info, sType, VK_LAYER_LINK_INFO)
+    node == C_NULL && return C_NULL
+    link = unsafe_load(Ptr{Ptr{Cvoid}}(node + LINK_U))
+    link == C_NULL && return C_NULL
+    unsafe_store!(Ptr{Ptr{Cvoid}}(node + LINK_U), unsafe_load(Ptr{Ptr{Cvoid}}(link)))    # the link's `pNext`
+    return link
+end
+
+# The extensions of the layer's own, `layer`, that are not passed on when
+# they are enabled: the ones that what is under the layer does not offer too.
+# The layer implements them; a driver or loader that does not know a name
+# would refuse to make an instance or device with it. This is what a loader
+# does before it calls a driver. The ones that are offered below as well,
+# VK_EXT_debug_utils for one, are passed on, so that what a driver has to say
+# is heard along with the layer.
+_kept_from_below(layer::Vector{String}, offered::Vector{String}) =
+    filter(name -> !(name in offered), layer)
+
+# Call `f` with a copy of the `VkInstanceCreateInfo` or `VkDeviceCreateInfo`
+# at `info` as what is under the layer is to see it: without the extensions
+# `dropped`, without the structures of the type `link` in its chain, and, for
+# a driver, without layers, which are not a driver's business.
+#
+# The structures of the chain are not copied, so the ones in front of a link
+# structure are changed for the length of the call. The links are the first
+# of the chain unless the layer puts something in front of them, so that is
+# the copy and nothing else.
+function _for_below(f::F, info::Ptr{Cvoid}, layout::CreateInfoLayout, link::UInt32, loader::Bool,
+                    dropped::Vector{String}) where {F}
+    copy = _copy_structure(info, layout.size)
+    names = Ptr{UInt8}[]
+    enabled = unsafe_load(Ptr{Ptr{Ptr{UInt8}}}(info + layout.extension_names))
+    for i in 1:unsafe_load(Ptr{UInt32}(info + layout.extension_count))
+        name = unsafe_load(enabled, i)
+        unsafe_string(name) in dropped || push!(names, name)
+    end
+    undo = Tuple{Ptr{Ptr{Cvoid}},Ptr{Cvoid}}[]
+    GC.@preserve copy names begin
+        base = Ptr{Cvoid}(pointer(copy))
+        unsafe_store!(Ptr{UInt32}(base + layout.extension_count), UInt32(length(names)))
+        unsafe_store!(Ptr{Ptr{Cvoid}}(base + layout.extension_names),
+                      isempty(names) ? C_NULL : Ptr{Cvoid}(pointer(names)))
+        if !loader
+            unsafe_store!(Ptr{UInt32}(base + layout.layer_count), UInt32(0))
+            unsafe_store!(Ptr{Ptr{Cvoid}}(base + layout.layer_names), C_NULL)
+        end
+        at = Ptr{Ptr{Cvoid}}(base + layout.next)        # the `pNext` that leads to `node`
+        node = unsafe_load(at)
+        while node != C_NULL
+            next = unsafe_load(Ptr{Ptr{Cvoid}}(node + LINK_NEXT))
+            if unsafe_load(Ptr{UInt32}(node)) == link
+                push!(undo, (at, node))
+                unsafe_store!(at, next)
+            else
+                at = Ptr{Ptr{Cvoid}}(node + LINK_NEXT)
+            end
+            node = next
+        end
+        result = f(base)
+        for (at, node) in Iterators.reverse(undo)
+            unsafe_store!(at, node)
+        end
+        return result
+    end
+end
+
+# The `vkGetInstanceProcAddr` under the layer. The functions that hand out an
+# instance, a physical device or a device are the bottom's; the rest are
+# those of what is under it.
 function _bottom_instance_proc(instance::Ptr{Cvoid}, name::Cstring)::Ptr{Cvoid}
     text = unsafe_string(name)
     text == "vkGetInstanceProcAddr" &&
         return @cfunction(_bottom_instance_proc, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring))
-    text == "vkGetDeviceProcAddr" &&
-        return @cfunction(_bottom_device_proc, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring))
+    # These two are found whatever the instance: a layer asks for the first
+    # without one, and layers older than the rule asked for the second so too.
     text == "vkCreateInstance" &&
         return @cfunction(_bottom_create_instance, Int32, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}))
+    text == "vkCreateDevice" &&
+        return @cfunction(_bottom_create_device, Int32, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}))
+    instance == C_NULL && return C_NULL
+    record = _layered_instance(_first_word(instance))
+    record === nothing && return C_NULL
+    below = _proc(record.below, instance, text)
+    below == C_NULL && return C_NULL
     text == "vkDestroyInstance" &&
         return @cfunction(_bottom_destroy_instance, Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}))
+    record.loader && return below
+    text == "vkGetDeviceProcAddr" &&
+        return @cfunction(_bottom_device_proc, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring))
     text == "vkEnumeratePhysicalDevices" &&
         return @cfunction(_bottom_enumerate_physical_devices, Int32, (Ptr{Cvoid}, Ptr{UInt32}, Ptr{Ptr{Cvoid}}))
     (text == "vkEnumeratePhysicalDeviceGroups" || text == "vkEnumeratePhysicalDeviceGroupsKHR") &&
-        return @cfunction(_bottom_enumerate_physical_device_groups, Int32, (Ptr{Cvoid}, Ptr{UInt32}, Ptr{UInt8}))
-    text == "vkCreateDevice" &&
-        return @cfunction(_bottom_create_device, Int32, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}))
-    return ccall(LAVAPIPE_ENTRY[], Ptr{Cvoid}, (Ptr{Cvoid}, Cstring), instance, name)
+        return @cfunction(_bottom_enumerate_physical_device_groups, Int32, (Ptr{Cvoid}, Ptr{UInt32}, Ptr{Cvoid}))
+    return below
 end
 
 function _bottom_create_instance(info::Ptr{Cvoid}, allocator::Ptr{Cvoid}, out::Ptr{Ptr{Cvoid}})::Int32
-    result = ccall(_proc(LAVAPIPE_ENTRY[], C_NULL, "vkCreateInstance"), Int32,
-                   (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), info, allocator, out)
-    result == 0 || return result
+    sType = VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO
+    link = _take_link(info, sType)
+    link == C_NULL && return VK_ERROR_INITIALIZATION_FAILED
+    below = unsafe_load(Ptr{VkLayerInstanceLink}(link)).pfnNextGetInstanceProcAddr
+    create = _proc(below, C_NULL, "vkCreateInstance")
+    create == C_NULL && return VK_ERROR_INITIALIZATION_FAILED
+    loader = below == SYSTEM_LOADER_ENTRY[]
+    list = _proc(below, C_NULL, "vkEnumerateInstanceExtensionProperties")
+    offered = _extension_names((count, properties) ->
+        ccall(list, VkResult, (Cstring, Ptr{UInt32}, Ptr{VkExtensionProperties}), C_NULL, count, properties), list)
+    dropped = _kept_from_below(VALIDATION_LAYER_EXTENSIONS, offered)
+    result = _for_below(info, INSTANCE_CREATE_INFO, sType, loader, dropped) do stripped
+        ccall(create, VkResult, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), stripped, allocator, out)
+    end
+    result == VK_SUCCESS || return result
     instance = unsafe_load(out)
-    key = Libc.malloc(8)
-    _stamp!(instance, key)
-    @lock LAYER_LOCK LAYERED_INSTANCES[key] = LayeredInstance(instance, key, C_NULL)
+    word = C_NULL
+    if !loader
+        word = Libc.malloc(sizeof(Ptr{Cvoid}))
+        _stamp!(instance, word)
+    end
+    record = LayeredInstance(instance, below, loader, word, C_NULL, String[])
+    @lock LAYER_LOCK LAYERED_INSTANCES[_first_word(instance)] = record
     return result
 end
 
 function _bottom_destroy_instance(instance::Ptr{Cvoid}, allocator::Ptr{Cvoid})::Cvoid
     instance == C_NULL && return
-    key = _first_word(instance)
-    ccall(_proc(LAVAPIPE_ENTRY[], instance, "vkDestroyInstance"), Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}), instance, allocator)
-    @lock LAYER_LOCK delete!(LAYERED_INSTANCES, key)
-    Libc.free(key)
+    # Forgotten before it is destroyed: a loader may give the next instance the same word.
+    record = @lock LAYER_LOCK pop!(LAYERED_INSTANCES, _first_word(instance), nothing)
+    record === nothing && return
+    destroy = _proc(record.below, instance, "vkDestroyInstance")
+    destroy == C_NULL || ccall(destroy, Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}), instance, allocator)
+    Libc.free(record.word)
     return
 end
 
-function _bottom_enumerate_physical_devices(instance::Ptr{Cvoid}, count::Ptr{UInt32}, devices::Ptr{Ptr{Cvoid}})::Int32
-    result = ccall(_proc(LAVAPIPE_ENTRY[], instance, "vkEnumeratePhysicalDevices"), Int32,
-                   (Ptr{Cvoid}, Ptr{UInt32}, Ptr{Ptr{Cvoid}}), instance, count, devices)
-    if devices != C_NULL && (result == 0 || result == 5)             # VK_SUCCESS, VK_INCOMPLETE
+function _bottom_enumerate_physical_devices(instance::Ptr{Cvoid}, count::Ptr{UInt32},
+                                            devices::Ptr{Ptr{Cvoid}})::Int32
+    record = _layered_instance(_first_word(instance))
+    record === nothing && return VK_ERROR_INITIALIZATION_FAILED
+    enumerate = _proc(record.below, instance, "vkEnumeratePhysicalDevices")
+    enumerate == C_NULL && return VK_ERROR_INITIALIZATION_FAILED
+    result = ccall(enumerate, VkResult, (Ptr{Cvoid}, Ptr{UInt32}, Ptr{Ptr{Cvoid}}), instance, count, devices)
+    if devices != C_NULL && (result == VK_SUCCESS || result == VK_INCOMPLETE)
         for i in 1:unsafe_load(count)
-            _stamp!(unsafe_load(devices, i), _first_word(instance))
+            _stamp!(unsafe_load(devices, i), record.word)
         end
     end
     return result
 end
 
-function _bottom_enumerate_physical_device_groups(instance::Ptr{Cvoid}, count::Ptr{UInt32}, groups::Ptr{UInt8})::Int32
-    result = ccall(_proc(LAVAPIPE_ENTRY[], instance, "vkEnumeratePhysicalDeviceGroups"), Int32,
-                   (Ptr{Cvoid}, Ptr{UInt32}, Ptr{UInt8}), instance, count, groups)
-    if groups != C_NULL && (result == 0 || result == 5)
+function _bottom_enumerate_physical_device_groups(instance::Ptr{Cvoid}, count::Ptr{UInt32},
+                                                  groups::Ptr{Cvoid})::Int32
+    record = _layered_instance(_first_word(instance))
+    record === nothing && return VK_ERROR_INITIALIZATION_FAILED
+    # One function under two names, since Vulkan 1.1.
+    enumerate = _proc(record.below, instance, "vkEnumeratePhysicalDeviceGroups")
+    enumerate == C_NULL && (enumerate = _proc(record.below, instance, "vkEnumeratePhysicalDeviceGroupsKHR"))
+    enumerate == C_NULL && return VK_ERROR_INITIALIZATION_FAILED
+    result = ccall(enumerate, VkResult, (Ptr{Cvoid}, Ptr{UInt32}, Ptr{Cvoid}), instance, count, groups)
+    if groups != C_NULL && (result == VK_SUCCESS || result == VK_INCOMPLETE)
         for i in 1:unsafe_load(count)
-            group = groups + 288 * (i - 1)                           # VkPhysicalDeviceGroupProperties
-            for d in 1:unsafe_load(Ptr{UInt32}(group + 16))
-                _stamp!(unsafe_load(Ptr{Ptr{Cvoid}}(group + 24), d), _first_word(instance))
+            group = groups + DEVICE_GROUP_SIZE * (i - 1)
+            for d in 1:unsafe_load(Ptr{UInt32}(group + DEVICE_GROUP_COUNT))
+                _stamp!(unsafe_load(Ptr{Ptr{Cvoid}}(group + DEVICE_GROUP_DEVICES), d), record.word)
             end
         end
     end
@@ -234,17 +597,40 @@ end
 
 function _bottom_create_device(physical_device::Ptr{Cvoid}, info::Ptr{Cvoid}, allocator::Ptr{Cvoid},
                                out::Ptr{Ptr{Cvoid}})::Int32
-    instance = _layered_instance(_first_word(physical_device)).instance
-    result = ccall(_proc(LAVAPIPE_ENTRY[], instance, "vkCreateDevice"), Int32,
-                   (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), physical_device, info, allocator, out)
-    result == 0 || return result
-    key = Libc.malloc(8)
-    _stamp!(unsafe_load(out), key)
-    @lock LAYER_LOCK LAYERED_DEVICES[key] = LayeredDevice(_proc(LAVAPIPE_ENTRY[], instance, "vkGetDeviceProcAddr"))
+    record = _layered_instance(_first_word(physical_device))
+    record === nothing && return VK_ERROR_INITIALIZATION_FAILED
+    sType = VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO
+    link = _take_link(info, sType)
+    link == C_NULL && return VK_ERROR_INITIALIZATION_FAILED
+    device_proc = unsafe_load(Ptr{VkLayerDeviceLink}(link)).pfnNextGetDeviceProcAddr
+    create = _proc(record.below, record.instance, "vkCreateDevice")
+    (create == C_NULL || device_proc == C_NULL) && return VK_ERROR_INITIALIZATION_FAILED
+    list = _proc(record.below, record.instance, "vkEnumerateDeviceExtensionProperties")
+    offered = _extension_names((count, properties) ->
+        ccall(list, VkResult, (Ptr{Cvoid}, Cstring, Ptr{UInt32}, Ptr{VkExtensionProperties}),
+              physical_device, C_NULL, count, properties), list)
+    dropped = _kept_from_below(record.device_extensions, offered)
+    result = _for_below(info, DEVICE_CREATE_INFO, sType, record.loader, dropped) do stripped
+        ccall(create, VkResult, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}),
+              physical_device, stripped, allocator, out)
+    end
+    (result == VK_SUCCESS && !record.loader) || return result
+    word = Libc.malloc(sizeof(Ptr{Cvoid}))
+    _stamp!(unsafe_load(out), word)
+    @lock LAYER_LOCK LAYERED_DEVICES[word] = LayeredDevice(device_proc)
     return result
 end
 
+# --- The bottom of a device, over a driver on its own.
+
+# The `vkGetDeviceProcAddr` under the layer. The functions that hand out a
+# queue or a command buffer are the bottom's; the rest are the driver's.
 function _bottom_device_proc(device::Ptr{Cvoid}, name::Cstring)::Ptr{Cvoid}
+    device == C_NULL && return C_NULL
+    record = _layered_device(_first_word(device))
+    record === nothing && return C_NULL
+    below = ccall(record.get_proc_addr, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring), device, name)
+    below == C_NULL && return C_NULL
     text = unsafe_string(name)
     text == "vkGetDeviceProcAddr" &&
         return @cfunction(_bottom_device_proc, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring))
@@ -255,173 +641,54 @@ function _bottom_device_proc(device::Ptr{Cvoid}, name::Cstring)::Ptr{Cvoid}
     text == "vkGetDeviceQueue2" &&
         return @cfunction(_bottom_get_device_queue2, Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}))
     text == "vkAllocateCommandBuffers" &&
-        return @cfunction(_bottom_allocate_command_buffers, Int32, (Ptr{Cvoid}, Ptr{UInt8}, Ptr{Ptr{Cvoid}}))
-    return ccall(_layered_device(_first_word(device)).get_proc_addr, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring), device, name)
+        return @cfunction(_bottom_allocate_command_buffers, Int32, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}))
+    return below
 end
 
-_device_proc(device::Ptr{Cvoid}, name::String) =
-    _proc(_layered_device(_first_word(device)).get_proc_addr, device, name)
+# The driver's function `name` of `device`; a null pointer if the device is
+# not one of ours.
+function _device_proc(device::Ptr{Cvoid}, name::String)
+    record = _layered_device(_first_word(device))
+    record === nothing && return C_NULL
+    return _proc(record.get_proc_addr, device, name)
+end
 
 function _bottom_destroy_device(device::Ptr{Cvoid}, allocator::Ptr{Cvoid})::Cvoid
     device == C_NULL && return
-    key = _first_word(device)
-    ccall(_device_proc(device, "vkDestroyDevice"), Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}), device, allocator)
-    @lock LAYER_LOCK delete!(LAYERED_DEVICES, key)
-    Libc.free(key)
+    word = _first_word(device)
+    destroy = _device_proc(device, "vkDestroyDevice")
+    @lock LAYER_LOCK delete!(LAYERED_DEVICES, word)
+    destroy == C_NULL && return
+    ccall(destroy, Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}), device, allocator)
+    Libc.free(word)
     return
 end
 
-function _bottom_get_device_queue(device::Ptr{Cvoid}, family::UInt32, index::UInt32, out::Ptr{Ptr{Cvoid}})::Cvoid
-    ccall(_device_proc(device, "vkGetDeviceQueue"), Cvoid, (Ptr{Cvoid}, UInt32, UInt32, Ptr{Ptr{Cvoid}}),
-          device, family, index, out)
+function _bottom_get_device_queue(device::Ptr{Cvoid}, family::UInt32, index::UInt32,
+                                  out::Ptr{Ptr{Cvoid}})::Cvoid
+    get = _device_proc(device, "vkGetDeviceQueue")
+    get == C_NULL && return
+    ccall(get, Cvoid, (Ptr{Cvoid}, UInt32, UInt32, Ptr{Ptr{Cvoid}}), device, family, index, out)
     _stamp!(unsafe_load(out), _first_word(device))
     return
 end
 
 function _bottom_get_device_queue2(device::Ptr{Cvoid}, info::Ptr{Cvoid}, out::Ptr{Ptr{Cvoid}})::Cvoid
-    ccall(_device_proc(device, "vkGetDeviceQueue2"), Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}),
-          device, info, out)
+    get = _device_proc(device, "vkGetDeviceQueue2")
+    get == C_NULL && return
+    ccall(get, Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), device, info, out)
     _stamp!(unsafe_load(out), _first_word(device))
     return
 end
 
-function _bottom_allocate_command_buffers(device::Ptr{Cvoid}, info::Ptr{UInt8}, out::Ptr{Ptr{Cvoid}})::Int32
-    result = ccall(_device_proc(device, "vkAllocateCommandBuffers"), Int32, (Ptr{Cvoid}, Ptr{UInt8}, Ptr{Ptr{Cvoid}}),
-                   device, info, out)
-    result == 0 || return result
-    for i in 1:unsafe_load(Ptr{UInt32}(info + 28))                   # commandBufferCount
+function _bottom_allocate_command_buffers(device::Ptr{Cvoid}, info::Ptr{Cvoid},
+                                          out::Ptr{Ptr{Cvoid}})::Int32
+    allocate = _device_proc(device, "vkAllocateCommandBuffers")
+    allocate == C_NULL && return VK_ERROR_INITIALIZATION_FAILED
+    result = ccall(allocate, VkResult, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), device, info, out)
+    result == VK_SUCCESS || return result
+    for i in 1:unsafe_load(Ptr{UInt32}(info + COMMAND_BUFFER_COUNT))
         _stamp!(unsafe_load(out, i), _first_word(device))
     end
     return result
 end
-
-# --- The bottom over the system's loader. The loader fills in the first word
-# of its objects itself. All that is done here is to take the link structures
-# out again before the loader is called: they are for the layer, and their
-# type is reserved, so the loader is only ever called as an application would.
-
-# Call `f` with a copy of the structure at `info` (of `words` words) whose
-# chain has no structure of the type `link`.
-function _without_links(f::F, info::Ptr{Cvoid}, words::Int, link::Int) where {F}
-    copy = Base.copy(unsafe_wrap(Array, Ptr{UInt64}(info), words))
-    undo = Tuple{Ptr{UInt64},UInt64}[]
-    GC.@preserve copy begin
-        at = pointer(copy, 2)                                        # the `pNext` that leads to `node`
-        node = unsafe_load(at)
-        while node != 0
-            next = unsafe_load(Ptr{UInt64}(node + 8))
-            if unsafe_load(Ptr{UInt32}(node)) == link
-                push!(undo, (at, node))
-                unsafe_store!(at, next)
-            else
-                at = Ptr{UInt64}(node + 8)
-            end
-            node = next
-        end
-        result = f(pointer(copy))
-        for (at, node) in Iterators.reverse(undo)
-            unsafe_store!(at, node)
-        end
-        return result
-    end
-end
-
-function _loader_create_instance(info::Ptr{Cvoid}, allocator::Ptr{Cvoid}, out::Ptr{Ptr{Cvoid}})::Int32
-    create = _proc(SYSTEM_LOADER_ENTRY[], C_NULL, "vkCreateInstance")
-    return _without_links(info, 8, VK_LAYER_CREATE_INFO_INSTANCE) do stripped
-        ccall(create, Int32, (Ptr{UInt64}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), stripped, allocator, out)
-    end
-end
-
-function _loader_create_device(physical_device::Ptr{Cvoid}, info::Ptr{Cvoid}, allocator::Ptr{Cvoid},
-                               out::Ptr{Ptr{Cvoid}})::Int32
-    instance = _layered_instance(_first_word(physical_device)).instance
-    create = _proc(SYSTEM_LOADER_ENTRY[], instance, "vkCreateDevice")
-    return _without_links(info, 9, VK_LAYER_CREATE_INFO_DEVICE) do stripped
-        ccall(create, Int32, (Ptr{Cvoid}, Ptr{UInt64}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), physical_device, stripped, allocator, out)
-    end
-end
-
-function _loader_instance_proc(instance::Ptr{Cvoid}, name::Cstring)::Ptr{Cvoid}
-    text = unsafe_string(name)
-    text == "vkGetInstanceProcAddr" &&
-        return @cfunction(_loader_instance_proc, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring))
-    text == "vkCreateInstance" &&
-        return @cfunction(_loader_create_instance, Int32, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}))
-    text == "vkCreateDevice" &&
-        return @cfunction(_loader_create_device, Int32, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}))
-    return ccall(SYSTEM_LOADER_ENTRY[], Ptr{Cvoid}, (Ptr{Cvoid}, Cstring), instance, name)
-end
-
-# --- The top: what FrontPane calls. `below` is the driver (1: Lavapipe on its
-# own) or the loader (2) under the layer.
-
-_below_entry(below::Int) = below == 1 ? LAVAPIPE_ENTRY[] : SYSTEM_LOADER_ENTRY[]
-# Where the layer finds the functions below it.
-_below_instance_proc(below::Int) = below == 1 ?
-    @cfunction(_bottom_instance_proc, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring)) :
-    @cfunction(_loader_instance_proc, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring))
-
-function _top_instance_proc(below::Int, instance::Ptr{Cvoid}, name::Cstring)
-    text = unsafe_string(name)
-    text == "vkCreateInstance" && return below == 1 ?
-        @cfunction(_top_create_instance_1, Int32, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}})) :
-        @cfunction(_top_create_instance_2, Int32, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}))
-    text == "vkCreateDevice" && return below == 1 ?
-        @cfunction(_top_create_device_1, Int32, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}})) :
-        @cfunction(_top_create_device_2, Int32, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}))
-    # What can be asked before there is an instance is answered from below.
-    instance == C_NULL && return ccall(_below_entry(below), Ptr{Cvoid}, (Ptr{Cvoid}, Cstring), C_NULL, name)
-    return ccall(VALIDATION_LAYER_ENTRY[], Ptr{Cvoid}, (Ptr{Cvoid}, Cstring), instance, name)
-end
-_top_instance_proc_1(instance::Ptr{Cvoid}, name::Cstring)::Ptr{Cvoid} = _top_instance_proc(1, instance, name)
-_top_instance_proc_2(instance::Ptr{Cvoid}, name::Cstring)::Ptr{Cvoid} = _top_instance_proc(2, instance, name)
-
-# The `vkGetInstanceProcAddr` of the validation layer over the driver or loader.
-_layered_entry(below::Int) = below == 1 ?
-    @cfunction(_top_instance_proc_1, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring)) :
-    @cfunction(_top_instance_proc_2, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring))
-
-function _top_create_instance(below::Int, info::Ptr{Cvoid}, allocator::Ptr{Cvoid}, out::Ptr{Ptr{Cvoid}})
-    layer = VALIDATION_LAYER_ENTRY[]
-    copy = unsafe_wrap(Array, Ptr{UInt64}(info), 8) |> Base.copy     # VkInstanceCreateInfo
-    link = UInt64[0, UInt(_below_instance_proc(below)),
-                  UInt(@cfunction(_layer_no_physical_device_proc, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring)))]
-    callback = UInt64[VK_LAYER_CREATE_INFO_INSTANCE, copy[2], VK_LAYER_DATA_CALLBACK,
-                      UInt(@cfunction(_layer_set_loader_data, Int32, (Ptr{Cvoid}, Ptr{Cvoid}))), 0]
-    links = UInt64[VK_LAYER_CREATE_INFO_INSTANCE, UInt(pointer(callback)), VK_LAYER_LINK_INFO,
-                   UInt(pointer(link)), 0]
-    copy[2] = UInt(pointer(links))
-    result = GC.@preserve link callback links ccall(_proc(layer, C_NULL, "vkCreateInstance"), Int32,
-        (Ptr{UInt64}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), copy, allocator, out)
-    result == 0 || return result
-    instance = unsafe_load(out)
-    @lock LAYER_LOCK begin
-        record = get!(() -> LayeredInstance(instance, C_NULL, C_NULL), LAYERED_INSTANCES, _first_word(instance))
-        record.create_device = _proc(layer, instance, "vkCreateDevice")
-    end
-    return result
-end
-_top_create_instance_1(info::Ptr{Cvoid}, allocator::Ptr{Cvoid}, out::Ptr{Ptr{Cvoid}})::Int32 =
-    _top_create_instance(1, info, allocator, out)
-_top_create_instance_2(info::Ptr{Cvoid}, allocator::Ptr{Cvoid}, out::Ptr{Ptr{Cvoid}})::Int32 =
-    _top_create_instance(2, info, allocator, out)
-
-function _top_create_device(below::Int, physical_device::Ptr{Cvoid}, info::Ptr{Cvoid},
-                            allocator::Ptr{Cvoid}, out::Ptr{Ptr{Cvoid}})
-    record = _layered_instance(_first_word(physical_device))
-    copy = unsafe_wrap(Array, Ptr{UInt64}(info), 9) |> Base.copy     # VkDeviceCreateInfo
-    device_proc = below == 1 ? @cfunction(_bottom_device_proc, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring)) :
-                               _proc(SYSTEM_LOADER_ENTRY[], record.instance, "vkGetDeviceProcAddr")
-    link = UInt64[0, UInt(_below_instance_proc(below)), UInt(device_proc)]
-    callback = UInt64[VK_LAYER_CREATE_INFO_DEVICE, copy[2], VK_LAYER_DATA_CALLBACK,
-                      UInt(@cfunction(_layer_set_loader_data, Int32, (Ptr{Cvoid}, Ptr{Cvoid})))]
-    links = UInt64[VK_LAYER_CREATE_INFO_DEVICE, UInt(pointer(callback)), VK_LAYER_LINK_INFO, UInt(pointer(link))]
-    copy[2] = UInt(pointer(links))
-    return GC.@preserve link callback links ccall(record.create_device, Int32,
-        (Ptr{Cvoid}, Ptr{UInt64}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), physical_device, copy, allocator, out)
-end
-_top_create_device_1(physical_device::Ptr{Cvoid}, info::Ptr{Cvoid}, allocator::Ptr{Cvoid},
-                     out::Ptr{Ptr{Cvoid}})::Int32 = _top_create_device(1, physical_device, info, allocator, out)
-_top_create_device_2(physical_device::Ptr{Cvoid}, info::Ptr{Cvoid}, allocator::Ptr{Cvoid},
-                     out::Ptr{Ptr{Cvoid}})::Int32 = _top_create_device(2, physical_device, info, allocator, out)
