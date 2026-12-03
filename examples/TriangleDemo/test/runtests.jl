@@ -3,7 +3,9 @@
 # A headless window draws to an image instead of the screen, and takes its
 # input from `feed_*!` calls instead of the mouse and keyboard. So a test can
 # do what a user would do, then look at the application's state and at the
-# picture it drew.
+# picture it drew. Every window here is also run under the Vulkan validation
+# layer, which logs a Vulkan call that is wrong as an error: the tests fail if
+# anything is logged as a warning or an error.
 
 using TriangleDemo
 using TriangleDemo: App, State, PANEL, step!, scene_transform, perspective,
@@ -12,6 +14,7 @@ using StaticArrays: SVector
 using FrontPane
 using Colors
 using Test
+using Logging: Warn, global_logger
 using Base.ScopedValues: @with
 
 # Where a transform puts a point: divide by w, as the GPU does, for x and y in
@@ -28,8 +31,13 @@ end
 reddish(c) = red(c) > 2 * max(green(c), blue(c))
 bluish(c) = blue(c) > max(red(c), green(c))
 
-@testset "TriangleDemo" begin
-    window = open_window(; headless = true, software = true, size = (800, 600))
+# What is logged as a warning or an error is kept, to check at the end that
+# nothing was.
+logs = Test.TestLogger(min_level = Warn)
+global_logger(logs)
+
+@with FrontPane.HEADLESS => true FrontPane.SOFTWARE => true FrontPane.VALIDATION => true @testset "TriangleDemo" begin
+    window = open_window(; size = (800, 600))
     app = App(window)
     state = app.state
     # Just inside the top left corner of the panel of controls, where no control is.
@@ -188,6 +196,10 @@ bluish(c) = blue(c) > max(red(c), green(c))
 
     @testset "the program" begin
         # The whole thing, as `main` runs it, for a few frames.
-        @test (@with FrontPane.HEADLESS => true FrontPane.SOFTWARE => true FrontPane.FRAME_LIMIT => 3 TriangleDemo.main()) == 0
+        @test (@with FrontPane.FRAME_LIMIT => 3 TriangleDemo.main()) == 0
+    end
+
+    @testset "nothing was logged as a warning or an error" begin
+        @test isempty(logs.logs)
     end
 end
