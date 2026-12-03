@@ -2006,6 +2006,11 @@ end
     feed_mouse_position!(window, 150, 80)
     @test frame(() -> dragged(window)) == (0, 0)
     release!(window)
+    # Nor when the mouse leaves the interface in the frame of the press.
+    press!(window, 50, 80)
+    feed_mouse_position!(window, 150, 80)
+    @test frame(() -> dragged(window)) == (0, 0)
+    release!(window)
     # Leaving the window and coming back is not a jump.
     press!(window, 150, 50)
     feed_mouse_position!(window, NaN, NaN)

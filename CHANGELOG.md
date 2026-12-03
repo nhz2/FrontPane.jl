@@ -87,3 +87,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   coming up that happened first. Presses and releases are now both reported
   as they arrive, each once. The text a key produces still comes when the
   input method has seen the key, which can be after the key came up.
+- `dragged` counted a press on the interface as the start of a drag of the
+  scene when the mouse left the interface in the same frame, and gave the
+  whole way from the press. Whether a press is on the interface is now
+  decided where it was pressed.

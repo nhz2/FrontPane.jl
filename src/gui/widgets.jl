@@ -466,7 +466,7 @@ function _begin_gui_frame!(window::Window)
         if event.locked
             gui.scene_drag = false          # a locked mouse moves by `locked_motion`
         elseif tag === EventTags.button && event.button === Buttons.mouse_left
-            gui.scene_drag = event.pressed && !_on_interface(window, gui.mouse)
+            gui.scene_drag = event.pressed && !_on_interface(window, event.mouse)
         elseif tag === EventTags.motion && gui.scene_drag
             if !(Buttons.mouse_left in event.buttons)
                 gui.scene_drag = false                  # its release was not seen
