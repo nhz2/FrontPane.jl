@@ -78,3 +78,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - `draw_text!` no longer renders or draws a glyph that cannot be seen,
   because it is outside the window or the clip. The whole line is still
   laid out, and the size returned is the same.
+
+### Fixed
+
+- On X11 with an input method (IBus, for one), when several key events were
+  read at once, as after a frame that took long: a held key reported one
+  press too many, and a key going down was reported before another key
+  coming up that happened first. Presses and releases are now both reported
+  as they arrive, each once. The text a key produces still comes when the
+  input method has seen the key, which can be after the key came up.

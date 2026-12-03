@@ -129,7 +129,9 @@ mutable struct X11Window
     sync_size::UInt64                   # the size that has to be drawn first; 0 until it is known
     sync_frame::UInt64                  # the count of frames when one of that size was first seen; 0 before
     sync_time::UInt64                   # and when that was
-    const key_times::Vector{Culong}     # when each key code last went down, see `_x11_key!`
+    # When each key code last went down, and when it last came up, see `_x11_key_is_copy`.
+    const key_times::Vector{Culong}
+    const key_release_times::Vector{Culong}
     # Locking the mouse, see `_set_mouse_lock!`.
     focused::Bool                       # the window has the keyboard
     want_lock::Bool                     # the application wants the mouse locked
@@ -582,6 +584,7 @@ function _create_window!(backend::X11Backend, platform::Platform, request::Reque
     context, positions = _x11_create_input_context(backend, id)
     backend.windows[id] = X11Window(id, inbox, context, positions, (NaN, NaN, NaN, NaN),
                                     (NaN, NaN), true, false, false, sync_counter, -1, 0, 0, 0, zeros(Culong, 256),
+                                    zeros(Culong, 256),
                                     false, false, (NaN, NaN), false, 0)
     # Without this the window shows whatever pointer the screen behind it has.
     _set_cursor!(backend, _handle(id), Cursors.arrow)
@@ -830,12 +833,14 @@ function _x11_handle!(backend::X11Backend, filtered::Bool)
     window === nothing && return
     inbox = window.inbox
 
+    # A key that the input method takes for itself still went down, and came
+    # up: both are told as they come, which is the order they happened in.
     if type == X_KeyPress
         _x11_key!(backend, window, filtered)
-    elseif filtered
-        return
     elseif type == X_KeyRelease
         _x11_key_released!(backend, window)
+    elseif filtered
+        return
     elseif type == X_ButtonPress || type == X_ButtonRelease
         pressed = type == X_ButtonPress
         _x11_mouse_button!(window, Int(_field(event, Cuint, 84)), pressed,
@@ -1144,6 +1149,24 @@ function _x11_xinput_event!(backend::X11Backend, type::Cint, data::Ptr{Cvoid})
     return
 end
 
+# An input method takes each key press and then sends it back, so presses
+# arrive twice, and releases do too. The time of the press tells the copy from
+# a new press: the copy is as old as the newest press of its key that was
+# seen, `last`, or a little older, when more presses of the key were read
+# before it came back (a key that is held, and a frame that takes long). The
+# same goes for releases, with the newest release of the key.
+#
+# Presses and releases are both posted when they are first seen, not when the
+# copy comes: were one posted then and the other not, a key that went down
+# after another came up could be told first.
+#
+# The server counts milliseconds in 32 bits, which start over every 49.7 days,
+# so "older" is by less than `X_KEY_COPY_SPAN`. A press that is older by more
+# is the count having gone round, or a time that someone made up, and is new.
+# Zero is a key that never went down.
+const X_KEY_COPY_SPAN = UInt32(60_000)
+_x11_key_is_copy(last::Culong, time::Culong) = last != 0 && (last - time) % UInt32 < X_KEY_COPY_SPAN
+
 # A key went down. This posts the button event, and the text it produced.
 function _x11_key!(backend::X11Backend, window::X11Window, filtered::Bool)
     event = backend.event
@@ -1153,14 +1176,13 @@ function _x11_key!(backend::X11Backend, window::X11Window, filtered::Bool)
     state = _field(event, Cuint, 80)
     button = 0 < code < 256 ? Int(X_KEY_TO_BUTTON[code + 1]) : 0
 
-    # An input method takes each key press and then sends it back, so presses
-    # arrive twice. The time of the press tells the copy from a new press.
+    # A press is posted once, not again for the copy an input method sends
+    # back (see `_x11_key_is_copy`). Only a new press is remembered: a copy
+    # that was would make the copy of a later press look new.
     # Code 0 marks an event the input method made up to deliver text.
-    if 0 < code < 256
-        difference = time - window.key_times[code + 1]
-        fresh = difference == time || (0 < difference < Culong(1) << 31)
+    if 0 < code < 256 && !_x11_key_is_copy(window.key_times[code + 1], time)
         window.key_times[code + 1] = time
-        if fresh && button != 0
+        if button != 0
             lock(inbox.lock)
             repeat = _has(inbox.buttons, button % UInt8)   # still down: the key is repeating
             unlock(inbox.lock)
@@ -1201,6 +1223,12 @@ end
 function _x11_key_released!(backend::X11Backend, window::X11Window)
     event = backend.event
     code = Int(_field(event, Cuint, 84))
+    # Told once, not again for the copy an input method sends back.
+    if 0 < code < 256
+        time = _field(event, Culong, 56)
+        _x11_key_is_copy(window.key_release_times[code + 1], time) && return
+        window.key_release_times[code + 1] = time
+    end
     # A server that cannot leave them out reports a held key as a release and
     # a press at the same moment, again and again. Such a release is not one.
     display = backend.display

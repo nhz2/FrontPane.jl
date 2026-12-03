@@ -128,15 +128,18 @@ end
         send!(2; code = 38, time = 1000)
         send!(3; code = 38, time = 1100)
         events = collect_events(3, EventTags.button, EventTags.text)
-        @test [(e.tag, e.button, e.pressed, e.text) for e in events] ==
-              [(EventTags.button, Buttons.key_a, true, ""), (EventTags.text, Buttons.none, false, "a"),
-               (EventTags.button, Buttons.key_a, false, "")]
+        # The text comes when the input method has seen the key, if there is
+        # one: after the key went down, and before or after it came up.
+        @test [(e.button, e.pressed) for e in events if e.tag === EventTags.button] ==
+              [(Buttons.key_a, true), (Buttons.key_a, false)]
+        @test [e.text for e in events if e.tag === EventTags.text] == ["a"]
+        @test first(events).tag === EventTags.button
         send!(2; code = 50, time = 2000)
         send!(2; code = 38, state = 1, time = 2100)         # with Shift held: a capital
         send!(2; code = 38, state = 1, time = 2200)         # no release in between: a repeat
         send!(3; code = 38, state = 1, time = 2300)
         send!(3; code = 50, state = 1, time = 2400)
-        events = collect_events(8, EventTags.button, EventTags.text)
+        events = collect_events(7, EventTags.button, EventTags.text)
         @test [e.text for e in events if e.tag === EventTags.text] == ["A", "A"]
         presses = [e for e in events if e.tag === EventTags.button && e.button === Buttons.key_a && e.pressed]
         @test [e.repeat for e in presses] == [false, true]

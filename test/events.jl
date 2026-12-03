@@ -330,6 +330,19 @@ end
     @test_throws ArgumentError stop_text_input!(window)
 end
 
+isdefined(FrontPane, :_x11_key_is_copy) && @testset "X11: a key press and its copy" begin
+    # An input method sends each key press back; the time tells the two apart.
+    copy(last, time) = FrontPane._x11_key_is_copy(Culong(last), Culong(time))
+    @test !copy(0, 5000)                        # the key never went down before
+    @test copy(5000, 5000) && !copy(5000, 5001)
+    # Two presses read before their copies come back: both copies are copies.
+    @test copy(5100, 5000) && copy(5100, 5100)
+    # The server's 32 bits of milliseconds start over: a press after is new, its copy is not.
+    @test !copy(0xffff_fff0, 0x10) && copy(0x10, 0x10) && copy(0x10, 0xffff_fff0)
+    # Older by more than a copy can be: a new press, as after a key was not touched for weeks.
+    @test !copy(3_000_000_000, 100_000_000) && !copy(5_000_000, 1000)
+end
+
 @testset "visibility" begin
     window = headless(size = (32, 32))
     empty!(poll_events!(window))
