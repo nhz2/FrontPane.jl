@@ -67,7 +67,7 @@ export open_window, begin_drawing!, end_drawing!, Commands, begin_commands!, beg
 
 public LibVulkan, @vkcheck, @vkout, @vklist, @vkstruct, VkChain, VkView, VkCView, VulkanFunctions, vulkan_result_name, clear_value,
        copy_to_mapped!, copy_from_mapped!, memory_type,
-       device_extension_names, PlatformError, HEADLESS, SOFTWARE, FRAME_LIMIT
+       device_extension_names, PlatformError, HEADLESS, SOFTWARE, VALIDATION, FRAME_LIMIT
 
 include("namespaced_enum.jl")
 include("vulkan.jl")

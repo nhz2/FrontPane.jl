@@ -49,6 +49,17 @@ end
     @test isempty(validation_messages(() -> wrong_call(window)))
     @test length(FrontPane.LAYERED_INSTANCES) == instances
     close(window)
+
+    # The scoped value is the default of the keyword, and the keyword wins.
+    @with FrontPane.VALIDATION => true begin
+        window = open_window(; headless = true, software = true, size = (16, 8))
+        @test length(FrontPane.LAYERED_INSTANCES) == instances + 1
+        @test length(validation_messages(() -> wrong_call(window))) == 1
+        close(window)
+        window = open_window(; headless = true, software = true, size = (16, 8), validation = false)
+        @test length(FrontPane.LAYERED_INSTANCES) == instances
+        close(window)
+    end
 end
 
 @testset "validation: the layer's own extensions" begin

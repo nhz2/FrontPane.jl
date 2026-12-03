@@ -172,10 +172,10 @@ end
 """
     FrontPane.HEADLESS
 
-The default of `open_window`'s `headless` keyword, a
-`ScopedValue{Union{Nothing,Bool}}`. Where it is not set, `headless` is `false`.
-With [`FrontPane.SOFTWARE`](@ref), it makes every window an application
-opens one that a test can use, with no display and no GPU:
+The default of `open_window`'s `headless` keyword, a `ScopedValue{Bool}`:
+`false` where it is not set. With [`FrontPane.SOFTWARE`](@ref), it makes every
+window an application opens one that a test can use, with no display and no
+GPU:
 
 ```julia
 using Base.ScopedValues: @with
@@ -185,16 +185,25 @@ using Base.ScopedValues: @with
 end
 ```
 """
-const HEADLESS = ScopedValue{Union{Nothing,Bool}}(nothing)
+const HEADLESS = ScopedValue{Bool}(false)
 
 """
     FrontPane.SOFTWARE
 
-The default of `open_window`'s `software` keyword, a
-`ScopedValue{Union{Nothing,Bool}}`. Where it is not set, `software` is `false`.
-See [`FrontPane.HEADLESS`](@ref).
+The default of `open_window`'s `software` keyword, a `ScopedValue{Bool}`:
+`false` where it is not set. See [`FrontPane.HEADLESS`](@ref).
 """
-const SOFTWARE = ScopedValue{Union{Nothing,Bool}}(nothing)
+const SOFTWARE = ScopedValue{Bool}(false)
+
+"""
+    FrontPane.VALIDATION
+
+The default of `open_window`'s `validation` keyword, a `ScopedValue{Bool}`:
+`false` where it is not set. Set for a scope, it runs every window an
+application opens there under the Vulkan validation layer, as a test of the
+whole application may want. See [`FrontPane.HEADLESS`](@ref).
+"""
+const VALIDATION = ScopedValue{Bool}(false)
 
 """
     FrontPane.FRAME_LIMIT
@@ -308,19 +317,20 @@ and they are always on, so an application can count on them:
   `descriptorBindingPartiallyBound` and
   `descriptorBindingVariableDescriptorCount`.
 
-The defaults of `headless`, `software` and `frame_limit` can be changed for a
-scope, with [`FrontPane.HEADLESS`](@ref), [`FrontPane.SOFTWARE`](@ref) and
+The defaults of `headless`, `software`, `validation` and `frame_limit` can be
+changed for a scope, with [`FrontPane.HEADLESS`](@ref),
+[`FrontPane.SOFTWARE`](@ref), [`FrontPane.VALIDATION`](@ref) and
 [`FrontPane.FRAME_LIMIT`](@ref). A keyword wins over a scoped value.
 """
 function open_window(; title::String = "FrontPane",
                      size::Tuple{Integer,Integer} = (1280, 720),
                      maximized::Bool = false,
-                     headless::Bool = something(HEADLESS[], false),
-                     software::Bool = something(SOFTWARE[], false),
+                     headless::Bool = HEADLESS[],
+                     software::Bool = SOFTWARE[],
                      frame_limit::Union{Nothing,Integer} = FRAME_LIMIT[],
                      background::Colorant = RGBA{Float32}(0, 0, 0, 1),
                      font::Font = JULIAMONO,
-                     validation::Bool = false,
+                     validation::Bool = VALIDATION[],
                      device_extensions::AbstractVector{String} = String[],
                      device_features = (),
                      configure_device::F = nothing,

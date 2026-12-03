@@ -987,7 +987,8 @@ end
 @testset "defaults from scoped values" begin
     software_device(window) = (@vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(
         window, window.physical_device)).deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU
-    @test FrontPane.HEADLESS[] === FrontPane.SOFTWARE[] === FrontPane.FRAME_LIMIT[] === nothing
+    @test FrontPane.HEADLESS[] === FrontPane.SOFTWARE[] === FrontPane.VALIDATION[] === false
+    @test FrontPane.FRAME_LIMIT[] === nothing
     # Set for a scope, they are the defaults of `open_window`: here, a
     # headless window on the software renderer, without any keyword.
     window = @with FrontPane.HEADLESS => true FrontPane.SOFTWARE => true open_window(;

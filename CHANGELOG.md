@@ -43,9 +43,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   a headless window.
 - `EventTags.file_dialog`: the answer of the system's file dialog, as an
   event, so that a loop waiting in `wait_events!` wakes for it.
+- `FrontPane.VALIDATION`, a scoped value for the default of `open_window`'s
+  `validation` keyword, as `FrontPane.HEADLESS` and `FrontPane.SOFTWARE` are
+  for theirs.
 
 ### Changed
 
+- `FrontPane.HEADLESS` and `FrontPane.SOFTWARE` are `ScopedValue{Bool}`s that
+  are `false` where they are not set. They were
+  `ScopedValue{Union{Nothing,Bool}}`s that were `nothing` there, which meant
+  the same.
 - `validation = true` works with nothing installed. The Vulkan validation
   layer (`VK_LAYER_KHRONOS_validation`, version 1.4.363) comes with
   FrontPane, and a window is run under it whether it is drawn by the

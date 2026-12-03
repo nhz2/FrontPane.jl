@@ -1060,24 +1060,12 @@ window = open_window(headless = true, software = true, size = (400, 300))   # (w
   that comes with FrontPane. Nothing has to be installed. The driver is used
   for that window only: no environment variable is set, and other code that
   uses Vulkan in the same process is not affected.
+- `validation = true`: every Vulkan call is checked by the Vulkan validation
+  layer, which also comes with FrontPane. What it finds wrong is logged with
+  `@error "Vulkan validation"`.
 
-The two do not depend on each other, and everything else about the window is
-the same as on screen.
-
-`validation = true` works with both, and with a window on screen that a GPU
-draws (on macOS, for now, only where the Vulkan SDK is installed; without it
-a warning is logged and such a window opens without validation). It runs the
-window under the Vulkan validation layer
-(`VK_LAYER_KHRONOS_validation`), which checks every Vulkan call that the
-application and FrontPane make. What is wrong is logged with
-`@error "Vulkan validation"`, with the rule that was broken, and what is only
-doubtful with `@warn`; a call that is wrong often fails silently otherwise.
-The layer comes with FrontPane, as Lavapipe does: nothing has to be installed
-for it, not the Vulkan SDK and not a Vulkan loader. It can be told what else
-to check as its
-[documentation](https://github.com/KhronosGroup/Vulkan-ValidationLayers/blob/main/docs/khronos_validation_layer.md)
-describes, with environment variables such as `VK_LAYER_VALIDATE_SYNC=1`, or
-a `vk_layer_settings.txt` file that `VK_LAYER_SETTINGS_PATH` names.
+The three do not depend on each other, and everything else about the window
+is the same as on screen.
 
 ### Writing a test
 
@@ -1181,13 +1169,14 @@ is not a widget:
 ### Running a whole application in a test
 
 An application's `main` opens its own window, on screen, and loops until the
-window is closed. Three scoped values change the defaults of `open_window`
+window is closed. Four scoped values change the defaults of `open_window`
 from outside, so `main` needs no keywords for testing:
 
 | Keyword of `open_window` | Scoped value | Default |
 |---|---|---|
 | `headless` | `FrontPane.HEADLESS` | `false` |
 | `software` | `FrontPane.SOFTWARE` | `false` |
+| `validation` | `FrontPane.VALIDATION` | `false` |
 | `frame_limit` | `FrontPane.FRAME_LIMIT` | `nothing`: no limit |
 
 After `frame_limit` frames, `should_close(window)` turns `true`, so the
