@@ -720,13 +720,10 @@ address, the address goes to the shaders with the draw call, and the vertex
 shader reads the corner it is working on from it, `gl_VertexIndex` counting
 the corners.
 
-- `glsl"""..."""vert` and `@glsl_file "path.frag"` compile GLSL to SPIR-V
-  when the code that uses them is compiled: while a package precompiles, or
-  when a script is loaded. A mistake in a shader is an error there, with its
-  line. The suffix or the extension says the kind of shader: `vert`, `frag`,
-  `comp`, `geom`, `tesc` or `tese`. `@glsl_file` paths are relative to the file
-  that uses it, and a package is precompiled again when the file changes.
-  Nothing is compiled, or read from a file, when the program runs.
+- `glsl"""..."""vert` and `@glsl_file "path.frag"` compile GLSL to SPIR-V at
+  macro expansion; `compile_glsl(source, :vert)` when called. The suffix or
+  extension is the stage: `vert`, `frag`, `comp`, `geom`, `tesc` or `tese`.
+  `@glsl_file` paths are relative to the file that uses it.
 - `GPUBuffer(window, data)` holds a copy of an array of plain data;
   `write_buffer!(buffer, data)` replaces it, which can be done every frame.
 - `GPUPipeline(window, vertex, fragment; depth = true, blend = false)` takes

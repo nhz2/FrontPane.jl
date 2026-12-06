@@ -1,9 +1,17 @@
-# Shaders written in GLSL, compiled to SPIR-V when the code that uses them is
-# compiled: while a package precompiles, or when a script is loaded. A program
-# needs neither a shader compiler nor shader files when it runs, and an error
-# in a shader is reported where it is written.
+# GLSL compiled to SPIR-V by glslangValidator.
 
-const SHADER_STAGES = ("vert", "frag", "comp", "geom", "tesc", "tese")
+const SHADER_STAGES = (:vert, :frag, :comp, :geom, :tesc, :tese)
+
+"""
+    GLSLError(log)
+
+`log` is the compiler's output.
+"""
+struct GLSLError <: Exception
+    log::String
+end
+
+Base.showerror(io::IO, e::GLSLError) = print(io, "GLSLError: the GLSL does not compile:\n", e.log)
 
 """
     glsl"..."stage
@@ -13,7 +21,7 @@ or for the `pCode` of a `VkShaderModuleCreateInfo`.
 `stage` is the kind of shader: `vert`, `frag`, `comp`, `geom`, `tesc` or `tese`.
 The result is a `Vector{UInt32}`, the same one each time the code runs. The
 source is taken as it is written, with no escapes or interpolation, so it is
-usually a triple-quoted string; error messages count lines from its first.
+usually a triple-quoted string. Errors give the line in the Julia file.
 
 ```julia
 const FRAGMENT_SHADER = glsl\"""
@@ -27,16 +35,19 @@ const FRAGMENT_SHADER = glsl\"""
 For a shader in a file of its own, see [`@glsl_file`](@ref).
 """
 macro glsl_str(source::String, stage::String = "")
-    origin = "$(something(__source__.file, :none)):$(__source__.line)"
-    stage in SHADER_STAGES || throw(ArgumentError(
-        "glsl\"...\" at $origin needs a stage after the closing quote, one of $(join(SHADER_STAGES, ", ")); " *
-        "for example glsl\"...\"vert"))
-    return mktempdir() do directory
-        file = joinpath(directory, "shader.$stage")
-        write(file, source)
-        # Its line numbers count from the first line of the string.
-        _compile_glsl(file, "glsl\"...\"$stage at $origin"; rename = file => "line")
-    end
+    file = String(something(__source__.file, :none))
+    Symbol(stage) in SHADER_STAGES || throw(ArgumentError(
+        "glsl\"...\" at $file:$(__source__.line) needs a stage after the closing quote, " *
+        "one of $(join(SHADER_STAGES, ", ")); for example glsl\"...\"vert"))
+    # Julia drops a newline right after the opening quotes, so the source
+    # usually starts on the line after the macro's.
+    line_offset = __source__.line - 1 + _starts_below(file, __source__.line)
+    return compile_glsl(source, Symbol(stage), file, line_offset)
+end
+
+function _starts_below(file::String, line::Int)
+    isfile(file) || return true
+    return endswith(rstrip(get(readlines(file), line, "")), "glsl\"\"\"")
 end
 
 """
@@ -56,24 +67,33 @@ For a shader written in the Julia file itself, see [`@glsl_str`](@ref).
 macro glsl_file(path::String)
     directory = __source__.file === nothing ? pwd() : dirname(String(__source__.file))
     file = abspath(directory, path)
-    stage = lstrip(last(splitext(file)), '.')
+    stage = Symbol(lstrip(last(splitext(file)), '.'))
     stage in SHADER_STAGES || throw(ArgumentError(
         "@glsl_file \"$path\": the extension must say the kind of shader, one of " *
-        join(("." * stage for stage in SHADER_STAGES), ", ")))
+        join(("." * String(stage) for stage in SHADER_STAGES), ", ")))
     isfile(file) || throw(ArgumentError("@glsl_file \"$path\": there is no file $file"))
     include_dependency(file)
-    return _compile_glsl(file, file)
+    return compile_glsl(read(file, String), stage, file)
 end
 
-function _compile_glsl(file::String, origin::String; rename::Union{Nothing,Pair} = nothing)
+"""
+    compile_glsl(source::String, stage::Symbol, file::String = "line", line_offset::Int = 0) -> Vector{UInt32}
+
+`stage` is `:vert`, `:frag`, `:comp`, `:geom`, `:tesc` or `:tese`. Throws a
+[`GLSLError`](@ref), whose lines read `file:line`, `line_offset` added.
+"""
+function compile_glsl(source::String, stage::Symbol, file::String = "line", line_offset::Int = 0)
+    stage in SHADER_STAGES || throw(ArgumentError(
+        "compile_glsl: the stage must be one of $(join((repr(s) for s in SHADER_STAGES), ", ")), not $(repr(stage))"))
     output = tempname() * ".spv"
     messages = IOBuffer()
     try
-        command = `$(glslang_jll.glslangValidator()) -V --quiet -o $output $file`
-        process = run(pipeline(ignorestatus(command); stdout = messages, stderr = messages))
+        command = `$(glslang_jll.glslangValidator()) -V --quiet --stdin -S $stage -o $output`
+        process = run(pipeline(ignorestatus(command); stdin = IOBuffer(source), stdout = messages, stderr = messages))
         if !success(process)
-            text = String(take!(messages))
-            error("the GLSL in $origin does not compile:\n", rename === nothing ? text : replace(text, rename))
+            log = replace(String(take!(messages)),
+                r"stdin:\d+:" => m -> "$file:$(parse(Int, m[7:end-1]) + line_offset):")
+            throw(GLSLError(log))
         end
         return collect(reinterpret(UInt32, read(output)))
     finally

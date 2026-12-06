@@ -522,13 +522,14 @@ const SCENE_FRAGMENT = glsl"""
         """vert
     @test same_source == SCENE_VERTEX
     # Mistakes are reported when the code is compiled, saying where.
+    line = @__LINE__
     broken = :(glsl"""
         #version 450
         void main() {
             undeclared = 1;
         }
         """frag)
-    @test_throws r"does not compile:\n.*line:3: 'undeclared'"s macroexpand(@__MODULE__, broken)
+    @test_throws "$(@__FILE__):$(line + 4): 'undeclared'" macroexpand(@__MODULE__, broken)
     @test_throws "needs a stage" macroexpand(@__MODULE__, :(glsl"void main() {}"))
     @test_throws "must say the kind of shader" macroexpand(@__MODULE__, :(@glsl_file "shaders/scene.txt"))
     @test_throws "there is no file" macroexpand(@__MODULE__, :(@glsl_file "shaders/missing.vert"))

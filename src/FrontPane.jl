@@ -34,7 +34,7 @@ using StringViews: StringView
 # own libraries, which nothing loads until a window is opened.
 const X11_OR_WAYLAND = Sys.islinux() || (Sys.isbsd() && !Sys.isapple())
 using FileWatching: FileWatching
-using glslang_jll: glslang_jll      # only while compiling code that has shaders in it
+using glslang_jll: glslang_jll
 using Libdl: Libdl
 include("libvulkan.jl")
 using .LibVulkan
@@ -55,7 +55,7 @@ export open_window, begin_drawing!, end_drawing!, Commands, begin_commands!, beg
        get_clipboard_paths, set_clipboard_paths!,
        Cursor, Cursors, Gui,
        Window, Event, EventTag, EventTags, Button, Buttons, ButtonSet, Vertex, Rect, PixelRect,
-       GPUBuffer, GPUPipeline, AbstractGPUTexture, GPUTexture, RenderTexture, write_buffer!, write_texture!, is_srgb, draw_pipeline!, @glsl_str, @glsl_file,
+       GPUBuffer, GPUPipeline, AbstractGPUTexture, GPUTexture, RenderTexture, write_buffer!, write_texture!, is_srgb, draw_pipeline!, @glsl_str, @glsl_file, compile_glsl, GLSLError,
        Font, JULIAMONO, DEJAVU_SANS, font_metrics, draw_text!, measure_text, measure_ink, clear_atlas!, draw_rect!,
        ID, Style, WidgetResult, label!, button!, checkbox!, slider!, choice!, text_field!, selectable_label!,
        TextArea, set_text!, append_text!, text_area!, selectable_text!,
