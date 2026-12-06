@@ -62,8 +62,8 @@
 # 7. Tests in `test/widgets.jl`, or in a file of its own beside it, through
 #    the mouse and keyboard and through `use_thing!`; a row in the README's
 #    widget table and, if it has a `use_thing!`, a line in the README's
-#    `use_*!` example. Widgets stay out of `_precompile_workload`
-#    (`precompile.jl`).
+#    `use_*!` example. If its arguments are of fixed types, a `precompile`
+#    statement for it in `precompile.jl`.
 
 # ---------------------------------------------------------------------------
 # The frame.

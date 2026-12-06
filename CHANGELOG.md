@@ -49,6 +49,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- FrontPane precompiles with `precompile` statements in place of a
+  PrecompileTools workload, which drew frames in a headless window, and
+  PrecompileTools is no longer a dependency. The statements also compile the
+  widgets whose arguments are of fixed types, the file dialog among them, so
+  an application does not compile those itself: the first file dialog no
+  longer pauses an application for about a second, and Gallery precompiles
+  in 1.5 s instead of 2.6 s. FrontPane itself precompiles faster too.
 - `FrontPane.HEADLESS` and `FrontPane.SOFTWARE` are `ScopedValue{Bool}`s that
   are `false` where they are not set. They were
   `ScopedValue{Union{Nothing,Bool}}`s that were `nothing` there, which meant

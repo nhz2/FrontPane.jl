@@ -649,11 +649,6 @@ several), and `use_file_dialog!(window, id, path)` an open
 and all; and `feed_drop!(window, [path], id)` drops on the panel, whose drop
 target has the ID it was opened with, or on a file picker's button.
 
-Like every widget, the file dialog is compiled the first time it is opened,
-which is when the user first asks for a file, and takes about a
-second. An application that opens one on a headless window in its own
-`PrecompileTools` workload does not have that pause.
-
 ## Cursor and text input
 
 `set_cursor!(window, Cursors.text)` changes the mouse pointer: `Cursors.arrow`,

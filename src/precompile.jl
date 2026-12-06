@@ -1,116 +1,96 @@
-using PrecompileTools: @compile_workload
-
-# Exercises the whole frame and event path on the software renderer, so the
-# first real frame of an application does not pay for compiling it. Only what
-# every application uses is here: the widgets and layout helpers are left out,
-# and an application compiles the ones it calls on first use.
-function _precompile_workload()
-    window = open_window(; headless = true, software = true, size = (64, 48))
-    try
-        empty!(poll_events!(window))
-        feed_mouse_position!(window, 10, 20)
-        feed_scroll!(window, 0, 1)
-        feed_text!(window, "a")
-        feed_drop!(window, ["/a"], 1, 2)
-        set_cursor!(window, Cursors.text)
-        start_text_input!(window, PixelRect(1, 2, 1, 12))
-        stop_text_input!(window)
-        feed_button!(window, Buttons.mouse_left, true)
-        feed_button!(window, Buttons.mouse_left, false)
-        feed_visible!(window, false)
-        feed_visible!(window, true)
-        feed_close!(window)
-        feed_time!(window, 1_000_000)
-        sleep_until(window, window.time)
-        wait_events!(window, window.time)
-        for event in poll_events!(window)
-            event.tag === EventTags.button && Buttons.mouse_left in event.buttons
-        end
-        empty!(window.events)
-        append_texture!(window, UInt8[0xff 0x80; 0x40 0x00])
-        picture = fill(RGBA{N0f8}(1, 0, 0, 1), 4, 6)
-        begin_drawing!(window)
-        pressed(window, Buttons.key_space), pressed(window, Buttons.mouse_left)
-        scrolled(window), dragged(window)
-        draw_image!(window, picture, 2, 3)
-        draw_image!(window, fill(RGBA{Float32}(0, 1, 0, 0.5f0), 2, 2), 10, 10; opacity = 0.5)
-        end_drawing!(window)
-        white = RGBA{Float32}(1, 1, 1, 1)
-        triangle = (Vertex(0, 0, 0, 0, white), Vertex(64, 0, 2, 0, white), Vertex(0, 48, 0, 2, white))
-        for _ in 1:2
-            begin_drawing!(window)
-            push_clip!(window, PixelRect(8, 8, 32, 32))
-            draw_tri!(window, triangle)
-            draw_tri!(window, collect(triangle))
-            pop_clip!(window)
-            end_drawing!(window)
-            begin_drawing!(window)
-            commands = begin_commands!(window)
-            if commands !== nothing
-                begin_pass!(commands)
-                draw_gui!(commands)
-                end_pass!(commands)
-                begin_pass!(commands)
-                submit_commands!(commands)
-            end
-            begin_drawing!(window)
-            measure_text(window.gui.font, "Hello"; size = 14)
-            draw_text!(window, "Hello", 2, 2; size = 14)
-            draw_rect!(window, PixelRect(1, 1, 8, 8), white)
-            over_gui(window), wants_mouse(window), wants_keyboard(window), hovered(window, ID(1))
-            end_drawing!(window)
-        end
-        feed_key!(window, Buttons.key_a; holding = Buttons.key_left_control)
-        feed_key!(window, Buttons.key_tab)
-        lock_mouse!(window, true)
-        feed_locked_motion!(window, 2, 1)
-        feed_focus!(window, false)
-        feed_focus!(window, true)
-        begin_drawing!(window)
-        locked_motion(window)
-        end_drawing!(window)
-        lock_mouse!(window, false)
-        screenshot(window)
-        texture = GPUTexture(window, picture)
-        write_texture!(texture, picture)
-        target = RenderTexture(window, 8, 8)
-        begin_drawing!(window)
-        draw_texture!(window, texture, PixelRect(0, 0, 8, 8))
-        commands = begin_commands!(window)
-        if commands !== nothing
-            begin_pass!(commands, target)
-            end_pass!(commands)
-            begin_pass!(commands)
-            draw_gui!(commands)
-            submit_commands!(commands)
-        end
-        close(texture)
-        close(target)
-    finally
-        close(window)
-    end
-    return
-end
-
-# The workload opens a headless window, and yet it covers what an on-screen
-# window needs: the code is type-stable, so compiling `open_window` and
-# `submit_commands!` also compiles the branches a headless window does not take
-# (the platform thread, the window system backend, the swapchain). Check with
+# The frame and event path, compiled without being run, so the first real frame
+# of an application does not pay for compiling it. The code is type-stable, so
+# compiling `open_window` and `submit_commands!` also compiles what they call:
+# the platform thread, the window system backend, the swapchain. Check with
 #     julia --trace-compile=stderr -e "using FrontPane; ...open a window..."
-# What that still showed is listed here.
+const _KW_SIZE = @NamedTuple{size::Int}
+precompile(open_window, ())
+precompile(close, (Window,))
+precompile(poll_events!, (Window,))
+precompile(wait_events!, (Window,))
+precompile(wait_events!, (Window, Int))
+precompile(sleep_until, (Window, Int))
+precompile(should_close, (Window,))
+precompile(should_close!, (Window, Bool))
+precompile(begin_drawing!, (Window,))
+precompile(end_drawing!, (Window,))
+precompile(begin_commands!, (Window,))
+precompile(begin_pass!, (Commands,))
+precompile(begin_pass!, (Commands, RenderTexture))
+precompile(end_pass!, (Commands,))
+precompile(draw_gui!, (Commands,))
+precompile(submit_commands!, (Commands,))
+precompile(append_texture!, (Window, Matrix{UInt8}))
+precompile(draw_image!, (Window, Matrix{RGBA{N0f8}}, Int, Int))
+precompile(Core.kwcall, (@NamedTuple{opacity::Float64}, typeof(draw_image!), Window, Matrix{RGBA{Float32}}, Int, Int))
+precompile(push_clip!, (Window, PixelRect))
+precompile(pop_clip!, (Window,))
+precompile(draw_tri!, (Window, Vertex, Vertex, Vertex))
+precompile(draw_tri!, (Window, NTuple{3,Vertex}))
+precompile(draw_tri!, (Window, Vector{Vertex}))
+precompile(Core.kwcall, (_KW_SIZE, typeof(draw_text!), Window, String, Int, Int))
+precompile(Core.kwcall, (_KW_SIZE, typeof(measure_text), Font, String))
+precompile(draw_rect!, (Window, PixelRect, RGBA{Float32}))
+precompile(over_gui, (Window,))
+precompile(wants_mouse, (Window,))
+precompile(wants_keyboard, (Window,))
+precompile(hovered, (Window, ID))
+precompile(pressed, (Window, Button))
+precompile(scrolled, (Window,))
+precompile(dragged, (Window,))
+precompile(locked_motion, (Window,))
+precompile(lock_mouse!, (Window, Bool))
+precompile(set_cursor!, (Window, Cursor))
+precompile(start_text_input!, (Window, PixelRect))
+precompile(stop_text_input!, (Window,))
+precompile(screenshot, (Window,))
+precompile(GPUTexture, (Window, Matrix{RGBA{N0f8}}))
+precompile(write_texture!, (GPUTexture, Matrix{RGBA{N0f8}}))
+precompile(RenderTexture, (Window, Int, Int))
+precompile(close, (GPUTexture,))
+precompile(close, (RenderTexture,))
+precompile(draw_texture!, (Window, GPUTexture, PixelRect))
+# What tests feed a window.
+precompile(feed_mouse_position!, (Window, Int, Int))
+precompile(feed_scroll!, (Window, Int, Int))
+precompile(feed_text!, (Window, String))
+precompile(feed_drop!, (Window, Vector{String}, Int, Int))
+precompile(feed_button!, (Window, Button, Bool))
+precompile(feed_visible!, (Window, Bool))
+precompile(feed_close!, (Window,))
+precompile(feed_time!, (Window, Int))
+precompile(feed_key!, (Window, Button))
+precompile(Core.kwcall, (@NamedTuple{holding::Button}, typeof(feed_key!), Window, Button))
+precompile(feed_locked_motion!, (Window, Int, Int))
+precompile(feed_focus!, (Window, Bool))
+# What such a trace still showed, of an on-screen window.
 precompile(_stop_platform, ())
+# The widgets, the same way. Those whose arguments are of fixed types are all
+# here; a slider only for the values and ranges most applications give, and a
+# choice, whose options are a tuple of some type, not at all: an application
+# compiles those on first use.
+precompile(label!, (Window, Rect, String))
+precompile(button!, (Window, ID, Rect, String))
+precompile(checkbox!, (Window, ID, Rect, String, Bool))
+precompile(slider!, (Window, ID, Rect, Int, UnitRange{Int}))
+precompile(slider!, (Window, ID, Rect, Float64, Tuple{Float64,Float64}))
+precompile(text_field!, (Window, ID, Rect, String))
+precompile(selectable_label!, (Window, ID, Rect, String))
+precompile(TextArea, (String,))
+precompile(append_text!, (TextArea, String))
+precompile(text_area!, (Window, ID, Rect, TextArea))
+precompile(selectable_text!, (Window, ID, Rect, TextArea))
+precompile(color_picker!, (Window, ID, Rect, RGB{Float32}))
+precompile(begin_scroll!, (Window, ID, Rect, Float64))
+precompile(end_scroll!, (Window,))
+precompile(drop_target!, (Window, ID, Rect))
+precompile(file_picker!, (Window, ID, Rect, String, Vector{String}))
+precompile(open_file_dialog!, (Window, ID))
+precompile(background!, (Window, Rect))
+precompile(Rows, (Rect, Float64))
+precompile(row!, (Rows{Rect},))
 # The system's file dialog is asked of the portal by a task, which no headless
-# window starts: an application that opens a file dialog in its own workload
-# compiles the widget, but could not compile this.
+# window starts, so it is compiled here as well.
 @static if X11_OR_WAYLAND
     precompile(_portal_dialog_task, (PortalDialog, String))
-end
-
-@compile_workload begin
-    try
-        _precompile_workload()
-    catch err
-        # A machine without a working software renderer can still load the package.
-        @debug "FrontPane: precompile workload skipped" exception = err
-    end
 end
