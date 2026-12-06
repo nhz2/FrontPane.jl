@@ -185,7 +185,7 @@ end
     @test draw_abc(Font(Font(dejavu("DejaVuSerif")), JULIAMONO)) == count_before + 3
 
     # An image added to the texture can be drawn in the same frame as text.
-    block = append_texture!(window, fill(0xff, 4, 4))
+    block = add_to_atlas!(window, fill(0xff, 4, 4))
     begin_drawing!(window)
     draw_text!(window, "Sphinx of black quartz", 5, 5; size = 18, color = black)
     rect!(window, 250, 40, 20, 20, black; u = block.x + 2, v = block.y + 2)

@@ -1356,16 +1356,16 @@ _texel(x::Real) = round(UInt8, 255 * clamp(Float64(x), 0.0, 1.0))
 _texel(x::Colorant) = _texel(gray(convert(Gray, x)))
 
 """
-    append_texture!(window, image::AbstractMatrix) -> PixelRect
+    add_to_atlas!(window, image::AbstractMatrix) -> PixelRect
 
-Add `image` to the window's texture and return where it was put, as a
+Add `image` to the window's atlas and return where it was put, as a
 [`PixelRect`](@ref) in texels. Use that rectangle for the texture coordinates of
 the vertices that draw it: `rect.x`, `rect.y` is the top-left corner of
 `image[1, 1]` and `rect.x + rect.width`, `rect.y + rect.height` the
 bottom-right corner of the image.
 
-A window has one texture, an atlas that it manages itself and that also holds
-the glyphs of its text, so images added here can be drawn in the same frame
+The atlas is a grayscale texture that the window manages itself and that
+also holds the glyphs of its text, so images added here can be drawn in the same frame
 as text and as each other. The image stays in the atlas until
 [`clear_atlas!`](@ref) empties it: add each image once and keep its rectangle,
 rather than adding it again every frame. The atlas is $ATLAS_WIDTH texels wide, so an image can be at
@@ -1384,7 +1384,7 @@ edge texels, as if it were a texture of its own that clamps at its edges.
 Shapes in a plain color need no image: the atlas has full coverage at texture
 coordinates `(0, 0)`.
 """
-function append_texture!(window::Window, image::AbstractMatrix)
+function add_to_atlas!(window::Window, image::AbstractMatrix)
     _check_open(window)
     height, width = size(image)
     (width > 0 && height > 0) || throw(ArgumentError("the texture image must not be empty"))
@@ -1407,13 +1407,13 @@ end
 
 Empty the window's texture, the atlas that holds the glyphs of its text, the
 shapes its widgets are drawn with, and the images given to
-[`append_texture!`](@ref), and shrink it back to its starting size.
+[`add_to_atlas!`](@ref), and shrink it back to its starting size.
 
 The atlas only grows: every glyph at every size that has been drawn stays in
 it, up to a limit. An application that has drawn text at many sizes, or in
 many fonts, that it will not draw again can call this to start afresh.
 Glyphs and shapes are rendered again the next time they are drawn, but the
-rectangles that `append_texture!` returned are no longer valid: add those
+rectangles that `add_to_atlas!` returned are no longer valid: add those
 images again.
 
 This must not be called between `begin_drawing!` and `end_drawing!`, since
@@ -1581,7 +1581,7 @@ stays in the window: call this again in every frame that should show the
 image. That makes it right for pictures that change, such as a live camera
 image or a plot rendered elsewhere, and for ones shown only briefly. An image
 that is drawn in every frame and never changes still costs a copy and an
-upload per frame; if it has one channel, [`append_texture!`](@ref) avoids that,
+upload per frame; if it has one channel, [`add_to_atlas!`](@ref) avoids that,
 and [`draw_texture!`](@ref) shows a [`GPUTexture`](@ref) without copying it.
 
 Like triangles and text, images are drawn in the order of the calls, are
@@ -1613,7 +1613,7 @@ end
 """
     draw_texture!(window, texture::AbstractGPUTexture, rect::PixelRect; crop, opacity = 1)
 
-Draw a [`GPUTexture`](@ref) or a [`RenderTexture`](@ref) stretched over
+Draw a [`GPUTexture`](@ref), [`RenderTexture`](@ref) or [`ViewTexture`](@ref) stretched over
 `rect`, which is in pixels, with the texture's own `filter`. `opacity` scales the alpha of the whole texture.
 
 `crop` is the part of the texture to draw, a [`PixelRect`](@ref) in texels;

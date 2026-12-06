@@ -23,7 +23,7 @@ One corner of a triangle for [`draw_tri!`](@ref).
   window, `x` grows to the right and `y` grows downward.
 - `u`, `v`: position in the window's texture, in texels. Use `(0, 0)` for
   shapes in a plain color: the texture has full coverage there. To draw an
-  image, add it with [`append_texture!`](@ref) and use coordinates inside the
+  image, add it with [`add_to_atlas!`](@ref) and use coordinates inside the
   rectangle that returns.
 - `color`: any `Colors.jl` color. Colors without an alpha channel are opaque.
 
@@ -45,7 +45,7 @@ end
 An axis-aligned rectangle in pixels of the window's drawable area, with
 `(x, y)` its top-left corner. What the drawing functions take
 ([`draw_rect!`](@ref), [`push_clip!`](@ref), [`draw_texture!`](@ref),
-[`start_text_input!`](@ref)), and what [`append_texture!`](@ref) returns, in
+[`start_text_input!`](@ref)), and what [`add_to_atlas!`](@ref) returns, in
 texels.
 
 Widgets take a [`Rect`](@ref) instead, relative to the window;
@@ -150,9 +150,11 @@ abstract type AbstractGraphics end
 """
     AbstractGPUTexture
 
-A picture on the GPU that shaders look colors up in, by its `index`: a
-[`GPUTexture`](@ref), filled from the CPU, or a [`RenderTexture`](@ref),
-drawn to on the GPU. Its colors have their alpha multiplied in.
+A picture on the GPU that shaders look up by its `index`, in the window's
+one array of textures: a [`GPUTexture`](@ref), filled from the CPU, a
+[`RenderTexture`](@ref), drawn to on the GPU, or a [`ViewTexture`](@ref),
+an image of your own. [`draw_texture!`](@ref) draws any of them in the
+interface, which takes their colors to have alpha multiplied in.
 """
 abstract type AbstractGPUTexture end
 
@@ -164,7 +166,8 @@ mutable struct GPUTexture <: AbstractGPUTexture
     const width::Int
     const height::Int
     const levels::Int                   # 1 without mipmaps
-    const format::VkFormat              # `VK_FORMAT_R8G8B8A8_SRGB` or `_UNORM`
+    const format::VkFormat
+    const srgb::Bool                    # made from sRGB-encoded colors; see `is_srgb`
     const graphics::AbstractGraphics
     open::Bool
 end
@@ -181,6 +184,16 @@ mutable struct RenderTexture <: AbstractGPUTexture
     const depth_memory::VkDeviceMemory
     const depth_view::VkImageView
     const depth_format::VkFormat
+    const graphics::AbstractGraphics
+    open::Bool
+end
+
+# An image view of the application's, which it keeps and destroys.
+mutable struct ViewTexture <: AbstractGPUTexture
+    const view::VkImageView
+    const index::UInt32
+    const width::Int
+    const height::Int
     const graphics::AbstractGraphics
     open::Bool
 end
@@ -252,6 +265,7 @@ Base.@kwdef mutable struct Graphics <: AbstractGraphics
     # known by its index: the interface's own two, then the application's.
     textures::Vector{GPUTexture} = GPUTexture[]                   # the application's
     render_textures::Vector{RenderTexture} = RenderTexture[]      # the application's
+    view_textures::Vector{ViewTexture} = ViewTexture[]            # the application's
     texture_capacity::Int = 0                   # the length of the array
     texture_used::Int = RESERVED_TEXTURES       # indices below this have been handed out
     texture_free::Vector{UInt32} = UInt32[]     # those that were given back
@@ -915,11 +929,28 @@ function _texture_rows(image::AbstractMatrix{<:Colorant}, srgb::Bool, premultipl
     return rows
 end
 
-# Copy `rows`, a texture's pixels row after row, into the image, make the
+# The pixels of `image` in linear light with alpha multiplied in, as floats
+# of type `F`, row after row: for textures of colors brighter than white,
+# which are not clamped.
+function _float_rows(::Type{F}, image::AbstractMatrix{<:Colorant}, srgb::Bool, premultiplied::Bool) where {F}
+    rows = Matrix{NTuple{4,F}}(undef, size(image, 2), size(image, 1))
+    for (r, row) in enumerate(axes(image, 1)), (c, column) in enumerate(axes(image, 2))
+        color = convert(RGBA{Float32}, @inbounds image[row, column])
+        a = isnan(color.alpha) ? 0.0f0 : clamp(color.alpha, 0.0f0, 1.0f0)
+        unmultiplied(x) = premultiplied ? (a == 0 ? 0.0f0 : x / a) : x
+        # sRGB's curve goes on past 1, for colors brighter than white.
+        linear(x) = srgb ? _srgb_to_linear(max(x, 0.0f0)) : x
+        channel(x) = F(linear(unmultiplied(x)) * a)
+        @inbounds rows[c, r] = (channel(color.r), channel(color.g), channel(color.b), F(a))
+    end
+    return rows
+end
+
+# Copy `rows`, a texture's texels row after row, into the image, make the
 # smaller copies of it that the further levels hold, and wait for the GPU to
 # have done so.
 function _fill_texture!(g::Graphics, image::VkImage, width::Int, height::Int, levels::Int,
-                        rows::Matrix{RGBA{N0f8}})
+                        rows::Matrix)
     staging = HostBuffer(g, sizeof(rows), VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
     try
         _copy_to_mapped!(staging.pointer, rows)
@@ -978,19 +1009,23 @@ function _clear_texture!(g::Graphics, image::VkImage)
 end
 
 # Make the image what shaders see at `index` in the array of textures.
-function _write_texture!(g::Graphics, index::Integer, view::VkImageView, sampler::VkSampler)
+function _write_texture!(g::Graphics, index::Integer, view::VkImageView, sampler::VkSampler,
+                         layout::VkImageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
     write = @vkstruct VkWriteDescriptorSet(dstSet = g.texture_set, dstBinding = 0,
         dstArrayElement = index, descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-        pImageInfo = VkDescriptorImageInfo(sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL))
+        pImageInfo = VkDescriptorImageInfo(sampler, view, layout))
     vkUpdateDescriptorSets(g, g.device, 1, write, 0, C_NULL)
     return
 end
 
 # Give a texture's view a place in the array that shaders see, and return it.
-function _texture_index!(g::Graphics, view::VkImageView, linear::Bool, repeat::Bool, mipmapped::Bool)
-    sampler = _texture_sampler!(g, linear, repeat, mipmapped)
+# A sampler of the application's is used in place of the window's own.
+function _texture_index!(g::Graphics, view::VkImageView, linear::Bool, repeat::Bool, mipmapped::Bool;
+                         sampler::VkSampler = VkSampler(C_NULL),
+                         layout::VkImageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+    isnull(sampler) && (sampler = _texture_sampler!(g, linear, repeat, mipmapped))
     index = isempty(g.texture_free) ? UInt32((g.texture_used += 1) - 1) : pop!(g.texture_free)
-    _write_texture!(g, index, view, sampler)
+    _write_texture!(g, index, view, sampler, layout)
     return index
 end
 
@@ -1016,6 +1051,14 @@ function _destroy(texture::AbstractGPUTexture)
     return nothing
 end
 
+# Its view is the application's to destroy; only its index is given back.
+function _destroy(texture::ViewTexture)
+    texture.open || return nothing
+    texture.open = false
+    push!((texture.graphics::Graphics).texture_free, texture.index)
+    return nothing
+end
+
 # Destroy everything `g` holds, in the reverse of the order it was made in.
 # Destroying a null handle does nothing, so this works however far opening got.
 function _release!(g::Graphics)
@@ -1027,10 +1070,12 @@ function _release!(g::Graphics)
         foreach(_destroy, g.pipelines)
         foreach(_destroy, g.textures)
         foreach(_destroy, g.render_textures)
+        foreach(_destroy, g.view_textures)
         empty!(g.buffers)
         empty!(g.pipelines)
         empty!(g.textures)
         empty!(g.render_textures)
+        empty!(g.view_textures)
         for sampler in values(g.texture_samplers)
             vkDestroySampler(g, device, sampler, C_NULL)
         end

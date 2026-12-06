@@ -6,13 +6,19 @@ custom Vulkan 3D scene with a 2D user interface drawn on top of it.
 
 - [`open_window`](@ref) opens a window with Vulkan ready to use, or a headless
   software-rendered one for tests. `close(window)` releases it.
-- [`begin_drawing!`](@ref), [`append_texture!`](@ref), [`push_clip!`](@ref),
+- [`begin_drawing!`](@ref), [`add_to_atlas!`](@ref), [`push_clip!`](@ref),
   [`draw_tri!`](@ref), [`pop_clip!`](@ref) and [`end_drawing!`](@ref) draw
   textured, colored triangles.
 - [`begin_commands!`](@ref), [`begin_pass!`](@ref), [`draw_gui!`](@ref),
   [`end_pass!`](@ref) and [`submit_commands!`](@ref) take the place of
   `end_drawing!` in an application that records Vulkan commands of its own:
   a 3D scene under the interface, or any render passes it likes.
+- [`GPUBuffer`](@ref), [`GPUPipeline`](@ref) and [`draw_pipeline!`](@ref)
+  draw that scene. Its textures, [`GPUTexture`](@ref) (from colors or
+  numbers, such as `Float16`s), [`RenderTexture`](@ref) (drawn to) and
+  [`ViewTexture`](@ref) (an image view of your own), are found by shaders
+  by their index in one array, which [`FrontPane.texture_set`](@ref) also
+  gives to pipelines made with Vulkan itself.
 - [`draw_text!`](@ref) draws text with a [`Font`](@ref), and
   [`measure_text`](@ref) measures it from the font alone; each window has a
   default one. Text is drawn and measured one line at a time.
@@ -42,7 +48,7 @@ using .LibVulkan
 const FT = FreeType
 
 export open_window, begin_drawing!, end_drawing!, Commands, begin_commands!, begin_pass!, draw_gui!,
-       end_pass!, submit_commands!, append_texture!, draw_image!, draw_texture!, push_clip!,
+       end_pass!, submit_commands!, add_to_atlas!, draw_image!, draw_texture!, push_clip!,
        pop_clip!,
        draw_tri!, poll_events!, wait_events!, should_close, should_close!, feed_button!,
        feed_text!, feed_composition!, feed_mouse_position!, feed_scroll!, feed_drag!, feed_drag_end!, feed_drop!, feed_file_dialog!, feed_close!, feed_visible!, feed_time!, sleep_until,
@@ -55,7 +61,7 @@ export open_window, begin_drawing!, end_drawing!, Commands, begin_commands!, beg
        get_clipboard_paths, set_clipboard_paths!,
        Cursor, Cursors, Gui,
        Window, Event, EventTag, EventTags, Button, Buttons, ButtonSet, Vertex, Rect, PixelRect,
-       GPUBuffer, GPUPipeline, AbstractGPUTexture, GPUTexture, RenderTexture, write_buffer!, write_texture!, is_srgb, draw_pipeline!, @glsl_str, @glsl_file, compile_glsl, GLSLError,
+       GPUBuffer, GPUPipeline, AbstractGPUTexture, GPUTexture, RenderTexture, ViewTexture, write_buffer!, write_texture!, is_srgb, draw_pipeline!, @glsl_str, @glsl_file, compile_glsl, GLSLError,
        Font, JULIAMONO, DEJAVU_SANS, font_metrics, draw_text!, measure_text, measure_ink, clear_atlas!, draw_rect!,
        ID, Style, WidgetResult, label!, button!, checkbox!, slider!, choice!, text_field!, selectable_label!,
        TextArea, set_text!, append_text!, text_area!, selectable_text!,
@@ -66,7 +72,7 @@ export open_window, begin_drawing!, end_drawing!, Commands, begin_commands!, beg
        Rows, row!, inset, cut_top, cut_bottom, cut_left, cut_right, split_columns, split_rows
 
 public LibVulkan, @vkcheck, @vkout, @vklist, @vkstruct, VkChain, VkView, VkCView, VulkanFunctions, vulkan_result_name, clear_value,
-       copy_to_mapped!, copy_from_mapped!, memory_type,
+       copy_to_mapped!, copy_from_mapped!, memory_type, texture_set_layout, texture_set,
        device_extension_names, PlatformError, HEADLESS, SOFTWARE, VALIDATION, FRAME_LIMIT
 
 include("namespaced_enum.jl")

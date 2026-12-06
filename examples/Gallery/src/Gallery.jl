@@ -150,7 +150,7 @@ end
 function App(window::Window)
     # An image for the atlas: added once, drawn as often as wanted.
     checker = [(isodd(row ÷ 8 + column ÷ 8) ? 0xff : 0x50) for row in 0:63, column in 0:63]
-    texture = append_texture!(window, checker)
+    texture = add_to_atlas!(window, checker)
     # Vulkan's C API, with the handles the window exposes.
     properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(window, window.physical_device)
     name = String(UInt8[c % UInt8 for c in properties.deviceName if c != 0])

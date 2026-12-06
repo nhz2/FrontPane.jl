@@ -99,7 +99,7 @@ end
     window = headless(size = (40, 20))
     # Column 1 is opaque, column 2 is transparent; row 2 is half.
     image = UInt8[0xff 0x00; 0x80 0x80]
-    where = append_texture!(window, image)
+    where = add_to_atlas!(window, image)
     @test where isa PixelRect && (where.width, where.height) == (2, 2)
     image .= 0x00                                         # the image was copied
     function draw()
@@ -120,8 +120,8 @@ end
     @test draw() == shot                                  # it stays in the texture
 
     # Images do not disturb each other, plain shapes, or text, in one frame.
-    ramp = append_texture!(window, [0.0 1.0])
-    solid = append_texture!(window, fill(Gray{N0f8}(1), 3, 5))
+    ramp = add_to_atlas!(window, [0.0 1.0])
+    solid = add_to_atlas!(window, fill(Gray{N0f8}(1), 3, 5))
     @test (ramp.width, ramp.height) == (2, 1) && (solid.width, solid.height) == (5, 3)
     @test draw() == shot
     begin_drawing!(window)
@@ -146,16 +146,16 @@ end
     @test all(==(RGBA{N0f8}(1, 0, 0, 1)), shot[11:20, 21:40])
 
     # Many images: the atlas grows and earlier rectangles stay valid.
-    rects = [append_texture!(window, fill(UInt8(i), 40, 100)) for i in 1:60]
+    rects = [add_to_atlas!(window, fill(UInt8(i), 40, 100)) for i in 1:60]
     @test allunique((r.x, r.y) for r in rects)
     @test size(window.gui.atlas.pixels, 1) > 256
     @test all(window.gui.atlas.pixels[Int(r.y) + 20, Int(r.x) + 50] == i for (i, r) in enumerate(rects))
     @test draw()[:, 1:10] == fill(RGBA{N0f8}(1, 1, 1, 1), 20, 10)
 
-    @test_throws ArgumentError append_texture!(window, zeros(UInt8, 0, 4))
-    @test_throws ArgumentError append_texture!(window, zeros(UInt8, 4, 2000))
+    @test_throws ArgumentError add_to_atlas!(window, zeros(UInt8, 0, 4))
+    @test_throws ArgumentError add_to_atlas!(window, zeros(UInt8, 4, 2000))
     close(window)
-    @test_throws ArgumentError append_texture!(window, image)
+    @test_throws ArgumentError add_to_atlas!(window, image)
 end
 
 @testset "color images" begin
@@ -724,6 +724,135 @@ end
     close(window)
     @test !isopen(plain) && !isopen(smooth) && !isopen(again)
     @test_throws ArgumentError GPUTexture(window, quarters)
+end
+
+# Shows texture `picture` over the whole window, its value times `scale`:
+# floats through `textures`, unsigned integers through `utextures`.
+const SCALED_FRAGMENT = glsl"""
+    #version 450
+    #extension GL_EXT_nonuniform_qualifier : require
+    layout(set = 0, binding = 0) uniform sampler2D textures[];
+    layout(set = 0, binding = 0) uniform usampler2D utextures[];
+    layout(push_constant) uniform Constants { uint picture; float scale; uint integers; } constants;
+    layout(location = 0) in vec2 in_uv;
+    layout(location = 0) out vec4 out_color;
+
+    void main() {
+        vec4 value = constants.integers != 0 ? vec4(texture(utextures[constants.picture], in_uv))
+                                             : texture(textures[constants.picture], in_uv);
+        out_color = vec4(value.rgb * constants.scale, 1.0);
+    }
+    """frag
+struct ScaledConstants
+    picture::UInt32
+    scale::Float32
+    integers::UInt32
+end
+
+@testset "textures of numbers, and of other formats" begin
+    window = headless(size = (20, 10))
+    pipeline = GPUPipeline(window, PICTURE_VERTEX, SCALED_FRAGMENT; depth = false)
+    function shot(texture; scale = 1, integers = false)
+        begin_drawing!(window)
+        commands = begin_commands!(window)
+        begin_pass!(commands)
+        draw_pipeline!(commands.command_buffer, pipeline, ScaledConstants(texture.index, scale, integers);
+                       vertices = 3)
+        submit_commands!(commands)
+        return screenshot(window)
+    end
+    red, black, white = RGBA{N0f8}(1, 0, 0, 1), RGBA{N0f8}(0, 0, 0, 1), RGBA{N0f8}(1, 1, 1, 1)
+    quartered(image, a, b, c, d) = all(==(a), image[1:5, 1:10]) && all(==(b), image[1:5, 11:20]) &&
+                                   all(==(c), image[6:10, 1:10]) && all(==(d), image[6:10, 11:20])
+
+    # One channel of half floats, read as (r, 0, 0, 1), bit for bit.
+    heights = GPUTexture(window, Float16[0 1; 1 4]; filter = :nearest)
+    @test heights.format == VK_FORMAT_R16_SFLOAT && !is_srgb(heights) && heights.levels == 2
+    @test quartered(shot(heights), black, red, red, red)
+    # 4 is not clamped: a quarter of it is 1.
+    @test quartered(shot(heights; scale = 0.25), black, RGBA{N0f8}(0.537, 0, 0, 1), RGBA{N0f8}(0.537, 0, 0, 1), red)
+    @test write_texture!(heights, Float16[1 0; 0 0]) === heights
+    @test quartered(shot(heights), red, black, black, black)
+    @test_throws ArgumentError write_texture!(heights, Float32[1 0; 0 0])           # of another size
+    @test_throws ArgumentError write_texture!(heights, fill(RGB(1, 0, 0), 2, 2))     # colors
+
+    # Tuples are channels; their type picks the format.
+    @test GPUTexture(window, fill((1.0f0, 0.0f0), 2, 2)).format == VK_FORMAT_R32G32_SFLOAT
+    @test GPUTexture(window, fill(ntuple(_ -> N0f8(1), 4), 2, 2)).format == VK_FORMAT_R8G8B8A8_UNORM
+    four = GPUTexture(window, fill(Float16.((0, 1, 0, 1)), 2, 2))
+    @test four.format == VK_FORMAT_R16G16B16A16_SFLOAT
+    @test all(==(RGBA{N0f8}(0, 1, 0, 1)), shot(four))
+
+    # Integers: looked up as such, between texels not mixed, with no mipmaps.
+    ids = GPUTexture(window, UInt32[0 1; 2 4])
+    @test ids.format == VK_FORMAT_R32_UINT && ids.levels == 1
+    @test quartered(shot(ids; scale = 1, integers = true), black, red, red, red)
+    @test GPUTexture(window, Int16[1 2]).format == VK_FORMAT_R16_SINT
+    @test GPUTexture(window, fill((0x01, 0x02), 1, 1)).format == VK_FORMAT_R8G8_UINT
+    @test_throws ArgumentError GPUTexture(window, UInt8[1 2]; filter = :linear)
+    @test_throws ArgumentError GPUTexture(window, UInt8[1 2]; filter = :nearest, mipmaps = true)
+
+    # Another format of the same size: these bytes are sRGB-encoded colors.
+    encoded = GPUTexture(window, fill((0xff, 0x00, 0x00, 0xff), 2, 2); format = VK_FORMAT_R8G8B8A8_SRGB)
+    @test all(==(red), shot(encoded))
+    @test_throws ArgumentError GPUTexture(window, Float32[1 2]; format = VK_FORMAT_R16_SFLOAT)   # 4 bytes, not 2
+    @test_throws ArgumentError GPUTexture(window, fill((1.0, 2.0, 3.0), 2, 2))        # no such format
+    @test_throws ArgumentError GPUTexture(window, fill("a", 2, 2))
+
+    # Colors brighter than white, in half floats, in linear light.
+    bright = GPUTexture(window, fill(RGB{Float32}(4, 1, 0), 2, 2); format = VK_FORMAT_R16G16B16A16_SFLOAT)
+    @test bright.format == VK_FORMAT_R16G16B16A16_SFLOAT && is_srgb(bright)
+    # sRGB 1 is linear 1, and the curve goes on beyond it: sRGB 4 is about 25.3.
+    image = shot(bright; scale = 1 / 32)
+    @test close_to(image[1, 1], RGBA(0.902, 0.192, 0, 1); tolerance = 4 / 255)
+    # Numbers in linear light, with alpha multiplied in.
+    write_texture!(bright, fill(RGBA{Float32}(2, 0, 0, 0.5), 2, 2); srgb = false)
+    @test close_to(shot(bright; scale = 0.5)[1, 1], RGBA(0.735, 0, 0, 1); tolerance = 2 / 255)
+    @test GPUTexture(window, fill(RGB(1, 0, 0), 2, 2); format = VK_FORMAT_R32G32B32A32_SFLOAT).format ==
+          VK_FORMAT_R32G32B32A32_SFLOAT
+    @test_throws ArgumentError GPUTexture(window, fill(RGB(1, 0, 0), 2, 2); format = VK_FORMAT_R16_SFLOAT)
+
+    # An image view of one's own, given an index; closing it frees the index
+    # and leaves the view alone. Here the view is a texture's.
+    mine = GPUTexture(window, Float16[0 1; 1 1]; filter = :nearest, mipmaps = false)
+    view = ViewTexture(window, mine.view, 2, 2; filter = :nearest)
+    @test view isa AbstractGPUTexture && view.index != mine.index && view.view == mine.view
+    @test quartered(shot(view), black, red, red, red)
+    # In the interface too.
+    begin_drawing!(window)
+    draw_texture!(window, view, PixelRect(0, 0, 20, 10))
+    end_drawing!(window)
+    @test quartered(screenshot(window), black, red, red, red)
+    # With a sampler of one's own: this one repeats, so twice the coordinates
+    # show the texture twice.
+    sampler = @vkout VkSampler vkCreateSampler(window, window.device, @vkstruct(VkSamplerCreateInfo(
+        magFilter = VK_FILTER_NEAREST, minFilter = VK_FILTER_NEAREST,
+        addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT, addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+        addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT)), C_NULL)
+    repeating = ViewTexture(window, mine.view, 2, 2; sampler)
+    begin_drawing!(window)
+    commands = begin_commands!(window)
+    begin_pass!(commands)
+    draw_pipeline!(commands.command_buffer, GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; depth = false),
+                   PictureConstants(repeating.index, 0, 2); vertices = 3)
+    submit_commands!(commands)
+    image = screenshot(window)
+    @test image[1, 1] == black && image[1, 6] == red && image[1, 11] == black && image[3, 11] == black
+    index = view.index
+    close(view)
+    @test !isopen(view) && isopen(mine)
+    @test ViewTexture(window, mine.view, 2, 2).index == index
+    @test_throws ArgumentError ViewTexture(window, VkImageView(C_NULL), 2, 2)
+
+    # The array itself, for pipelines made with Vulkan.
+    @test FrontPane.texture_set(window) == pipeline.textures
+    @test !isnull(FrontPane.texture_set_layout(window))
+
+    close(repeating)                       # before the sampler, which is ours, is destroyed
+    vkDestroySampler(window, window.device, sampler, C_NULL)
+    close(window)
+    @test !isopen(heights) && !isopen(mine)
+    @test_throws ArgumentError FrontPane.texture_set(window)
 end
 
 @testset "drawing to a texture" begin

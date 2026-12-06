@@ -31,7 +31,7 @@ struct PlacedGlyph
 end
 
 # A `GlyphAtlas` is the window's one texture: the image that text, and anything
-# given to `append_texture!`, is drawn from. Glyphs are added to it
+# given to `add_to_atlas!`, is drawn from. Glyphs are added to it
 # the first time they are drawn, at the exact size they are needed, so text
 # is sharp at any size; the atlas grows as required, and `clear_atlas!`
 # empties it. Every window owns one and uploads it as its texture whenever it

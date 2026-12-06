@@ -113,17 +113,19 @@ function write_buffer!(buffer::GPUBuffer, data::AbstractArray{T}) where {T}
 end
 
 """
-    GPUTexture(window, image::AbstractMatrix{<:Colorant}; filter = :linear, repeat = false,
-               mipmaps = true, srgb = true, premultiplied = false) -> GPUTexture
+    GPUTexture(window, image::AbstractMatrix{<:Colorant}; format, srgb = true, premultiplied = false,
+               filter = :linear, repeat = false, mipmaps = true) -> GPUTexture
+    GPUTexture(window, data::AbstractMatrix; format, filter, repeat, mipmaps) -> GPUTexture
 
-A picture on the GPU that shaders can look colors up in: a copy of `image`,
-`image[1, 1]` being its top-left pixel. Replace the picture with
-[`write_texture!`](@ref). A picture that is drawn to on the GPU instead is a
-[`RenderTexture`](@ref).
+A picture on the GPU that shaders can look up, made from a matrix on the CPU:
+a copy of `image` or `data`, `[1, 1]` being its top-left texel. Replace what
+it holds with [`write_texture!`](@ref). A texture that is drawn to on the GPU
+instead is a [`RenderTexture`](@ref), and an image of your own made with
+Vulkan is given a place among the textures by [`ViewTexture`](@ref).
 
 A shader gets at the texture through its number, `texture.index`, which is
 passed along with a draw call ([`draw_pipeline!`](@ref)) as the address of a
-[`GPUBuffer`](@ref) is. Every texture of the window, of either kind, is an
+[`GPUBuffer`](@ref) is. Every texture of the window, of any kind, is an
 element of one array, which a [`GPUPipeline`](@ref)'s shaders declare, in GLSL:
 
 ```glsl
@@ -141,55 +143,125 @@ top-left corner of the picture to `(1, 1)` at the bottom-right. An index that
 differs from one pixel or one vertex to the next, rather than from one draw to
 the next, is written `textures[nonuniformEXT(index)]`.
 
-A shader gets colors with their alpha multiplied in, from every texture: the
-picture is stored so. The texture holds 8 bits per channel, red, green, blue
-and alpha; `image` may be of any colors, which are converted.
+# Colors
 
-- `filter = :linear`: between pixels of the picture, colors are mixed.
-  `:nearest` takes the nearest one, for pictures whose pixels should show.
-- `repeat = false`: outside the picture, the color of its edge goes on. With
-  `true` the picture repeats.
-- `mipmaps = true`: smaller copies of the picture are made and used where it
-  is drawn small, which keeps it from flickering there.
-- `srgb = true`: `image` holds colors, sRGB-encoded as `Colors.jl` colors are,
-  and a shader gets them in linear light. With `false` it holds numbers,
-  which reach the shader as they are, each channel from 0 to 1, for pictures
-  that hold something else, such as directions. [`is_srgb`](@ref) tells which.
+A matrix of `Colors.jl` colors makes a texture of colors. A shader gets them
+in linear light with their alpha multiplied in, whatever `image` held: the
+picture is stored so.
+
+- `format`: how a texel is stored.
+  - `VK_FORMAT_R8G8B8A8_SRGB`, the default: 8 bits a channel, sRGB-encoded,
+    for pictures.
+  - `VK_FORMAT_R8G8B8A8_UNORM`, the default with `srgb = false`: 8 bits a
+    channel as they are.
+  - `VK_FORMAT_R16G16B16A16_SFLOAT` or `VK_FORMAT_R32G32B32A32_SFLOAT`:
+    half or single precision floats in linear light, not clamped to 1, for
+    colors brighter than white, such as an environment map.
+- `srgb = true`: `image` holds sRGB-encoded colors, as `Colors.jl` colors are,
+  and they are decoded to linear light. With `false` the numbers in it are
+  taken as they are, for pictures that hold something else, such as
+  directions. [`is_srgb`](@ref) tells which a texture was made with.
 - `premultiplied = false`: `image`'s colors have their alpha apart from them,
   as `Colors.jl` colors do. With `true` it is already multiplied in, as in
   Cairo's images: into the sRGB-encoded colors if `srgb`.
 
+# Numbers
+
+A matrix of plain numbers, or of tuples of 2 or 4 of them, makes a texture of
+numbers, which reach the shader bit for bit, with no conversion: a height
+map, a lookup table, a field from a simulation. The element type picks the
+format:
+
+| Element | Format | GLSL |
+|---|---|---|
+| `Float16`, `NTuple{2,Float16}`, `NTuple{4,Float16}` | `VK_FORMAT_R16_SFLOAT`, `_R16G16_`, `_R16G16B16A16_` | `sampler2D` |
+| `Float32`, and tuples of it | `VK_FORMAT_R32_SFLOAT`, ... | `sampler2D` |
+| `N0f8`, `N0f16`, and tuples of them | `VK_FORMAT_R8_UNORM`, `VK_FORMAT_R16_UNORM`, ...: 0 to 1 | `sampler2D` |
+| `UInt8`, `UInt16`, `UInt32`, and tuples of them | `VK_FORMAT_R8_UINT`, ... | `usampler2D` |
+| `Int8`, `Int16`, `Int32`, and tuples of them | `VK_FORMAT_R8_SINT`, ... | `isampler2D` |
+
+A texture with one or two channels reads as `vec4(r, 0, 0, 1)` or
+`vec4(r, g, 0, 1)`. `format` can name another format whose texels have the
+size of the elements, such as `VK_FORMAT_R8G8B8A8_SRGB` for `NTuple{4,UInt8}`
+that are sRGB-encoded already, or one of the packed formats of 32 bits, such
+as `VK_FORMAT_B10G11R11_UFLOAT_PACK32` for `UInt32`s.
+
+A texture of integers is looked up in an array declared with the type of
+its texels, at the same binding, which is allowed:
+
+```glsl
+layout(set = 0, binding = 0) uniform usampler2D utextures[];
+uint id = texelFetch(utextures[constants.ids], ivec2(x, y), 0).r;
+```
+
+# For both
+
+- `filter = :linear`: between texels, values are mixed. `:nearest` takes the
+  nearest one, for pictures whose pixels should show. Integers cannot be
+  mixed, so `:nearest` is their default and only choice.
+- `repeat = false`: outside the picture, its edge goes on. With `true` it repeats.
+- `mipmaps = true`: smaller copies of the picture are made and used where it
+  is drawn small, which keeps it from flickering there. Not for integers,
+  where the default is `false`.
+
+The graphics device must be able to look up the format, mix it with
+`filter = :linear` and make the smaller copies with `mipmaps`. Most can for
+every format above; some cannot mix 32-bit floats, or have no 16-bit `UNORM`
+textures, and an `ArgumentError` then says what the device cannot do.
+
 # Fields
 - `index::UInt32`: the texture's place in the array.
-- `width::Int`, `height::Int`: in pixels.
+- `width::Int`, `height::Int`: in texels.
 - `handle::VkImage`, `view::VkImageView`, `format::VkFormat`: for use with
-  Vulkan's C API. `format` is `VK_FORMAT_R8G8B8A8_SRGB`, or
-  `VK_FORMAT_R8G8B8A8_UNORM` without `srgb`. The image is in the layout
+  Vulkan's C API. The image is in the layout
   `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`.
 
 The texture is destroyed by `close(texture)`, or with its window; its index is
 then given to a texture that is made later. A window takes a few thousand
 textures at a time, fewer on some graphics devices.
 """
-function GPUTexture(window::Window, image::AbstractMatrix{<:Colorant}; filter::Symbol = :linear,
-                    repeat::Bool = false, mipmaps::Bool = true, srgb::Bool = true,
+function GPUTexture(window::Window, image::AbstractMatrix{<:Colorant}; srgb::Bool = true,
+                    format::VkFormat = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM,
+                    filter::Symbol = :linear, repeat::Bool = false, mipmaps::Bool = true,
                     premultiplied::Bool = false)
     window.open || throw(ArgumentError("the window is closed"))
+    _check_color_format(format)
+    return _gpu_texture(window, _color_rows(image, srgb, premultiplied, format), format, srgb,
+                        filter, repeat, mipmaps)
+end
+
+function GPUTexture(window::Window, data::AbstractMatrix{T}; format::VkFormat = _data_format(T),
+                    filter::Symbol = _is_integer(T) ? :nearest : :linear,
+                    repeat::Bool = false, mipmaps::Bool = !_is_integer(T)) where {T}
+    window.open || throw(ArgumentError("the window is closed"))
+    _check_data(T, format)
+    return _gpu_texture(window, _data_rows(data), format, false, filter, repeat, mipmaps)
+end
+
+# Make a texture from `rows`, its texels row after row, as the GPU takes them.
+function _gpu_texture(window::Window, rows::Matrix, format::VkFormat, srgb::Bool,
+                      filter::Symbol, repeat::Bool, mipmaps::Bool)
     _check_filter(filter)
-    height, width = size(image)
+    width, height = size(rows)
     _check_texture_size(window, width, height)
-    rows = _texture_rows(image, srgb, premultiplied, srgb)
     g = window.graphics
-    _check_texture_room(g)
     levels = mipmaps ? ndigits(max(width, height); base = 2) : 1
-    format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM
+    needed = _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) | _flags(VK_FORMAT_FEATURE_TRANSFER_DST_BIT)
+    filter === :linear && (needed |= _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
+    # The smaller copies are made by blitting, mixing texels.
+    levels > 1 && (needed |= _flags(VK_FORMAT_FEATURE_BLIT_SRC_BIT) | _flags(VK_FORMAT_FEATURE_BLIT_DST_BIT) |
+                             _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
+    _check_format_features(g, format, needed,
+        "look textures up in format $(Int(format))" * (filter === :linear ? ", mixing texels," : "") *
+        (levels > 1 ? " and make the smaller copies (`mipmaps`)" : ""))
+    _check_texture_room(g)
     handle, memory, view = _create_image(g, format, width, height,
         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
         VK_IMAGE_ASPECT_COLOR_BIT; levels)
     try
         _fill_texture!(g, handle, width, height, levels, rows)
         index = _texture_index!(g, view, filter === :linear, repeat, levels > 1)
-        texture = GPUTexture(handle, memory, view, index, width, height, levels, format, g, true)
+        texture = GPUTexture(handle, memory, view, index, width, height, levels, format, srgb, g, true)
         push!(g.textures, texture)
         return texture
     catch
@@ -198,6 +270,91 @@ function GPUTexture(window::Window, image::AbstractMatrix{<:Colorant}; filter::S
         vkFreeMemory(g, g.device, memory, C_NULL)
         rethrow()
     end
+end
+
+function _check_format_features(g::Graphics, format::VkFormat, needed::UInt32, what::String)
+    properties = @vkout VkFormatProperties vkGetPhysicalDeviceFormatProperties(g, g.physical_device, format)
+    properties.optimalTilingFeatures & needed == needed ||
+        throw(ArgumentError("the graphics device cannot " * what))
+    return
+end
+
+# The formats a texture of colors can have, and the type of their texels.
+const _COLOR_FORMATS = (VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM,
+                        VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT)
+_check_color_format(format::VkFormat) = format in _COLOR_FORMATS || throw(ArgumentError(
+    "a texture of colors is `VK_FORMAT_R8G8B8A8_SRGB`, `VK_FORMAT_R8G8B8A8_UNORM`, " *
+    "`VK_FORMAT_R16G16B16A16_SFLOAT` or `VK_FORMAT_R32G32B32A32_SFLOAT`, not format $(Int(format)); " *
+    "for other formats, give numbers rather than colors"))
+
+function _color_rows(image::AbstractMatrix{<:Colorant}, srgb::Bool, premultiplied::Bool, format::VkFormat)
+    format == VK_FORMAT_R16G16B16A16_SFLOAT && return _float_rows(Float16, image, srgb, premultiplied)
+    format == VK_FORMAT_R32G32B32A32_SFLOAT && return _float_rows(Float32, image, srgb, premultiplied)
+    return _texture_rows(image, srgb, premultiplied, format == VK_FORMAT_R8G8B8A8_SRGB)
+end
+
+# The texels of a texture of numbers, from their type: one, two or four
+# channels of a type of number, and the format each has, in that order.
+const _DATA_TYPES = (
+    (Float16, VK_FORMAT_R16_SFLOAT, VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT),
+    (Float32, VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT),
+    (N0f8, VK_FORMAT_R8_UNORM, VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8B8A8_UNORM),
+    (Normed{UInt16,16}, VK_FORMAT_R16_UNORM, VK_FORMAT_R16G16_UNORM, VK_FORMAT_R16G16B16A16_UNORM),
+    (UInt8, VK_FORMAT_R8_UINT, VK_FORMAT_R8G8_UINT, VK_FORMAT_R8G8B8A8_UINT),
+    (UInt16, VK_FORMAT_R16_UINT, VK_FORMAT_R16G16_UINT, VK_FORMAT_R16G16B16A16_UINT),
+    (UInt32, VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_UINT, VK_FORMAT_R32G32B32A32_UINT),
+    (Int8, VK_FORMAT_R8_SINT, VK_FORMAT_R8G8_SINT, VK_FORMAT_R8G8B8A8_SINT),
+    (Int16, VK_FORMAT_R16_SINT, VK_FORMAT_R16G16_SINT, VK_FORMAT_R16G16B16A16_SINT),
+    (Int32, VK_FORMAT_R32_SINT, VK_FORMAT_R32G32_SINT, VK_FORMAT_R32G32B32A32_SINT),
+)
+
+for (N, one, two, four) in _DATA_TYPES
+    @eval _data_format(::Type{$N}) = $one
+    @eval _data_format(::Type{NTuple{2,$N}}) = $two
+    @eval _data_format(::Type{NTuple{4,$N}}) = $four
+end
+_data_format(::Type{T}) where {T} = throw(ArgumentError(
+    "a texture of numbers is made from `Float16`, `Float32`, `N0f8`, `N0f16`, `UInt8`, `UInt16`, " *
+    "`UInt32`, `Int8`, `Int16` or `Int32`, or tuples of 2 or 4 of one of them, not $T; " *
+    "a tuple of 3 is padded to 4, which is what the graphics devices offer; " *
+    "for another type, give a `format` whose texels have its size"))
+
+_is_integer(::Type{T}) where {T} = T <: Union{Integer,NTuple{N,<:Integer} where N}
+
+# The size in bytes of a texel of a format a texture can be made with; 0 if
+# that is not known here.
+function _texel_bytes(format::VkFormat)
+    for (N, one, two, four) in _DATA_TYPES
+        format == one && return sizeof(N)
+        format == two && return 2sizeof(N)
+        format == four && return 4sizeof(N)
+    end
+    format in (VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_SRGB,
+               VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_A2R10G10B10_UNORM_PACK32,
+               VK_FORMAT_B10G11R11_UFLOAT_PACK32, VK_FORMAT_E5B9G9R9_UFLOAT_PACK32) && return 4
+    format in (VK_FORMAT_R8G8_SRGB,) && return 2
+    format in (VK_FORMAT_R8_SRGB,) && return 1
+    return 0
+end
+
+function _check_data(::Type{T}, format::VkFormat) where {T}
+    isbitstype(T) || throw(ArgumentError("only plain data can be copied to the GPU, not $T"))
+    bytes = _texel_bytes(format)
+    bytes == 0 && throw(ArgumentError(
+        "FrontPane does not know the size of a texel of format $(Int(format)); " *
+        "make the image with Vulkan and give it to `ViewTexture`"))
+    bytes == sizeof(T) || throw(ArgumentError(
+        "a texel of format $(Int(format)) is $bytes bytes, but a $T is $(sizeof(T))"))
+    return
+end
+
+# Texels row after row, as the GPU takes them.
+function _data_rows(data::AbstractMatrix{T}) where {T}
+    rows = Matrix{T}(undef, size(data, 2), size(data, 1))
+    for (r, row) in enumerate(axes(data, 1)), (c, column) in enumerate(axes(data, 2))
+        @inbounds rows[c, r] = data[row, column]
+    end
+    return rows
 end
 
 # Not `repr(filter)`, which a trimmed program (`juliac --trim`) cannot call.
@@ -258,12 +415,11 @@ function RenderTexture(window::Window, width::Integer, height::Integer;
     _check_filter(filter)
     _check_texture_size(window, width, height)
     g = window.graphics
-    properties = @vkout VkFormatProperties vkGetPhysicalDeviceFormatProperties(g, g.physical_device, format)
     needed = _flags(VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) | _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)
     filter === :linear && (needed |= _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
-    properties.optimalTilingFeatures & needed == needed || throw(ArgumentError(
-        "the graphics device cannot draw to format $(Int(format)) and look colors up in it" *
-        (filter === :linear ? ", mixing them between pixels" : "")))
+    _check_format_features(g, format, needed,
+        "draw to format $(Int(format)) and look colors up in it" *
+        (filter === :linear ? ", mixing them between pixels" : ""))
     _check_texture_room(g)
     device = g.device
     handle, memory, view = _create_image(g, format, width, height,
@@ -295,33 +451,98 @@ end
 """
     is_srgb(texture::GPUTexture) -> Bool
 
-Whether the texture holds colors, which shaders get in linear light (`true`),
-or numbers, which reach them as they are (`false`). See [`GPUTexture`](@ref).
+Whether the texture was made from sRGB-encoded colors (`srgb = true`), which
+is what [`write_texture!`](@ref) takes colors to be unless told otherwise.
+`false` for a texture of numbers, and of colors made with `srgb = false`.
+See [`GPUTexture`](@ref).
 """
-is_srgb(texture::GPUTexture) = texture.format == VK_FORMAT_R8G8B8A8_SRGB
+is_srgb(texture::GPUTexture) = texture.srgb
 
 """
     write_texture!(texture::GPUTexture, image::AbstractMatrix{<:Colorant};
                    srgb = is_srgb(texture), premultiplied = false) -> texture
+    write_texture!(texture::GPUTexture, data::AbstractMatrix) -> texture
 
-Replace the picture with `image`, which must have its size. Its colors are
-converted as [`GPUTexture`](@ref) converts them: `srgb` and `premultiplied`
-say what they are, sRGB-encoded colors or numbers, with alpha apart or
-multiplied in. With `srgb` other than the texture's, they are decoded or
-encoded to what it holds. The smaller copies of a texture with mipmaps are
-made again.
+Replace what the texture holds with `image` or `data`, which must have its
+size. Colors are converted as [`GPUTexture`](@ref) converts them, to what
+the texture holds: `srgb` and `premultiplied` say what they are,
+sRGB-encoded colors or numbers, with alpha apart or multiplied in. Numbers
+are copied as they are, and their elements must have the size of the
+texture's texels: `Float16` for a texture made from `Float16`s. The smaller
+copies of a texture with mipmaps are made again.
 
 Like making a texture, this waits for the GPU, so it is for a picture that
 changes now and then; one that changes every frame is costly this way.
 """
 function write_texture!(texture::GPUTexture, image::AbstractMatrix{<:Colorant};
                         srgb::Bool = is_srgb(texture), premultiplied::Bool = false)
+    _check_write(texture, image)
+    texture.format in _COLOR_FORMATS || throw(ArgumentError(
+        "the texture holds numbers of format $(Int(texture.format)), not colors; write numbers to it"))
+    _fill_texture!(texture.graphics::Graphics, texture.handle, texture.width, texture.height,
+                   texture.levels, _color_rows(image, srgb, premultiplied, texture.format))
+    return texture
+end
+
+function write_texture!(texture::GPUTexture, data::AbstractMatrix{T}) where {T}
+    _check_write(texture, data)
+    _check_data(T, texture.format)
+    _fill_texture!(texture.graphics::Graphics, texture.handle, texture.width, texture.height,
+                   texture.levels, _data_rows(data))
+    return texture
+end
+
+function _check_write(texture::GPUTexture, image::AbstractMatrix)
     texture.open || throw(ArgumentError("the texture is closed"))
     size(image) == (texture.height, texture.width) || throw(ArgumentError(
         "the image is $(size(image, 2))×$(size(image, 1)) but the texture is $(texture.width)×$(texture.height)"))
-    rows = _texture_rows(image, srgb, premultiplied, is_srgb(texture))
-    _fill_texture!(texture.graphics::Graphics, texture.handle, texture.width, texture.height,
-                   texture.levels, rows)
+    return
+end
+
+"""
+    ViewTexture(window, view::VkImageView, width, height; filter = :linear, repeat = false,
+                mipmaps = false, sampler, layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+        -> ViewTexture
+
+An image that you made yourself with Vulkan, given a place in the window's
+array of textures, so that shaders look it up by `texture.index` as they do
+a [`GPUTexture`](@ref), and the interface draws it with
+[`draw_texture!`](@ref). This is for whatever the other kinds of texture do
+not make: a format of your choosing, a texture written by a compute shader,
+a shadow map, the resolved image of a pass with many samples per pixel.
+
+`view` is a 2D view of an image of `width` by `height` texels, made from
+`window.device`. The image must have been made with
+`VK_IMAGE_USAGE_SAMPLED_BIT`, and be in `layout` whenever a shader that
+looks it up runs; FrontPane does not move it between layouts, as it does a
+[`RenderTexture`](@ref). `layout` is
+`VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`, or `VK_IMAGE_LAYOUT_GENERAL` for
+an image that is also written as a storage image.
+
+The view is looked up with one of the window's samplers, chosen by `filter`,
+`repeat` and `mipmaps` as for a `GPUTexture` (`mipmaps` uses whatever levels
+the view has), or with `sampler`, a `VkSampler` of your own: for comparing
+depths, a border color, or a filter of another kind. The view and the sampler
+remain yours: `close(texture)`, or closing the window, gives back the index
+but destroys neither. Close the texture before destroying them.
+
+# Fields
+- `index::UInt32`, `width::Int`, `height::Int`: as for a `GPUTexture`.
+- `view::VkImageView`: what was given.
+"""
+function ViewTexture(window::Window, view::VkImageView, width::Integer, height::Integer;
+                     filter::Symbol = :linear, repeat::Bool = false, mipmaps::Bool = false,
+                     sampler::VkSampler = VkSampler(C_NULL),
+                     layout::VkImageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+    window.open || throw(ArgumentError("the window is closed"))
+    isnull(view) && throw(ArgumentError("the view is null"))
+    _check_filter(filter)
+    _check_texture_size(window, width, height)
+    g = window.graphics
+    _check_texture_room(g)
+    index = _texture_index!(g, view, filter === :linear, repeat, mipmaps; sampler, layout)
+    texture = ViewTexture(view, index, Int(width), Int(height), g, true)
+    push!(g.view_textures, texture)
     return texture
 end
 
@@ -339,6 +560,7 @@ end
 # Where the window keeps textures of the kind of `texture`, to destroy them with it.
 _textures(g::Graphics, ::GPUTexture) = g.textures
 _textures(g::Graphics, ::RenderTexture) = g.render_textures
+_textures(g::Graphics, ::ViewTexture) = g.view_textures
 
 """
     close(buffer::GPUBuffer)
@@ -393,7 +615,9 @@ triangle are drawn.
 - `handle::VkPipeline` and `layout::VkPipelineLayout`, for use with Vulkan's C
   API. The layout has $PUSH_CONSTANT_BYTES bytes of push constants, for both shaders,
   and one descriptor set, set 0, with the window's textures at binding 0;
-  see [`GPUTexture`](@ref).
+  see [`GPUTexture`](@ref). A pipeline made with Vulkan itself gets the same
+  textures from [`FrontPane.texture_set_layout`](@ref) and
+  [`FrontPane.texture_set`](@ref).
 
 The pipeline is destroyed by `close(pipeline)`, or with its window.
 """
@@ -464,6 +688,34 @@ function _create_scene_pipeline(vk, device::VkDevice, layout::VkPipelineLayout,
         layout = layout, basePipelineIndex = -1)
     return @vkout VkPipeline vkCreateGraphicsPipelines(vk, device, VkPipelineCache(C_NULL), 1, info, C_NULL)
 end
+
+"""
+    FrontPane.texture_set_layout(window) -> VkDescriptorSetLayout
+    FrontPane.texture_set(window) -> VkDescriptorSet
+
+The window's array of textures, for a pipeline made with Vulkan itself, so
+that it looks up the textures that [`GPUTexture`](@ref),
+[`RenderTexture`](@ref) and [`ViewTexture`](@ref) give an index: put the
+layout in the pipeline layout's `pSetLayouts` (first, for it to be set 0,
+as shaders written for a [`GPUPipeline`](@ref) expect), and bind the set
+before drawing.
+
+```julia
+layout = @vkout VkPipelineLayout vkCreatePipelineLayout(window, window.device,
+    @vkstruct(VkPipelineLayoutCreateInfo(pSetLayouts = (FrontPane.texture_set_layout(window), my_set_layout),
+        pPushConstantRanges = VkPushConstantRange(VK_SHADER_STAGE_ALL, 0, 128))), C_NULL)
+...
+vkCmdBindDescriptorSets(commands, commands.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
+                        0, 2, [FrontPane.texture_set(window), my_set], 0, C_NULL)
+```
+
+The set has one binding, 0: an array of `VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER`
+for every shader stage, partly bound and updated after being bound, as
+textures are made and closed. The layout and the set belong to the window,
+which destroys them with itself; they are not to be changed.
+"""
+texture_set_layout(window::Window) = (_check_open(window); window.graphics.texture_layout)
+texture_set(window::Window) = (_check_open(window); window.graphics.texture_set)
 
 """
     draw_pipeline!(command_buffer, pipeline, constants; vertices, instances = 1)
