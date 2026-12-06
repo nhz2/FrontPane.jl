@@ -89,6 +89,7 @@ struct Batch
     first::Int32
     count::Int32
     texture::Int32      # what it is drawn from: an index in the window's array of textures
+    sampler::Int32      # how: an index in its array of samplers
     mode::Int32         # how: one of the three below
     layer::Int32        # the overlay it was drawn in (see `push_overlay!`); 1 for none
 end
@@ -97,6 +98,44 @@ end
 const ATLAS_TEXTURE = Int32(0)      # one channel: glyphs and other coverage
 const IMAGES_TEXTURE = Int32(1)     # the color images drawn in this frame
 const RESERVED_TEXTURES = 2
+
+const _SAMPLERS_DOC = """
+    SAMPLER_NEAREST, SAMPLER_LINEAR, SAMPLER_ANISOTROPIC,
+    SAMPLER_NEAREST_REPEAT, SAMPLER_LINEAR_REPEAT, SAMPLER_ANISOTROPIC_REPEAT, SAMPLER_SHADOW
+
+The window's own samplers: their indices in its array of samplers, which
+shaders combine with a texture of its array of textures (see
+[`GPUTexture`](@ref)), and which [`draw_texture!`](@ref) takes.
+
+- `SAMPLER_NEAREST` (0): the nearest texel, for pictures whose pixels should
+  show, and for integers, which cannot be mixed.
+- `SAMPLER_LINEAR` (1): texels mixed between, and mipmaps used where there
+  are any. For pictures drawn flat, facing the viewer, as the interface draws.
+- `SAMPLER_ANISOTROPIC` (2): the same, and where a surface is seen at a
+  slant, more texels sampled along the slant, which keeps it sharp there
+  (anisotropic filtering, of up to 8 samples). For textures in a 3D scene.
+- `SAMPLER_NEAREST_REPEAT` (3), `SAMPLER_LINEAR_REPEAT` (4),
+  `SAMPLER_ANISOTROPIC_REPEAT` (5): the same three, with the texture
+  repeating outside of `(0, 0)` to `(1, 1)`. The others clamp: the edge goes on.
+- `SAMPLER_SHADOW` (6): compares depths, for a shadow map: a lookup with
+  `sampler2DShadow` gives 1 where the reference depth is less than or equal
+  to the stored one, mixed between texels, and clamps at the edges.
+
+A sampler of your own gets an index with [`CustomSampler`](@ref).
+"""
+const SAMPLER_NEAREST = UInt32(0)
+const SAMPLER_LINEAR = UInt32(1)
+const SAMPLER_ANISOTROPIC = UInt32(2)
+const SAMPLER_NEAREST_REPEAT = UInt32(3)
+const SAMPLER_LINEAR_REPEAT = UInt32(4)
+const SAMPLER_ANISOTROPIC_REPEAT = UInt32(5)
+const SAMPLER_SHADOW = UInt32(6)
+for name in (:SAMPLER_NEAREST, :SAMPLER_LINEAR, :SAMPLER_ANISOTROPIC, :SAMPLER_NEAREST_REPEAT,
+             :SAMPLER_LINEAR_REPEAT, :SAMPLER_ANISOTROPIC_REPEAT, :SAMPLER_SHADOW)
+    @eval @doc _SAMPLERS_DOC $name
+end
+const RESERVED_SAMPLERS = 7
+const MAX_SAMPLERS = 64          # the length of the array of samplers
 
 const COVERAGE_MODE = Int32(0)          # the texel scales the opacity of the vertex color
 const STRAIGHT_MODE = Int32(1)          # the texel is a color with straight alpha
@@ -198,6 +237,14 @@ mutable struct ViewTexture <: AbstractGPUTexture
     open::Bool
 end
 
+# A sampler of the application's, which it keeps and destroys.
+mutable struct CustomSampler
+    const handle::VkSampler
+    const index::UInt32                 # in the array of samplers that shaders see
+    const graphics::AbstractGraphics
+    open::Bool
+end
+
 const FRAMES_IN_FLIGHT = 2
 
 # What one pending frame keeps using until the GPU has finished it.
@@ -272,7 +319,12 @@ Base.@kwdef mutable struct Graphics <: AbstractGraphics
     texture_layout::VkDescriptorSetLayout = VkDescriptorSetLayout(C_NULL)
     texture_pool::VkDescriptorPool = VkDescriptorPool(C_NULL)
     texture_set::VkDescriptorSet = VkDescriptorSet(C_NULL)
-    texture_samplers::Dict{NTuple{3,Bool},VkSampler} = Dict{NTuple{3,Bool},VkSampler}()
+    # Beside it in the set, an array of samplers: the window's own, then the
+    # application's.
+    samplers::Vector{VkSampler} = VkSampler[]                     # the window's own
+    custom_samplers::Vector{CustomSampler} = CustomSampler[]      # the application's
+    sampler_used::Int = RESERVED_SAMPLERS       # indices below this have been handed out
+    sampler_free::Vector{UInt32} = UInt32[]     # those that were given back
     max_anisotropy::Float32 = 1
     upload_commands::VkCommandBuffer = VkCommandBuffer(C_NULL)   # for filling textures, between or during frames
     show_due::UInt64 = 0                        # `_show_frame!`: when the next frame may be shown,
@@ -809,7 +861,7 @@ function _create_gui_objects!(g::Graphics, family::Integer, color_format::VkForm
 
     # The interface draws from the same array of textures as the scene.
     info = @vkstruct VkPipelineLayoutCreateInfo(pSetLayouts = g.texture_layout,
-        pPushConstantRanges = VkPushConstantRange(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 24))
+        pPushConstantRanges = VkPushConstantRange(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 28))
     g.gui_layout = @vkout VkPipelineLayout vkCreatePipelineLayout(g, device, info, C_NULL)
     # For the window's own pass.
     _gui_pipeline!(g, color_format, depth_format, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT)
@@ -817,15 +869,21 @@ function _create_gui_objects!(g::Graphics, family::Integer, color_format::VkForm
 end
 
 # ---------------------------------------------------------------------------
-# The array of textures.
+# The arrays of textures and samplers.
 
 const MAX_TEXTURES = 4096
 
-# One descriptor set with one array of textures, for the interface and for
-# every `GPUPipeline`. It starts out empty; an entry is written when a
-# texture is made, also while a
-# frame that has the set bound is being recorded, and entries that no draw
-# uses may be empty or stale.
+# What an array that grows and shrinks while frames use the set needs.
+const _ARRAY_BINDING_FLAGS = _flags(VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT) |
+                             _flags(VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT) |
+                             _flags(VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT)
+
+# One descriptor set, for the interface and for every `GPUPipeline`, with two
+# arrays: binding 0 the textures (sampled images), binding 1 the samplers,
+# which shaders combine as they look up. The textures start out empty; an
+# entry is written when a texture is made, also while a frame that has the
+# set bound is being recorded, and entries that no draw uses may be empty or
+# stale. The window's own samplers are written here, once.
 function _create_texture_set!(g::Graphics)
     device = g.device
     properties = @vkstruct VkPhysicalDeviceProperties2(pNext = VkPhysicalDeviceVulkan12Properties())
@@ -833,50 +891,64 @@ function _create_texture_set!(g::Graphics)
     g.max_anisotropy = properties.properties.limits.maxSamplerAnisotropy
     limits = properties[VkPhysicalDeviceVulkan12Properties]
     g.texture_capacity = Int(min(MAX_TEXTURES,
-        limits.maxPerStageDescriptorUpdateAfterBindSamplers,
         limits.maxPerStageDescriptorUpdateAfterBindSampledImages,
-        limits.maxDescriptorSetUpdateAfterBindSamplers,
         limits.maxDescriptorSetUpdateAfterBindSampledImages))
     info = @vkstruct VkDescriptorSetLayoutCreateInfo(
         pNext = VkDescriptorSetLayoutBindingFlagsCreateInfo(pBindingFlags =
-            _flags(VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT) |
-            _flags(VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT) |
-            _flags(VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT)),
+            (_ARRAY_BINDING_FLAGS, _ARRAY_BINDING_FLAGS)),
         flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT,
-        pBindings = VkDescriptorSetLayoutBinding(binding = 0,
-            descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            descriptorCount = g.texture_capacity, stageFlags = VK_SHADER_STAGE_ALL))
+        pBindings = (
+            VkDescriptorSetLayoutBinding(binding = 0, descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                descriptorCount = g.texture_capacity, stageFlags = VK_SHADER_STAGE_ALL),
+            VkDescriptorSetLayoutBinding(binding = 1, descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER,
+                descriptorCount = MAX_SAMPLERS, stageFlags = VK_SHADER_STAGE_ALL)))
     g.texture_layout = @vkout VkDescriptorSetLayout vkCreateDescriptorSetLayout(g, device, info, C_NULL)
     info = @vkstruct VkDescriptorPoolCreateInfo(flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT,
         maxSets = 1,
-        pPoolSizes = VkDescriptorPoolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, g.texture_capacity))
+        pPoolSizes = (VkDescriptorPoolSize(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, g.texture_capacity),
+                      VkDescriptorPoolSize(VK_DESCRIPTOR_TYPE_SAMPLER, MAX_SAMPLERS)))
     g.texture_pool = @vkout VkDescriptorPool vkCreateDescriptorPool(g, device, info, C_NULL)
     info = @vkstruct VkDescriptorSetAllocateInfo(descriptorPool = g.texture_pool, pSetLayouts = g.texture_layout)
     g.texture_set = @vkout VkDescriptorSet vkAllocateDescriptorSets(g, device, info)
+    _create_samplers!(g)
     info = @vkstruct VkCommandBufferAllocateInfo(commandPool = g.command_pool,
         level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, commandBufferCount = 1)
     g.upload_commands = @vkout VkCommandBuffer vkAllocateCommandBuffers(g, device, info)
     return
 end
 
-# The sampler for a kind of texture, made the first time it is asked for.
-function _texture_sampler!(g::Graphics, linear::Bool, repeat::Bool, mipmaps::Bool)
-    key = (linear, repeat, mipmaps)
-    sampler = get(g.texture_samplers, key, VkSampler(C_NULL))
-    isnull(sampler) || return sampler
-    filter = linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST
-    address = repeat ? VK_SAMPLER_ADDRESS_MODE_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE
+# The window's own samplers, in the order of their indices (`SAMPLER_NEAREST`, ...).
+function _create_samplers!(g::Graphics)
     # Seen at a slant, a texture is sharper when more of it is sampled.
-    anisotropy = linear && mipmaps ? min(8.0f0, g.max_anisotropy) : 1.0f0
-    info = @vkstruct VkSamplerCreateInfo(magFilter = filter, minFilter = filter,
-        mipmapMode = linear ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST,
-        addressModeU = address, addressModeV = address, addressModeW = address,
-        anisotropyEnable = anisotropy > 1, maxAnisotropy = anisotropy,
-        compareOp = VK_COMPARE_OP_ALWAYS, maxLod = mipmaps ? 1000.0f0 : 0.0f0,
-        borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE)
-    sampler = @vkout VkSampler vkCreateSampler(g, g.device, info, C_NULL)
-    g.texture_samplers[key] = sampler
-    return sampler
+    most = min(8.0f0, g.max_anisotropy)
+    clamp, repeat = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_REPEAT
+    # How texels are mixed: `:nearest`, `:linear`, `:anisotropic` or `:shadow`.
+    for (kind, address) in ((:nearest, clamp), (:linear, clamp), (:anisotropic, clamp),
+                            (:nearest, repeat), (:linear, repeat), (:anisotropic, repeat),
+                            (:shadow, clamp))
+        filter = kind === :nearest ? VK_FILTER_NEAREST : VK_FILTER_LINEAR
+        anisotropy = kind === :anisotropic ? most : 1.0f0
+        compare = kind === :shadow
+        info = @vkstruct VkSamplerCreateInfo(magFilter = filter, minFilter = filter,
+            mipmapMode = kind === :nearest ? VK_SAMPLER_MIPMAP_MODE_NEAREST : VK_SAMPLER_MIPMAP_MODE_LINEAR,
+            addressModeU = address, addressModeV = address, addressModeW = address,
+            anisotropyEnable = anisotropy > 1, maxAnisotropy = anisotropy,
+            compareEnable = compare, compareOp = compare ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_ALWAYS,
+            maxLod = 1000.0f0, borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE)
+        sampler = @vkout VkSampler vkCreateSampler(g, g.device, info, C_NULL)
+        push!(g.samplers, sampler)
+        _write_sampler!(g, length(g.samplers) - 1, sampler)
+    end
+    return
+end
+
+# Make `sampler` what shaders see at `index` in the array of samplers.
+function _write_sampler!(g::Graphics, index::Integer, sampler::VkSampler)
+    write = @vkstruct VkWriteDescriptorSet(dstSet = g.texture_set, dstBinding = 1,
+        dstArrayElement = index, descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER,
+        pImageInfo = VkDescriptorImageInfo(sampler, VkImageView(C_NULL), VK_IMAGE_LAYOUT_UNDEFINED))
+    vkUpdateDescriptorSets(g, g.device, 1, write, 0, C_NULL)
+    return
 end
 
 # Record commands with `record(command_buffer)`, apart from any frame, and
@@ -1009,23 +1081,20 @@ function _clear_texture!(g::Graphics, image::VkImage)
 end
 
 # Make the image what shaders see at `index` in the array of textures.
-function _write_texture!(g::Graphics, index::Integer, view::VkImageView, sampler::VkSampler,
+function _write_texture!(g::Graphics, index::Integer, view::VkImageView,
                          layout::VkImageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
     write = @vkstruct VkWriteDescriptorSet(dstSet = g.texture_set, dstBinding = 0,
-        dstArrayElement = index, descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-        pImageInfo = VkDescriptorImageInfo(sampler, view, layout))
+        dstArrayElement = index, descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+        pImageInfo = VkDescriptorImageInfo(VkSampler(C_NULL), view, layout))
     vkUpdateDescriptorSets(g, g.device, 1, write, 0, C_NULL)
     return
 end
 
 # Give a texture's view a place in the array that shaders see, and return it.
-# A sampler of the application's is used in place of the window's own.
-function _texture_index!(g::Graphics, view::VkImageView, linear::Bool, repeat::Bool, mipmapped::Bool;
-                         sampler::VkSampler = VkSampler(C_NULL),
+function _texture_index!(g::Graphics, view::VkImageView;
                          layout::VkImageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-    isnull(sampler) && (sampler = _texture_sampler!(g, linear, repeat, mipmapped))
     index = isempty(g.texture_free) ? UInt32((g.texture_used += 1) - 1) : pop!(g.texture_free)
-    _write_texture!(g, index, view, sampler, layout)
+    _write_texture!(g, index, view, layout)
     return index
 end
 
@@ -1048,6 +1117,13 @@ function _destroy(texture::AbstractGPUTexture)
         vkFreeMemory(g, g.device, texture.depth_memory, C_NULL)
     end
     push!(g.texture_free, texture.index)        # for the next texture
+    return nothing
+end
+
+function _destroy(sampler::CustomSampler)
+    sampler.open || return nothing
+    sampler.open = false
+    push!((sampler.graphics::Graphics).sampler_free, sampler.index)
     return nothing
 end
 
@@ -1076,10 +1152,12 @@ function _release!(g::Graphics)
         empty!(g.textures)
         empty!(g.render_textures)
         empty!(g.view_textures)
-        for sampler in values(g.texture_samplers)
+        foreach(_destroy, g.custom_samplers)
+        empty!(g.custom_samplers)
+        for sampler in g.samplers
             vkDestroySampler(g, device, sampler, C_NULL)
         end
-        empty!(g.texture_samplers)
+        empty!(g.samplers)
         vkDestroyDescriptorPool(g, device, g.texture_pool, C_NULL)        # frees the descriptor set
         vkDestroyDescriptorSetLayout(g, device, g.texture_layout, C_NULL)
         for slot in g.frames
@@ -1258,8 +1336,7 @@ function _create_texture(w, width::Int, height::Int, index::Int32)
     image, memory, view = _create_image(g, atlas ? VK_FORMAT_R8_UNORM : VK_FORMAT_R8G8B8A8_SRGB,
         width, height, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
         VK_IMAGE_ASPECT_COLOR_BIT)
-    # Glyphs are placed between pixels, images on them.
-    _write_texture!(g, index, view, _texture_sampler!(g, atlas, false, false))
+    _write_texture!(g, index, view)
     return Texture(width, height, image, memory, view)
 end
 
@@ -1423,16 +1500,16 @@ function _record_gui!(w, slot::FrameSlot, pipeline::VkPipeline)
                             Ref(g.texture_set), 0, C_NULL)
     vkCmdBindVertexBuffers(g, cmd, 0, 1, Ref((slot.vertex_buffer::HostBuffer).buffer), Ref(UInt64(0)))
     stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
-    current = (Int32(-1), Int32(-1))    # what the shader is set up to draw from, and how
+    current = (Int32(-1), Int32(-1), Int32(-1))    # what the shader is set up to draw from, and how
     for batch in w.batches
-        if (batch.texture, batch.mode) != current
-            current = (batch.texture, batch.mode)
+        if (batch.texture, batch.sampler, batch.mode) != current
+            current = (batch.texture, batch.sampler, batch.mode)
             # Texture coordinates are texels of the interface's own textures,
             # and run from 0 to 1 over one of the application's.
             texels = batch.texture == ATLAS_TEXTURE ? _texels(w.texture::Texture) :
                      batch.texture == IMAGES_TEXTURE ? _texels(w.image_texture::Texture) : (1.0f0, 1.0f0)
             constants = Ref((2.0f0 / width, 2.0f0 / height, 1.0f0 / texels[1], 1.0f0 / texels[2],
-                             batch.mode, batch.texture))
+                             batch.mode, batch.texture, batch.sampler))
             vkCmdPushConstants(g, cmd, g.gui_layout, stages, 0, sizeof(constants), constants)
         end
         x, y, sw, sh = batch.scissor

@@ -10,8 +10,8 @@ Vulkan** and put a **2D user interface** over it. It gives you:
 
 - 🪟 **A window with Vulkan ready to use** on Linux (Wayland and X11), Windows
   and macOS, or a headless, software-rendered one for tests.
-- 🎛️ **Immediate-mode widgets**: buttons, sliders, text fields and editors,
-  color and file pickers, scroll areas. Each is a function you call every frame.
+- 🎛️ **Immediate-mode widgets**: buttons, sliders, and more.
+  Each is a function you call every frame.
 - ✏️ **2D drawing and text**: rectangles, triangles, images, and text in any
   TrueType or OpenType font, over whatever the application renders.
 - 🧊 **A small 3D layer**: GPU buffers, pipelines from GLSL, textures, render
@@ -28,13 +28,10 @@ Vulkan** and put a **2D user interface** over it. It gives you:
 [🧪 Testing and precompiling](#-testing-and-precompiling) · [💻 Platforms and threads](#-platforms-and-threads)
 
 Two complete applications are in [`examples`](examples):
-[TriangleDemo](examples/TriangleDemo), a 3D scene with a panel of controls
-and tests, and [Gallery](examples/Gallery), every widget and drawing function
-a page at a time.
+- A [TriangleDemo](examples/TriangleDemo) simple getting started demo.
+- A [Gallery](examples/Gallery) of every widget and drawing function.
 
 ## 📦 Install
-
-FrontPane needs Julia 1.12 or later.
 
 ```
 pkg> add https://github.com/nhz2/FrontPane.jl
@@ -53,7 +50,7 @@ function main()
             begin_drawing!(window)               # start a frame: take in the input
             pressed(window, Buttons.key_escape) && should_close!(window, true)
 
-            area = Rect(0.02, 0.02, 0.4, 0.2)    # fractions of the window's width and height
+            area = Rect(0.02, 0.02, 0.4, 0.2)    # x, y, w, h in fractions of the window size
             background!(window, area)
             rows = Rows(inset(area, 0.01), 0.05; gap = 0.01)
             speed = slider!(window, ID(1), row!(rows), speed, 0:0.25:4; name = "Speed")[]
@@ -68,11 +65,6 @@ end
 
 main()
 ```
-
-That is the shape of every FrontPane application: a loop, and in it a frame
-between `begin_drawing!` and `end_drawing!` in which you call widgets and
-drawing functions. Widgets are not objects: values such as `speed` are your
-own variables, and a widget returns the new value.
 
 ## 🔁 How a frame works
 
@@ -371,19 +363,21 @@ draw_pipeline!(commands.command_buffer, pipeline, Constants(transform, corners.a
 
 ## 🖼️ Textures
 
-Every texture of a window is an element of **one array** that every shader
-can see. A texture is known by its **`index`**, which you pass to shaders
-with the draw call, as a buffer's address. There is nothing to bind:
+Every shader sees a window's **array of images**, its textures, and its
+**array of samplers**, which say how to look one up. A texture is known by
+its **`index`**, passed with the draw call as a buffer's address; a shader
+pairs it with a sampler. There is nothing to bind:
 
 ```glsl
 #extension GL_EXT_nonuniform_qualifier : require
-layout(set = 0, binding = 0) uniform sampler2D textures[];      // the window's textures
+layout(set = 0, binding = 0) uniform texture2D images[];       // the window's textures
+layout(set = 0, binding = 1) uniform sampler samplers[];       // ... and samplers
 layout(push_constant) uniform Constants { mat4 transform; uint picture; } constants;
 layout(location = 0) in vec2 in_uv;
 layout(location = 0) out vec4 out_color;
 
 void main() {
-    out_color = texture(textures[constants.picture], in_uv);
+    out_color = texture(sampler2D(images[constants.picture], samplers[2]), in_uv);  // SAMPLER_ANISOTROPIC
 }
 ```
 
@@ -392,18 +386,25 @@ wood = GPUTexture(window, load("wood.png"))     # any matrix of colors
 draw_pipeline!(commands.command_buffer, pipeline, Constants(transform, wood.index); vertices = 36)
 ```
 
-The index is a `UInt32` (`uint` in GLSL), and every shader stage can read
-the array. `image[1, 1]` is the top-left texel and rows go down; texture
-coordinates run from `(0, 0)` at the top-left to `(1, 1)`. An index that
-varies within one draw is written `textures[nonuniformEXT(i)]`. The interface
-draws any texture with `draw_texture!(window, texture, rect)`.
+The index is a `UInt32` (`uint` in GLSL). `image[1, 1]` is the top-left
+texel; texture coordinates run from `(0, 0)` there to `(1, 1)`. An index that
+varies within one draw is written `images[nonuniformEXT(i)]`. The interface
+draws any texture with `draw_texture!(window, texture, rect; sampler = SAMPLER_LINEAR)`.
+
+| Sampler (index) | Looks up |
+|---|---|
+| `SAMPLER_NEAREST` (0) | The nearest texel: pixels that show, and integers |
+| `SAMPLER_LINEAR` (1) | Texels mixed, mipmaps used: for pictures seen flat, as in the interface |
+| `SAMPLER_ANISOTROPIC` (2) | The same, kept sharp where a surface is seen at a slant: for 3D scenes |
+| `SAMPLER_NEAREST_REPEAT` (3), `SAMPLER_LINEAR_REPEAT` (4), `SAMPLER_ANISOTROPIC_REPEAT` (5) | The same three, repeating outside 0 to 1; the others clamp |
+| `SAMPLER_SHADOW` (6) | Depths compared (`LESS_OR_EQUAL`), for `sampler2DShadow` |
+| `CustomSampler(window, my_vk_sampler).index` | Your own `VkSampler`: a border color, mirroring, ... |
 
 **Which texture do I want?**
 
 | You have... | Use |
 |---|---|
 | A picture (a PNG, a `Matrix{<:Colorant}`) | `GPUTexture(window, image)` |
-| Colors brighter than white (HDR) | `GPUTexture(window, image; format = VK_FORMAT_R16G16B16A16_SFLOAT)` |
 | Numbers: heights, lookup tables, simulation data | `GPUTexture(window, data)` with `Float16`, `Float32`, `UInt8`, ... elements |
 | Something the GPU should draw | `RenderTexture(window, width, height; format)` |
 | An image you made with Vulkan | `ViewTexture(window, view, width, height)` |
@@ -412,15 +413,14 @@ The `VK_FORMAT_...` constants come from `using FrontPane.LibVulkan`.
 
 ### Pictures
 
-`GPUTexture(window, image; filter = :linear, repeat = false, mipmaps = true, srgb = true, premultiplied = false, format)`
+`GPUTexture(window, image; mipmaps = true, srgb = true, premultiplied = false, format)`
 stores colors as 8-bit sRGB, and shaders get them in linear light with alpha
-multiplied in. `filter = :nearest` shows the pixels; `srgb = false` is for
-pictures of numbers, such as normal maps; `premultiplied = true` for images
-with alpha multiplied in, such as Cairo's. `format` can also be
-`VK_FORMAT_R16G16B16A16_SFLOAT` or `_R32G32B32A32_SFLOAT`, floats in linear
-light, not clamped to 1. `write_texture!(texture, image)` replaces the
-contents; it waits for the GPU, so for a picture that changes every frame
-use `draw_image!` or a `RenderTexture`.
+multiplied in. `srgb = false` is for pictures of numbers, such as normal
+maps; `premultiplied = true` for images with alpha multiplied in (Cairo's).
+`format` can also be `VK_FORMAT_R16G16B16A16_SFLOAT` or `_R32G32B32A32_SFLOAT`,
+floats in linear light, not clamped to 1. `write_texture!(texture, image)`
+replaces the contents; it waits for the GPU, so for a picture that changes
+every frame use `draw_image!` or a `RenderTexture`.
 
 ### Numbers, and Float16 textures
 
@@ -437,19 +437,19 @@ write_texture!(heights, Float16.(new_terrain))                  # same size and 
 
 | Element type (or `NTuple{2,…}`, `NTuple{4,…}` of it) | Format | Read in GLSL with |
 |---|---|---|
-| `Float16`, `Float32` | `R16_SFLOAT`, `R32G32_SFLOAT`, ... | `sampler2D` |
-| `N0f8`, `N0f16` | `R8_UNORM`, `R16G16B16A16_UNORM`, ...: 0 to 1 | `sampler2D` |
-| `UInt8`, `UInt16`, `UInt32` | `R8_UINT`, ... | `usampler2D` |
-| `Int8`, `Int16`, `Int32` | `R8_SINT`, ... | `isampler2D` |
+| `Float16`, `Float32` | `R16_SFLOAT`, `R32G32_SFLOAT`, ... | `texture2D` |
+| `N0f8`, `N0f16` | `R8_UNORM`, `R16G16B16A16_UNORM`, ...: 0 to 1 | `texture2D` |
+| `UInt8`, `UInt16`, `UInt32` | `R8_UINT`, ... | `utexture2D` |
+| `Int8`, `Int16`, `Int32` | `R8_SINT`, ... | `itexture2D` |
 
 There are no three-channel formats (devices rarely offer them): pad to four.
 One- and two-channel textures read as `vec4(r, 0, 0, 1)` and
-`vec4(r, g, 0, 1)`. Integers are not mixed between texels, and are read from
-an array declared with their type at the same binding:
+`vec4(r, g, 0, 1)`. Integers cannot be mixed: read them with
+`SAMPLER_NEAREST`, from an array declared with their type at the same binding:
 
 ```glsl
-layout(set = 0, binding = 0) uniform usampler2D utextures[];
-uint id = texelFetch(utextures[constants.ids], ivec2(x, y), 0).r;
+layout(set = 0, binding = 0) uniform utexture2D uimages[];
+uint id = texelFetch(usampler2D(uimages[constants.ids], samplers[0]), ivec2(x, y), 0).r;
 ```
 
 `format` may name another format with texels of the elements' size, such as
@@ -478,33 +478,112 @@ if commands !== nothing
 end
 ```
 
-`RenderTexture(window, width, height; format = window.color_format, depth = true, filter, repeat)`
+`RenderTexture(window, width, height; format = window.color_format, depth = true)`
 has a depth image and the window's color format by default, so pipelines
 made for the window draw to it too. `begin_pass!(commands, texture; background)`
 clears to a color, by default `window.background`, or with `nothing` keeps
 what is there. Outside its passes the image (`texture.handle`) is in
-`VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`, for copies of your own. For HDR, post-processing or data, give another format,
-and make the pipelines that draw to it with
-`GPUPipeline(...; color_format = texture.format)`: for example, the scene to
-a `VK_FORMAT_R16G16B16A16_SFLOAT` texture, then a pass to the window that
-reads `textures[hdr.index]` and tone-maps it. A pass must not read the
-texture it draws to. To resize, `close` it and make another.
+`VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`. For HDR, post-processing or data,
+give another format and make its pipelines with `GPUPipeline(...;
+color_format = texture.format)`: say, the scene to a `R16G16B16A16_SFLOAT`
+texture, then a pass to the window that reads `images[hdr.index]` and
+tone-maps it. A pass must not read the texture it draws to. To resize,
+`close` it and make another.
 
 ### Your own Vulkan images
 
 For anything else (a texture a compute shader writes, a shadow map, a format
 of your choosing) make the image with Vulkan ([example](#-vulkan-from-julia))
-and give its view an index:
-
-```julia
-field = ViewTexture(window, my_view, width, height; filter = :linear)
-shadow = ViewTexture(window, depth_view, 2048, 2048; sampler = my_compare_sampler)
-```
-
+and give its view an index with `ViewTexture(window, view, width, height)`.
+A shadow map is then read with `sampler2DShadow(images[i], samplers[6])`.
 The image needs `VK_IMAGE_USAGE_SAMPLED_BIT` and must be in
 `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL` (or the `layout` you give) whenever
-a shader reads it: you record the barriers. The view and sampler stay yours;
-`close(texture)` frees only the index, so close it before destroying them.
+a shader reads it: you record the barriers. The view stays yours, as does a
+`CustomSampler`'s `VkSampler`: `close` frees only the index, so close first.
+
+## 🎨 Colors
+
+Colors come in two encodings, and FrontPane converts between them for you
+everywhere except in your own shaders:
+
+- **sRGB-encoded, straight alpha**: what `Colors.jl` colors, color pickers,
+  PNG files and hex codes hold. Steps in it look even to the eye, so it is
+  how colors are chosen and stored.
+- **Linear light, alpha multiplied in**: what shaders compute with. Light
+  adds up and mixes correctly only here, so lighting, blending, filtering
+  and mipmaps all work in it.
+
+| Where the color is | What it is |
+|---|---|
+| `draw_rect!`, `draw_text!`, `Vertex`, `window.background`, `window.gui.style` | A `Colors.jl` color; FrontPane converts it |
+| `draw_image!(window, image, x, y)`, `screenshot(window)` | `Colors.jl` colors, sRGB, straight alpha |
+| `color_picker!`'s color | `RGB{Float32}`, sRGB |
+| `GPUTexture(window, image)` of colors | Stored as sRGB; a shader reads linear light, alpha multiplied in |
+| `GPUTexture(window, data)` of numbers, or colors with `srgb = false` | The numbers as they are |
+| What a fragment shader writes; a `RenderTexture`; `FrontPane.clear_value(r, g, b, a)` | Linear light, alpha multiplied in |
+| Numbers you pass in push constants or buffers | Whatever you send: convert them |
+
+The window's image has an sRGB format, so the GPU encodes what shaders
+write, and interface colors are blended over the scene in linear light.
+
+**A color for a shader**, from a `Colors.jl` color, as a `vec4`:
+
+```julia
+using Colors
+linear(x) = x <= 0.04045f0 ? x / 12.92f0 : ((x + 0.055f0) / 1.055f0)^2.4f0
+function shader_color(color::Colorant)          # -> NTuple{4,Float32}, a vec4
+    c = convert(RGBA{Float32}, color)
+    return (linear(c.r) * c.alpha, linear(c.g) * c.alpha, linear(c.b) * c.alpha, c.alpha)
+end
+
+struct Constants
+    transform::NTuple{16,Float32}               # mat4
+    tint::NTuple{4,Float32}                     # vec4
+end
+draw_pipeline!(commands.command_buffer, pipeline,
+               Constants(transform, shader_color(state.tint)); vertices = 36)
+```
+
+Light in the shader, then write the result as it is. With `blend = true`,
+write the color with its alpha multiplied in:
+
+```glsl
+vec3 lit = constants.tint.rgb * max(dot(normal, light), 0.0) + 0.05;
+out_color = vec4(lit * opacity, opacity);
+```
+
+Pictures in shaders need no converting: `texture(...)` of a color
+`GPUTexture` gives linear light. A normal map or other picture of numbers is
+made with `srgb = false` and read as it was stored.
+
+**A color map**, for heights, temperatures or any number: a row of colors
+in a texture, looked up with `SAMPLER_LINEAR`, which mixes neighbors in
+linear light:
+
+```julia
+colormap = GPUTexture(window, permutedims(range(colorant"navy", colorant"gold"; length = 256));
+                      mipmaps = false)
+```
+
+```glsl
+float t = clamp((height - constants.low) / (constants.high - constants.low), 0.0, 1.0);
+vec4 color = texture(sampler2D(images[constants.colormap], samplers[1]), vec2(t, 0.5));
+```
+
+**Brighter than white.** The window holds colors from 0 to 1; anything
+brighter is clipped. For HDR, draw the scene to a `RenderTexture` with
+`format = VK_FORMAT_R16G16B16A16_SFLOAT`, then in the window's pass draw a
+full-screen triangle that reads it and maps it into range:
+
+```glsl
+vec3 hdr = texture(sampler2D(images[constants.scene], samplers[0]), in_uv).rgb * constants.exposure;
+out_color = vec4(hdr / (1.0 + hdr), 1.0);                    // Reinhard's tone mapping
+```
+
+**The interface's look** is a `Style` of `Colors.jl` colors, assignable at
+any time: `window.gui.style.accent = colorant"orange"`. Its fields are
+`panel`, `widget`, `hover`, `accent`, `selection`, `field`, `border`, `text`
+and `dim_text`.
 
 ## 🎮 Controlling the 3D view
 
@@ -649,9 +728,9 @@ field = ViewTexture(window, view, w, h; layout = VK_IMAGE_LAYOUT_GENERAL)
 
 **Pipelines of your own** (compute, vertex input, other state) take the
 SPIR-V of `glsl"..."` as `@vkstruct VkShaderModuleCreateInfo(pCode = SHADER)`,
-and can use the window's textures: put `FrontPane.texture_set_layout(window)` first in the
-pipeline layout's `pSetLayouts`, and bind `FrontPane.texture_set(window)` as
-set 0, before your own sets:
+and can use the window's textures and samplers: put
+`FrontPane.texture_set_layout(window)` first in `pSetLayouts`, and bind
+`FrontPane.texture_set(window)` as set 0, before your own sets:
 
 ```julia
 layout = @vkout VkPipelineLayout vkCreatePipelineLayout(window, window.device,

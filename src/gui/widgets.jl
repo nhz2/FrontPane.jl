@@ -734,7 +734,7 @@ function _order_layers!(window::Window)
         new_firsts[index] = length(sorted_vertices)
         append!(sorted_vertices, @view vertices[batch.first + 1:batch.first + batch.count])
         push!(sorted_batches, Batch(batch.scissor, new_firsts[index], batch.count,
-                                    batch.texture, batch.mode, batch.layer))
+                                    batch.texture, batch.sampler, batch.mode, batch.layer))
     end
     # An image's vertices move with their batch. Both are in the order drawn.
     images = window.frame_images

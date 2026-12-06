@@ -8,6 +8,7 @@ layout(push_constant) uniform Push {
     vec2 inv_tex_size;  // 1 / size of the texture this batch samples
     int mode;           // 0: coverage, 1: color with straight alpha, 2: with alpha multiplied in
     int picture;        // which of the window's textures
+    int sampler_index;  // ... and samplers
 } pc;
 
 layout(location = 0) in vec2 in_pos;

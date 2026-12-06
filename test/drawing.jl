@@ -600,29 +600,34 @@ const PICTURE_VERTEX = glsl"""
 const PICTURE_FRAGMENT = glsl"""
     #version 450
     #extension GL_EXT_nonuniform_qualifier : require
-    layout(set = 0, binding = 0) uniform sampler2D textures[];
-    layout(push_constant) uniform Constants { uint picture; float level; float scale; } constants;
+    layout(set = 0, binding = 0) uniform texture2D images[];
+    layout(set = 0, binding = 1) uniform sampler samplers[];
+    layout(push_constant) uniform Constants { uint picture; float level; float scale; uint sampler_index; } constants;
     layout(location = 0) in vec2 in_uv;
     layout(location = 0) out vec4 out_color;
 
     void main() {
-        out_color = textureLod(textures[constants.picture], in_uv * constants.scale, constants.level);
+        out_color = textureLod(sampler2D(images[constants.picture], samplers[constants.sampler_index]),
+                               in_uv * constants.scale, constants.level);
     }
     """frag
 struct PictureConstants
     picture::UInt32
     level::Float32
     scale::Float32
+    sampler::UInt32
 end
+PictureConstants(picture, level, scale) = PictureConstants(picture, level, scale, SAMPLER_NEAREST)
 
 @testset "textures" begin
     window = headless(size = (20, 10))
     pipeline = GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; depth = false)
-    function shot(texture; level = 0, scale = 1)
+    function shot(texture; level = 0, scale = 1, sampler = SAMPLER_NEAREST)
         begin_drawing!(window)
         commands = begin_commands!(window)
         begin_pass!(commands)
-        draw_pipeline!(commands.command_buffer, pipeline, PictureConstants(texture.index, level, scale); vertices = 3)
+        draw_pipeline!(commands.command_buffer, pipeline, PictureConstants(texture.index, level, scale, sampler);
+                       vertices = 3)
         submit_commands!(commands)
         return screenshot(window)
     end
@@ -632,7 +637,7 @@ end
                                    all(==(c), image[6:10, 1:10]) && all(==(d), image[6:10, 11:20])
 
     # A picture as it is: `image[1, 1]` at the top-left.
-    plain = GPUTexture(window, quarters; filter = :nearest, mipmaps = false)
+    plain = GPUTexture(window, quarters; mipmaps = false)
     @test plain.index == 2 && (plain.width, plain.height) == (2, 2) && isopen(plain)
     @test !isnull(plain.handle) && !isnull(plain.view) && plain.format == VK_FORMAT_R8G8B8A8_SRGB
     @test plain isa GPUTexture && plain isa AbstractGPUTexture && is_srgb(plain)
@@ -641,13 +646,13 @@ end
     # A second one, of other colors, of another type, converted, and of
     # another kind, next to it.
     black = RGBA{N0f8}(0, 0, 0, 1)
-    other = GPUTexture(window, RGB{Float32}[0 1; 1 0]; filter = :nearest, repeat = true)
+    other = GPUTexture(window, RGB{Float32}[0 1; 1 0])
     @test other.index == 3 && other.format == VK_FORMAT_R8G8B8A8_SRGB
     @test quartered(shot(other), black, white, white, black)
     @test quartered(shot(plain), red, green, blue, white)
     # It repeats: twice the coordinates show four of it, so each quarter of
     # the window holds all of the picture.
-    repeated = shot(other; scale = 2)
+    repeated = shot(other; scale = 2, sampler = SAMPLER_NEAREST_REPEAT)
     @test repeated[1, 1] == black && repeated[1, 8] == white && repeated[4, 1] == white && repeated[4, 8] == black
     @test repeated[1, 11] == black && repeated[1, 18] == white
     # Without repeating, the edge goes on.
@@ -716,7 +721,6 @@ end
     @test again.index == 3
     @test all(==(red), shot(again)) && quartered(shot(plain), red, green, blue, white)
 
-    @test_throws ArgumentError GPUTexture(window, quarters; filter = :cubic)
     @test_throws ArgumentError GPUTexture(window, Matrix{RGBA{N0f8}}(undef, 0, 3))
     @test window.graphics.texture_capacity >= 16
 
@@ -731,15 +735,17 @@ end
 const SCALED_FRAGMENT = glsl"""
     #version 450
     #extension GL_EXT_nonuniform_qualifier : require
-    layout(set = 0, binding = 0) uniform sampler2D textures[];
-    layout(set = 0, binding = 0) uniform usampler2D utextures[];
+    layout(set = 0, binding = 0) uniform texture2D images[];
+    layout(set = 0, binding = 0) uniform utexture2D uimages[];
+    layout(set = 0, binding = 1) uniform sampler samplers[];
     layout(push_constant) uniform Constants { uint picture; float scale; uint integers; } constants;
     layout(location = 0) in vec2 in_uv;
     layout(location = 0) out vec4 out_color;
 
     void main() {
-        vec4 value = constants.integers != 0 ? vec4(texture(utextures[constants.picture], in_uv))
-                                             : texture(textures[constants.picture], in_uv);
+        // samplers[0] is SAMPLER_NEAREST.
+        vec4 value = constants.integers != 0 ? vec4(texture(usampler2D(uimages[constants.picture], samplers[0]), in_uv))
+                                             : texture(sampler2D(images[constants.picture], samplers[0]), in_uv);
         out_color = vec4(value.rgb * constants.scale, 1.0);
     }
     """frag
@@ -766,7 +772,7 @@ end
                                    all(==(c), image[6:10, 1:10]) && all(==(d), image[6:10, 11:20])
 
     # One channel of half floats, read as (r, 0, 0, 1), bit for bit.
-    heights = GPUTexture(window, Float16[0 1; 1 4]; filter = :nearest)
+    heights = GPUTexture(window, Float16[0 1; 1 4])
     @test heights.format == VK_FORMAT_R16_SFLOAT && !is_srgb(heights) && heights.levels == 2
     @test quartered(shot(heights), black, red, red, red)
     # 4 is not clamped: a quarter of it is 1.
@@ -789,8 +795,7 @@ end
     @test quartered(shot(ids; scale = 1, integers = true), black, red, red, red)
     @test GPUTexture(window, Int16[1 2]).format == VK_FORMAT_R16_SINT
     @test GPUTexture(window, fill((0x01, 0x02), 1, 1)).format == VK_FORMAT_R8G8_UINT
-    @test_throws ArgumentError GPUTexture(window, UInt8[1 2]; filter = :linear)
-    @test_throws ArgumentError GPUTexture(window, UInt8[1 2]; filter = :nearest, mipmaps = true)
+    @test_throws ArgumentError GPUTexture(window, UInt8[1 2]; mipmaps = true)        # cannot be mixed
 
     # Another format of the same size: these bytes are sRGB-encoded colors.
     encoded = GPUTexture(window, fill((0xff, 0x00, 0x00, 0xff), 2, 2); format = VK_FORMAT_R8G8B8A8_SRGB)
@@ -814,30 +819,40 @@ end
 
     # An image view of one's own, given an index; closing it frees the index
     # and leaves the view alone. Here the view is a texture's.
-    mine = GPUTexture(window, Float16[0 1; 1 1]; filter = :nearest, mipmaps = false)
-    view = ViewTexture(window, mine.view, 2, 2; filter = :nearest)
+    mine = GPUTexture(window, Float16[0 1; 1 1]; mipmaps = false)
+    view = ViewTexture(window, mine.view, 2, 2)
     @test view isa AbstractGPUTexture && view.index != mine.index && view.view == mine.view
     @test quartered(shot(view), black, red, red, red)
     # In the interface too.
     begin_drawing!(window)
-    draw_texture!(window, view, PixelRect(0, 0, 20, 10))
+    draw_texture!(window, view, PixelRect(0, 0, 20, 10); sampler = SAMPLER_NEAREST)
     end_drawing!(window)
     @test quartered(screenshot(window), black, red, red, red)
-    # With a sampler of one's own: this one repeats, so twice the coordinates
-    # show the texture twice.
-    sampler = @vkout VkSampler vkCreateSampler(window, window.device, @vkstruct(VkSamplerCreateInfo(
+    # A sampler of one's own: this one mirrors, so twice the coordinates show
+    # the texture and then its mirror image.
+    handle = @vkout VkSampler vkCreateSampler(window, window.device, @vkstruct(VkSamplerCreateInfo(
         magFilter = VK_FILTER_NEAREST, minFilter = VK_FILTER_NEAREST,
-        addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT, addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT,
-        addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT)), C_NULL)
-    repeating = ViewTexture(window, mine.view, 2, 2; sampler)
+        addressModeU = VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT, addressModeV = VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT,
+        addressModeW = VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT)), C_NULL)
+    mirrored = CustomSampler(window, handle)
+    @test mirrored.index == 7 && mirrored.handle == handle && isopen(mirrored)
     begin_drawing!(window)
     commands = begin_commands!(window)
     begin_pass!(commands)
     draw_pipeline!(commands.command_buffer, GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; depth = false),
-                   PictureConstants(repeating.index, 0, 2); vertices = 3)
+                   PictureConstants(mine.index, 0, 2, mirrored.index); vertices = 3)
     submit_commands!(commands)
     image = screenshot(window)
-    @test image[1, 1] == black && image[1, 6] == red && image[1, 11] == black && image[3, 11] == black
+    @test image[1, 1] == black && image[1, 6] == red && image[1, 11] == red && image[1, 16] == black
+    # In the interface too, where a third of the window shows the texture from (0, 0) to (3, 1).
+    begin_drawing!(window)
+    draw_texture!(window, mine, PixelRect(0, 0, 18, 2); crop = PixelRect(0, 0, 6, 1), sampler = mirrored)
+    @test_throws ArgumentError draw_texture!(window, mine, PixelRect(0, 0, 2, 2); sampler = 7)
+    end_drawing!(window)
+    image = screenshot(window)
+    @test image[1, 1] == black && image[1, 4] == red && image[1, 7] == red && image[1, 10] == black &&
+          image[1, 13] == black && image[1, 16] == red
+    @test_throws ArgumentError CustomSampler(window, VkSampler(C_NULL))
     index = view.index
     close(view)
     @test !isopen(view) && isopen(mine)
@@ -848,8 +863,15 @@ end
     @test FrontPane.texture_set(window) == pipeline.textures
     @test !isnull(FrontPane.texture_set_layout(window))
 
-    close(repeating)                       # before the sampler, which is ours, is destroyed
-    vkDestroySampler(window, window.device, sampler, C_NULL)
+    close(mirrored)                        # before the sampler, which is ours, is destroyed
+    @test !isopen(mirrored)
+    begin_drawing!(window)
+    @test_throws ArgumentError draw_texture!(window, mine, PixelRect(0, 0, 2, 2); sampler = mirrored)
+    end_drawing!(window)
+    again = CustomSampler(window, handle)
+    @test again.index == 7                 # the index is given out again
+    close(again)
+    vkDestroySampler(window, window.device, handle, C_NULL)
     close(window)
     @test !isopen(heights) && !isopen(mine)
     @test_throws ArgumentError FrontPane.texture_set(window)
@@ -860,7 +882,7 @@ end
     picture = GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; depth = false)
     red, green, blue, white = RGBA{N0f8}(1, 0, 0, 1), RGBA{N0f8}(0, 1, 0, 1), RGBA{N0f8}(0, 0, 1, 1), RGBA{N0f8}(1, 1, 1, 1)
     black, nothing_there = RGBA{N0f8}(0, 0, 0, 1), RGBA{N0f8}(0, 0, 0, 0)
-    quarters = GPUTexture(window, [red green; blue white]; filter = :nearest, mipmaps = false)
+    quarters = GPUTexture(window, [red green; blue white]; mipmaps = false)
     quartered(image, a, b, c, d) = all(==(a), image[1:5, 1:10]) && all(==(b), image[1:5, 11:20]) &&
                                    all(==(c), image[6:10, 1:10]) && all(==(d), image[6:10, 11:20])
     show!(commands, texture) = draw_pipeline!(commands.command_buffer, picture,
@@ -877,7 +899,7 @@ end
         return screenshot(window)
     end
 
-    target = RenderTexture(window, 8, 4; filter = :nearest)
+    target = RenderTexture(window, 8, 4)
     @test target.index == 3 && (target.width, target.height) == (8, 4) && isopen(target)
     @test target.format == window.color_format && !isnull(target.depth_view)
     @test target isa AbstractGPUTexture
@@ -919,11 +941,11 @@ end
     # In the interface: stretched over a rectangle, in the order of the calls,
     # clipped, and with an opacity.
     begin_drawing!(window)
-    draw_texture!(window, quarters, PixelRect(0, 0, 10, 10))
+    draw_texture!(window, quarters, PixelRect(0, 0, 10, 10); sampler = SAMPLER_NEAREST)
     push_clip!(window, PixelRect(10, 0, 5, 10))
-    draw_texture!(window, target, PixelRect(10, 0, 10, 10))
+    draw_texture!(window, target, PixelRect(10, 0, 10, 10); sampler = SAMPLER_NEAREST)
     pop_clip!(window)
-    draw_texture!(window, target, PixelRect(0, 0, 0, 5))                        # nothing to it
+    draw_texture!(window, target, PixelRect(0, 0, 0, 5); sampler = SAMPLER_NEAREST)                        # nothing to it
     @test end_drawing!(window)
     image = screenshot(window)
     @test all(==(red), image[1:5, 1:5]) && all(==(green), image[1:5, 6:10])
@@ -937,9 +959,9 @@ end
     # Part of a texture: a quarter of it, a half, and past its edge, where
     # the edge texels repeat.
     begin_drawing!(window)
-    draw_texture!(window, quarters, PixelRect(0, 0, 5, 5); crop = PixelRect(1, 0, 1, 1))
-    draw_texture!(window, quarters, PixelRect(0, 5, 10, 5); crop = PixelRect(0, 1, 2, 1))
-    draw_texture!(window, quarters, PixelRect(10, 0, 10, 10); crop = PixelRect(1, 1, 2, 2))
+    draw_texture!(window, quarters, PixelRect(0, 0, 5, 5); crop = PixelRect(1, 0, 1, 1), sampler = SAMPLER_NEAREST)
+    draw_texture!(window, quarters, PixelRect(0, 5, 10, 5); crop = PixelRect(0, 1, 2, 1), sampler = SAMPLER_NEAREST)
+    draw_texture!(window, quarters, PixelRect(10, 0, 10, 10); crop = PixelRect(1, 1, 2, 2), sampler = SAMPLER_NEAREST)
     end_drawing!(window)
     image = screenshot(window)
     @test all(==(green), image[1:5, 1:5]) && all(==(black), image[1:5, 6:10])
@@ -955,7 +977,7 @@ end
 
     # Drawn to, and shown in the interface, in one frame.
     begin_drawing!(window)
-    draw_texture!(window, target, PixelRect(0, 0, 20, 10))
+    draw_texture!(window, target, PixelRect(0, 0, 20, 10); sampler = SAMPLER_NEAREST)
     commands = begin_commands!(window)
     begin_pass!(commands, target)
     show!(commands, quarters)
@@ -966,7 +988,7 @@ end
     @test quartered(screenshot(window), red, green, blue, white)
 
     # Without a depth image, and of another format: the pipelines say so.
-    bright = RenderTexture(window, 4, 4; filter = :nearest, format = VK_FORMAT_R16G16B16A16_SFLOAT, depth = false)
+    bright = RenderTexture(window, 4, 4; format = VK_FORMAT_R16G16B16A16_SFLOAT, depth = false)
     @test isnull(bright.depth_view) && bright.depth_format == VK_FORMAT_UNDEFINED
     to_bright = GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; depth = false,
                             color_format = bright.format, depth_format = VK_FORMAT_UNDEFINED)
@@ -987,7 +1009,6 @@ end
     submit_commands!(commands)
     @test_throws MethodError write_texture!(target, fill(red, 4, 8))     # it is drawn to
     @test_throws ArgumentError RenderTexture(window, 0, 4)
-    @test_throws ArgumentError RenderTexture(window, 4, 4; filter = :cubic)
     @test_throws ArgumentError RenderTexture(window, 4, 4; format = window.depth_format)   # not a color
     close(window)
     @test !isopen(target)

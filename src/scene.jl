@@ -114,8 +114,8 @@ end
 
 """
     GPUTexture(window, image::AbstractMatrix{<:Colorant}; format, srgb = true, premultiplied = false,
-               filter = :linear, repeat = false, mipmaps = true) -> GPUTexture
-    GPUTexture(window, data::AbstractMatrix; format, filter, repeat, mipmaps) -> GPUTexture
+               mipmaps = true) -> GPUTexture
+    GPUTexture(window, data::AbstractMatrix; format, mipmaps) -> GPUTexture
 
 A picture on the GPU that shaders can look up, made from a matrix on the CPU:
 a copy of `image` or `data`, `[1, 1]` being its top-left texel. Replace what
@@ -126,22 +126,26 @@ Vulkan is given a place among the textures by [`ViewTexture`](@ref).
 A shader gets at the texture through its number, `texture.index`, which is
 passed along with a draw call ([`draw_pipeline!`](@ref)) as the address of a
 [`GPUBuffer`](@ref) is. Every texture of the window, of any kind, is an
-element of one array, which a [`GPUPipeline`](@ref)'s shaders declare, in GLSL:
+element of one array of images, and next to it is an array of samplers,
+which say how to look an image up: between texels or not, repeating or not
+(see [`SAMPLER_LINEAR`](@ref)). A shader combines one of each as it looks up.
+A [`GPUPipeline`](@ref)'s shaders declare the two arrays, in GLSL:
 
 ```glsl
 #extension GL_EXT_nonuniform_qualifier : require
-layout(set = 0, binding = 0) uniform sampler2D textures[];
+layout(set = 0, binding = 0) uniform texture2D images[];
+layout(set = 0, binding = 1) uniform sampler samplers[];
 layout(push_constant) uniform Constants { mat4 transform; uint picture; } constants;
 
 void main() {
-    out_color = texture(textures[constants.picture], in_uv);
+    out_color = texture(sampler2D(images[constants.picture], samplers[2]), in_uv);   // SAMPLER_ANISOTROPIC
 }
 ```
 
 There is nothing to bind. Texture coordinates run from `(0, 0)` at the
 top-left corner of the picture to `(1, 1)` at the bottom-right. An index that
 differs from one pixel or one vertex to the next, rather than from one draw to
-the next, is written `textures[nonuniformEXT(index)]`.
+the next, is written `images[nonuniformEXT(index)]`.
 
 # Colors
 
@@ -174,11 +178,11 @@ format:
 
 | Element | Format | GLSL |
 |---|---|---|
-| `Float16`, `NTuple{2,Float16}`, `NTuple{4,Float16}` | `VK_FORMAT_R16_SFLOAT`, `_R16G16_`, `_R16G16B16A16_` | `sampler2D` |
-| `Float32`, and tuples of it | `VK_FORMAT_R32_SFLOAT`, ... | `sampler2D` |
-| `N0f8`, `N0f16`, and tuples of them | `VK_FORMAT_R8_UNORM`, `VK_FORMAT_R16_UNORM`, ...: 0 to 1 | `sampler2D` |
-| `UInt8`, `UInt16`, `UInt32`, and tuples of them | `VK_FORMAT_R8_UINT`, ... | `usampler2D` |
-| `Int8`, `Int16`, `Int32`, and tuples of them | `VK_FORMAT_R8_SINT`, ... | `isampler2D` |
+| `Float16`, `NTuple{2,Float16}`, `NTuple{4,Float16}` | `VK_FORMAT_R16_SFLOAT`, `_R16G16_`, `_R16G16B16A16_` | `texture2D` |
+| `Float32`, and tuples of it | `VK_FORMAT_R32_SFLOAT`, ... | `texture2D` |
+| `N0f8`, `N0f16`, and tuples of them | `VK_FORMAT_R8_UNORM`, `VK_FORMAT_R16_UNORM`, ...: 0 to 1 | `texture2D` |
+| `UInt8`, `UInt16`, `UInt32`, and tuples of them | `VK_FORMAT_R8_UINT`, ... | `utexture2D` |
+| `Int8`, `Int16`, `Int32`, and tuples of them | `VK_FORMAT_R8_SINT`, ... | `itexture2D` |
 
 A texture with one or two channels reads as `vec4(r, 0, 0, 1)` or
 `vec4(r, g, 0, 1)`. `format` can name another format whose texels have the
@@ -187,27 +191,24 @@ that are sRGB-encoded already, or one of the packed formats of 32 bits, such
 as `VK_FORMAT_B10G11R11_UFLOAT_PACK32` for `UInt32`s.
 
 A texture of integers is looked up in an array declared with the type of
-its texels, at the same binding, which is allowed:
+its texels, at the same binding, which is allowed, and with
+`SAMPLER_NEAREST`, as integers cannot be mixed:
 
 ```glsl
-layout(set = 0, binding = 0) uniform usampler2D utextures[];
-uint id = texelFetch(utextures[constants.ids], ivec2(x, y), 0).r;
+layout(set = 0, binding = 0) uniform utexture2D uimages[];
+uint id = texelFetch(usampler2D(uimages[constants.ids], samplers[0]), ivec2(x, y), 0).r;
 ```
 
 # For both
 
-- `filter = :linear`: between texels, values are mixed. `:nearest` takes the
-  nearest one, for pictures whose pixels should show. Integers cannot be
-  mixed, so `:nearest` is their default and only choice.
-- `repeat = false`: outside the picture, its edge goes on. With `true` it repeats.
-- `mipmaps = true`: smaller copies of the picture are made and used where it
-  is drawn small, which keeps it from flickering there. Not for integers,
-  where the default is `false`.
+`mipmaps = true` makes smaller copies of the picture, which a sampler that
+mixes texels uses where the picture is drawn small, so that it does not
+flicker there. Not for integers, where the default is `false`.
 
-The graphics device must be able to look up the format, mix it with
-`filter = :linear` and make the smaller copies with `mipmaps`. Most can for
-every format above; some cannot mix 32-bit floats, or have no 16-bit `UNORM`
-textures, and an `ArgumentError` then says what the device cannot do.
+The graphics device must be able to look up the format, and with `mipmaps`
+make the smaller copies. To look it up with a sampler that mixes texels, it
+must be able to mix the format; most can for every format above, but some
+cannot mix 32-bit floats.
 
 # Fields
 - `index::UInt32`: the texture's place in the array.
@@ -222,45 +223,39 @@ textures at a time, fewer on some graphics devices.
 """
 function GPUTexture(window::Window, image::AbstractMatrix{<:Colorant}; srgb::Bool = true,
                     format::VkFormat = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM,
-                    filter::Symbol = :linear, repeat::Bool = false, mipmaps::Bool = true,
-                    premultiplied::Bool = false)
+                    mipmaps::Bool = true, premultiplied::Bool = false)
     window.open || throw(ArgumentError("the window is closed"))
     _check_color_format(format)
-    return _gpu_texture(window, _color_rows(image, srgb, premultiplied, format), format, srgb,
-                        filter, repeat, mipmaps)
+    return _gpu_texture(window, _color_rows(image, srgb, premultiplied, format), format, srgb, mipmaps)
 end
 
 function GPUTexture(window::Window, data::AbstractMatrix{T}; format::VkFormat = _data_format(T),
-                    filter::Symbol = _is_integer(T) ? :nearest : :linear,
-                    repeat::Bool = false, mipmaps::Bool = !_is_integer(T)) where {T}
+                    mipmaps::Bool = !_is_integer(T)) where {T}
     window.open || throw(ArgumentError("the window is closed"))
     _check_data(T, format)
-    return _gpu_texture(window, _data_rows(data), format, false, filter, repeat, mipmaps)
+    return _gpu_texture(window, _data_rows(data), format, false, mipmaps)
 end
 
 # Make a texture from `rows`, its texels row after row, as the GPU takes them.
-function _gpu_texture(window::Window, rows::Matrix, format::VkFormat, srgb::Bool,
-                      filter::Symbol, repeat::Bool, mipmaps::Bool)
-    _check_filter(filter)
+function _gpu_texture(window::Window, rows::Matrix, format::VkFormat, srgb::Bool, mipmaps::Bool)
     width, height = size(rows)
     _check_texture_size(window, width, height)
     g = window.graphics
     levels = mipmaps ? ndigits(max(width, height); base = 2) : 1
     needed = _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) | _flags(VK_FORMAT_FEATURE_TRANSFER_DST_BIT)
-    filter === :linear && (needed |= _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
     # The smaller copies are made by blitting, mixing texels.
     levels > 1 && (needed |= _flags(VK_FORMAT_FEATURE_BLIT_SRC_BIT) | _flags(VK_FORMAT_FEATURE_BLIT_DST_BIT) |
                              _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
     _check_format_features(g, format, needed,
-        "look textures up in format $(Int(format))" * (filter === :linear ? ", mixing texels," : "") *
-        (levels > 1 ? " and make the smaller copies (`mipmaps`)" : ""))
+        "look textures up in format $(Int(format))" *
+        (levels > 1 ? " and make smaller copies of them (`mipmaps`)" : ""))
     _check_texture_room(g)
     handle, memory, view = _create_image(g, format, width, height,
         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
         VK_IMAGE_ASPECT_COLOR_BIT; levels)
     try
         _fill_texture!(g, handle, width, height, levels, rows)
-        index = _texture_index!(g, view, filter === :linear, repeat, levels > 1)
+        index = _texture_index!(g, view)
         texture = GPUTexture(handle, memory, view, index, width, height, levels, format, srgb, g, true)
         push!(g.textures, texture)
         return texture
@@ -357,9 +352,6 @@ function _data_rows(data::AbstractMatrix{T}) where {T}
     return rows
 end
 
-# Not `repr(filter)`, which a trimmed program (`juliac --trim`) cannot call.
-_check_filter(filter::Symbol) = filter in (:linear, :nearest) ||
-    throw(ArgumentError("`filter` is `:linear` or `:nearest`, not `:" * String(filter) * "`"))
 
 function _check_texture_size(window::Window, width::Integer, height::Integer)
     (width > 0 && height > 0) || throw(ArgumentError("a texture needs at least one pixel"))
@@ -370,8 +362,7 @@ function _check_texture_size(window::Window, width::Integer, height::Integer)
 end
 
 """
-    RenderTexture(window, width, height; format = window.color_format, depth = true,
-                  filter = :linear, repeat = false) -> RenderTexture
+    RenderTexture(window, width, height; format = window.color_format, depth = true) -> RenderTexture
 
 A picture on the GPU of `width` by `height` pixels that render passes draw
 to: [`begin_pass!(commands, texture)`](@ref begin_pass!) begins one that draws
@@ -390,12 +381,10 @@ so it is drawn in the interface as a `GPUTexture` is.
   window's own render pass draws to, so one [`GPUPipeline`](@ref) draws in
   both. Another, such as `VK_FORMAT_R16G16B16A16_SFLOAT` for colors brighter
   than white, needs pipelines made for it; it must be a color format that the
-  graphics device can draw to and look colors up in, also between pixels
-  with `filter = :linear`.
+  graphics device can draw to and look up.
 - `depth = true`: the pass that draws to the texture has a depth image, as the
   window's own has, of the format `window.depth_format`. Without one, the
   pipelines that draw to it are made with `depth_format = VK_FORMAT_UNDEFINED`.
-- `filter`, `repeat`: as for a `GPUTexture`.
 
 # Fields
 - `index::UInt32`, `width::Int`, `height::Int`: as for a `GPUTexture`.
@@ -409,17 +398,12 @@ so it is drawn in the interface as a `GPUTexture` is.
 It is destroyed by `close(texture)`, or with its window.
 """
 function RenderTexture(window::Window, width::Integer, height::Integer;
-                       format::VkFormat = window.color_format, depth::Bool = true,
-                       filter::Symbol = :linear, repeat::Bool = false)
+                       format::VkFormat = window.color_format, depth::Bool = true)
     window.open || throw(ArgumentError("the window is closed"))
-    _check_filter(filter)
     _check_texture_size(window, width, height)
     g = window.graphics
     needed = _flags(VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) | _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)
-    filter === :linear && (needed |= _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
-    _check_format_features(g, format, needed,
-        "draw to format $(Int(format)) and look colors up in it" *
-        (filter === :linear ? ", mixing them between pixels" : ""))
+    _check_format_features(g, format, needed, "draw to format $(Int(format)) and look it up")
     _check_texture_room(g)
     device = g.device
     handle, memory, view = _create_image(g, format, width, height,
@@ -432,7 +416,7 @@ function RenderTexture(window::Window, width::Integer, height::Integer;
                 VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT)
         end
         _clear_texture!(g, handle)
-        index = _texture_index!(g, view, filter === :linear, repeat, false)
+        index = _texture_index!(g, view)
         texture = RenderTexture(handle, memory, view, index, Int(width), Int(height), format,
             depth_handle, depth_memory, depth_view, depth ? window.depth_format : VK_FORMAT_UNDEFINED, g, true)
         push!(g.render_textures, texture)
@@ -500,9 +484,8 @@ function _check_write(texture::GPUTexture, image::AbstractMatrix)
 end
 
 """
-    ViewTexture(window, view::VkImageView, width, height; filter = :linear, repeat = false,
-                mipmaps = false, sampler, layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-        -> ViewTexture
+    ViewTexture(window, view::VkImageView, width, height;
+                layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) -> ViewTexture
 
 An image that you made yourself with Vulkan, given a place in the window's
 array of textures, so that shaders look it up by `texture.index` as they do
@@ -519,31 +502,70 @@ looks it up runs; FrontPane does not move it between layouts, as it does a
 `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`, or `VK_IMAGE_LAYOUT_GENERAL` for
 an image that is also written as a storage image.
 
-The view is looked up with one of the window's samplers, chosen by `filter`,
-`repeat` and `mipmaps` as for a `GPUTexture` (`mipmaps` uses whatever levels
-the view has), or with `sampler`, a `VkSampler` of your own: for comparing
-depths, a border color, or a filter of another kind. The view and the sampler
-remain yours: `close(texture)`, or closing the window, gives back the index
-but destroys neither. Close the texture before destroying them.
+The view remains yours: `close(texture)`, or closing the window, gives back
+the index but does not destroy it. Close the texture before destroying the view.
 
 # Fields
 - `index::UInt32`, `width::Int`, `height::Int`: as for a `GPUTexture`.
 - `view::VkImageView`: what was given.
 """
 function ViewTexture(window::Window, view::VkImageView, width::Integer, height::Integer;
-                     filter::Symbol = :linear, repeat::Bool = false, mipmaps::Bool = false,
-                     sampler::VkSampler = VkSampler(C_NULL),
                      layout::VkImageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
     window.open || throw(ArgumentError("the window is closed"))
     isnull(view) && throw(ArgumentError("the view is null"))
-    _check_filter(filter)
     _check_texture_size(window, width, height)
     g = window.graphics
     _check_texture_room(g)
-    index = _texture_index!(g, view, filter === :linear, repeat, mipmaps; sampler, layout)
+    index = _texture_index!(g, view; layout)
     texture = ViewTexture(view, index, Int(width), Int(height), g, true)
     push!(g.view_textures, texture)
     return texture
+end
+
+"""
+    CustomSampler(window, sampler::VkSampler) -> CustomSampler
+
+A sampler that you made yourself with Vulkan, given a place in the window's
+array of samplers, next to its own (see [`SAMPLER_LINEAR`](@ref)), so that
+shaders combine it with a texture by `sampler.index`: for a border color, a
+mirrored repeat, comparing depths another way, or any other kind of lookup.
+
+```julia
+handle = @vkout VkSampler vkCreateSampler(window, window.device, @vkstruct(VkSamplerCreateInfo(
+    magFilter = VK_FILTER_LINEAR, minFilter = VK_FILTER_LINEAR,
+    addressModeU = VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT,
+    addressModeV = VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT)), C_NULL)
+mirrored = CustomSampler(window, handle)
+```
+
+The sampler remains yours: `close(sampler)`, or closing the window, gives
+back the index but does not destroy it. Close it before destroying the
+`VkSampler`. A window has room for $(MAX_SAMPLERS - RESERVED_SAMPLERS) samplers of your own.
+
+# Fields
+- `index::UInt32`: its place in the array of samplers.
+- `handle::VkSampler`: what was given.
+"""
+function CustomSampler(window::Window, sampler::VkSampler)
+    window.open || throw(ArgumentError("the window is closed"))
+    isnull(sampler) && throw(ArgumentError("the sampler is null"))
+    g = window.graphics
+    (isempty(g.sampler_free) && g.sampler_used >= MAX_SAMPLERS) && throw(ArgumentError(
+        "there are $(MAX_SAMPLERS - RESERVED_SAMPLERS) samplers of yours already, which is as many as a window takes; close some"))
+    index = isempty(g.sampler_free) ? UInt32((g.sampler_used += 1) - 1) : pop!(g.sampler_free)
+    _write_sampler!(g, index, sampler)
+    custom = CustomSampler(sampler, index, g, true)
+    push!(g.custom_samplers, custom)
+    return custom
+end
+
+Base.isopen(sampler::CustomSampler) = sampler.open
+
+function Base.close(sampler::CustomSampler)
+    sampler.open || return nothing
+    g = sampler.graphics::Graphics
+    filter!(other -> other !== sampler, g.custom_samplers)
+    return _destroy(sampler)
 end
 
 Base.isopen(buffer::GPUBuffer) = buffer.open
@@ -614,9 +636,9 @@ triangle are drawn.
 # Fields
 - `handle::VkPipeline` and `layout::VkPipelineLayout`, for use with Vulkan's C
   API. The layout has $PUSH_CONSTANT_BYTES bytes of push constants, for both shaders,
-  and one descriptor set, set 0, with the window's textures at binding 0;
-  see [`GPUTexture`](@ref). A pipeline made with Vulkan itself gets the same
-  textures from [`FrontPane.texture_set_layout`](@ref) and
+  and one descriptor set, set 0, with the window's textures at binding 0 and
+  its samplers at binding 1; see [`GPUTexture`](@ref). A pipeline made with
+  Vulkan itself gets the same arrays from [`FrontPane.texture_set_layout`](@ref) and
   [`FrontPane.texture_set`](@ref).
 
 The pipeline is destroyed by `close(pipeline)`, or with its window.
@@ -693,9 +715,10 @@ end
     FrontPane.texture_set_layout(window) -> VkDescriptorSetLayout
     FrontPane.texture_set(window) -> VkDescriptorSet
 
-The window's array of textures, for a pipeline made with Vulkan itself, so
-that it looks up the textures that [`GPUTexture`](@ref),
-[`RenderTexture`](@ref) and [`ViewTexture`](@ref) give an index: put the
+The window's arrays of textures and samplers, for a pipeline made with
+Vulkan itself, so that it looks up the textures that [`GPUTexture`](@ref),
+[`RenderTexture`](@ref) and [`ViewTexture`](@ref) give an index, with the
+samplers of [`SAMPLER_LINEAR`](@ref) and [`CustomSampler`](@ref): put the
 layout in the pipeline layout's `pSetLayouts` (first, for it to be set 0,
 as shaders written for a [`GPUPipeline`](@ref) expect), and bind the set
 before drawing.
@@ -709,9 +732,10 @@ vkCmdBindDescriptorSets(commands, commands.command_buffer, VK_PIPELINE_BIND_POIN
                         0, 2, [FrontPane.texture_set(window), my_set], 0, C_NULL)
 ```
 
-The set has one binding, 0: an array of `VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER`
-for every shader stage, partly bound and updated after being bound, as
-textures are made and closed. The layout and the set belong to the window,
+The set has two bindings, for every shader stage: 0, an array of
+`VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE`, and 1, an array of
+`VK_DESCRIPTOR_TYPE_SAMPLER`. Both are partly bound and updated after being
+bound, as textures and samplers are made and closed. The layout and the set belong to the window,
 which destroys them with itself; they are not to be changed.
 """
 texture_set_layout(window::Window) = (_check_open(window); window.graphics.texture_layout)

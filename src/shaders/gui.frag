@@ -7,12 +7,15 @@ layout(push_constant) uniform Push {
     vec2 inv_tex_size;
     int mode;
     int picture;
+    int sampler_index;
 } pc;
 
 // The window's textures: the interface's own two (the atlas of coverage, and
 // the color images drawn in this frame), then the application's (see
-// `GPUTexture`). The whole draw uses one of them, so the index is uniform.
-layout(set = 0, binding = 0) uniform sampler2D textures[];
+// `GPUTexture`), and its samplers. The whole draw uses one of each, so the
+// indices are uniform.
+layout(set = 0, binding = 0) uniform texture2D images[];
+layout(set = 0, binding = 1) uniform sampler samplers[];
 
 layout(location = 0) in vec2 in_uv;
 layout(location = 1) in vec4 in_color;
@@ -20,7 +23,7 @@ layout(location = 1) in vec4 in_color;
 layout(location = 0) out vec4 out_color;
 
 void main() {
-    vec4 texel = texture(textures[pc.picture], in_uv);
+    vec4 texel = texture(sampler2D(images[pc.picture], samplers[pc.sampler_index]), in_uv);
     if (pc.mode == 0) {
         // Coverage: one channel that scales the opacity of the vertex color.
         out_color = in_color * texel.r;

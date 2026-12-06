@@ -1482,16 +1482,17 @@ end
 # appended. Returns false if the current clip is empty and nothing should be
 # drawn.
 function _reserve_batch!(window::Window, count::Int; texture::Int32 = ATLAS_TEXTURE,
-                         mode::Int32 = COVERAGE_MODE)
+                         sampler::Int32 = Int32(SAMPLER_LINEAR), mode::Int32 = COVERAGE_MODE)
     scissor = _current_clip(window)
     (scissor[3] > 0 && scissor[4] > 0) || return false
     batches = window.batches
     batch = isempty(batches) ? nothing : last(batches)
     layer = last(window.gui.layer_stack)
-    if batch !== nothing && (batch.scissor, batch.texture, batch.mode, batch.layer) == (scissor, texture, mode, layer)
-        batches[end] = Batch(scissor, batch.first, batch.count + count, texture, mode, layer)
+    if batch !== nothing && (batch.scissor, batch.texture, batch.sampler, batch.mode, batch.layer) ==
+                            (scissor, texture, sampler, mode, layer)
+        batches[end] = Batch(scissor, batch.first, batch.count + count, texture, sampler, mode, layer)
     else
-        push!(batches, Batch(scissor, length(window.vertices), count, texture, mode, layer))
+        push!(batches, Batch(scissor, length(window.vertices), count, texture, sampler, mode, layer))
     end
     return true
 end
@@ -1595,7 +1596,8 @@ function draw_image!(window::Window, image::AbstractMatrix{<:Colorant}, x::Real,
     limit = window.max_texture_size
     max(width, height) <= limit || throw(ArgumentError(
         "the image is $(width)×$(height) but the graphics device supports at most $limit pixels per side"))
-    _reserve_batch!(window, 6; texture = IMAGES_TEXTURE, mode = STRAIGHT_MODE) || return     # clipped away entirely
+    _reserve_batch!(window, 6; texture = IMAGES_TEXTURE, sampler = Int32(SAMPLER_NEAREST),
+                    mode = STRAIGHT_MODE) || return     # clipped away entirely
     push!(window.frame_images, FrameImage(length(window.image_bytes), width, height,
                                           length(window.vertices)))
     _append_rgba!(window.image_bytes, image)
@@ -1611,19 +1613,22 @@ function draw_image!(window::Window, image::AbstractMatrix{<:Colorant}, x::Real,
 end
 
 """
-    draw_texture!(window, texture::AbstractGPUTexture, rect::PixelRect; crop, opacity = 1)
+    draw_texture!(window, texture::AbstractGPUTexture, rect::PixelRect;
+                  crop, opacity = 1, sampler = SAMPLER_LINEAR)
 
 Draw a [`GPUTexture`](@ref), [`RenderTexture`](@ref) or [`ViewTexture`](@ref) stretched over
-`rect`, which is in pixels, with the texture's own `filter`. `opacity` scales the alpha of the whole texture.
+`rect`, which is in pixels. `opacity` scales the alpha of the whole texture.
+`sampler` says how it is looked up: [`SAMPLER_LINEAR`](@ref) mixes texels,
+`SAMPLER_NEAREST` shows them, and a [`CustomSampler`](@ref) does as it does.
+The interface is drawn flat, so `SAMPLER_ANISOTROPIC` adds nothing to it.
 
 `crop` is the part of the texture to draw, a [`PixelRect`](@ref) in texels;
 the whole texture, `PixelRect(0, 0, texture.width, texture.height)`, unless
 given. With it, one texture can hold many pictures, such as a sheet of icons,
-each drawn on its own; give each some space around it if the texture's
-`filter` is `:linear` or it has mipmaps, which mix in the texels next to the
-edge. Beyond the
-texture's edges, a texture made with `repeat = true` repeats, and others
-repeat their edge texels.
+each drawn on its own; give each some space around it if the sampler mixes
+texels or the texture has mipmaps, which mix in the texels next to the edge.
+Beyond the texture's edges, the `..._REPEAT` samplers repeat it, and the
+others its edge texels.
 
 Nothing is copied: the texture is looked up when the frame is drawn, with
 what it holds then. A `RenderTexture` that was drawn to earlier in the same
@@ -1635,13 +1640,15 @@ calls, are clipped by [`push_clip!`](@ref), and appear on top of the 3D scene.
 """
 function draw_texture!(window::Window, texture::AbstractGPUTexture, rect::PixelRect;
                        crop::PixelRect = PixelRect(0, 0, texture.width, texture.height),
-                       opacity::Real = 1)
+                       opacity::Real = 1, sampler::Union{Integer,CustomSampler} = SAMPLER_LINEAR)
     _check_drawing(window)
     texture.open || throw(ArgumentError("the texture is closed"))
     texture.graphics === window.graphics || throw(ArgumentError("the texture belongs to another window"))
+    index = _sampler_index(window, sampler)
     (rect.width > 0 && rect.height > 0) || return
     # Every texture has its alpha multiplied into its colors.
-    _reserve_batch!(window, 6; texture = Int32(texture.index), mode = PREMULTIPLIED_MODE) || return   # clipped away entirely
+    _reserve_batch!(window, 6; texture = Int32(texture.index), sampler = index,
+                    mode = PREMULTIPLIED_MODE) || return   # clipped away entirely
     left, top, right, bottom = rect.x, rect.y, rect.x + rect.width, rect.y + rect.height
     # The texture coordinates of a texture of the application's own run from 0 to 1.
     u0, v0 = crop.x / texture.width, crop.y / texture.height
@@ -1651,6 +1658,19 @@ function draw_texture!(window::Window, texture::AbstractGPUTexture, rect::PixelR
     c, d = Vertex(right, bottom, u1, v1, color), Vertex(left, bottom, u0, v1, color)
     push!(window.vertices, a, b, c, a, c, d)
     return
+end
+
+# The index of a sampler in the window's array of samplers.
+function _sampler_index(window::Window, sampler::CustomSampler)
+    sampler.open || throw(ArgumentError("the sampler is closed"))
+    sampler.graphics === window.graphics || throw(ArgumentError("the sampler belongs to another window"))
+    return Int32(sampler.index)
+end
+function _sampler_index(window::Window, index::Integer)
+    0 <= index <= SAMPLER_SHADOW || throw(ArgumentError(
+        "the window's own samplers are 0 to $(Int(SAMPLER_SHADOW)), such as `SAMPLER_LINEAR`; " *
+        "give a sampler of yours as the `CustomSampler`"))
+    return Int32(index)
 end
 
 # Give each of the frame's images a place in the texture they share, filling
