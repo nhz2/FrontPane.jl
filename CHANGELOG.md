@@ -66,8 +66,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   software renderer or a GPU, headless or on screen. It was the layer
   installed on the system, found through the system's Vulkan loader, and a
   software window was only validated where that loader was of version
-  1.3.234 or newer. The exception, for now, is a window that a GPU draws on
-  macOS without the Vulkan SDK: it opens without validation, with a warning.
+  1.3.234 or newer.
+- On macOS, the GPU is driven by KosmicKrisp, Mesa's Vulkan driver for Apple
+  GPUs, version 26.3.1, which comes with FrontPane in place of MoltenVK. It
+  is built for Apple silicon only and needs macOS 26 or later: on an Intel
+  Mac or an older macOS, a window is drawn by the software renderer, with a
+  warning, unless the Vulkan SDK is installed. A window that the GPU draws
+  without the Vulkan SDK can now be validated too.
 - The caret of a text field, a selectable label and a text area no longer
   goes between a letter and the combining marks that are drawn on it. The
   arrow keys, Delete and the mouse take the letter and its marks whole, so

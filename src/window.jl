@@ -257,8 +257,7 @@ closes it for you.
   (`VK_LAYER_KHRONOS_validation`), which checks every Vulkan call, and log
   what it reports: errors with `@error "Vulkan validation"`, the rest with
   `@warn`. The layer comes with FrontPane; nothing has to be installed for it.
-  For development and tests: it makes every call slower. On macOS, for now, a
-  window that a GPU draws is only validated where the Vulkan SDK is installed.
+  For development and tests: it makes every call slower.
 - `device_extensions = String[]`: extra Vulkan device extensions to enable.
   Only a graphics device that has them all is used.
 - `device_features = ()`: the Vulkan device features to enable: a feature
@@ -447,8 +446,8 @@ function _open_window(title::String, width::Int, height::Int, maximized::Bool, h
         graphics.physical_device = physical_device
         configure_device === nothing ||
             _add_request!(device_extensions, basic, chain, configure_device(graphics.vk::VulkanFunctions, physical_device))
-        # Drivers that implement Vulkan on top of another API (MoltenVK on
-        # macOS) require this extension to be enabled when they offer it.
+        # Drivers that implement Vulkan on top of another API (on macOS, over
+        # Metal) require this extension to be enabled when they offer it.
         if "VK_KHR_portability_subset" in device_extension_names(graphics, physical_device) &&
            !("VK_KHR_portability_subset" in device_extensions)
             push!(device_extensions, "VK_KHR_portability_subset")
@@ -496,7 +495,8 @@ end
 @noinline function _warn_software_fallback(seen::Vector{String})
     message = "FrontPane: no graphics device has what FrontPane needs, so this window is drawn " *
               "on the CPU with the software renderer, which is much slower."
-    Sys.isapple() && (message *= " On macOS, MoltenVK gives a GPU bufferDeviceAddress only from macOS 13 on.")
+    Sys.isapple() && (message *= " On macOS, KosmicKrisp, the driver for Apple GPUs that comes with FrontPane, " *
+                                 "needs Apple silicon and macOS 26 or later.")
     @warn message devices = join(seen, "; ")
     return
 end

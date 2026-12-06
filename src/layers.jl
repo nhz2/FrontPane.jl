@@ -47,12 +47,10 @@
 #   Over the system's loader, that loader has done so already.
 #
 # What can be under the layer, and when, is decided in `_driver` (drivers.jl):
-# Lavapipe on its own, or the system's loader. Not MoltenVK on its own, for
-# now. With a debug messenger, which is how the layer is heard, MoltenVK
-# writes over the first word of a device whenever it reports something about
-# it (https://github.com/KhronosGroup/MoltenVK/issues/2878), and that is the
-# word the layer knows the device by. Mesa's drivers, Lavapipe among them,
-# write that word when an object is made and at no other time.
+# Lavapipe or KosmicKrisp on its own, or the system's loader. The layer knows
+# a device by the first word of it, so what is under it must leave that word
+# alone once the object is made. Mesa's drivers, Lavapipe and KosmicKrisp
+# among them, write that word when an object is made and at no other time.
 #
 # Why this and not a loader of our own (Vulkan_Loader_jll): only for the
 # reasons above. What is relied on instead is the interface between loader
@@ -285,8 +283,10 @@ function _bottom_instance_proc end
 function _layer_no_physical_device_proc end
 function _layer_set_loader_data end
 function _top_create_device end
+function _top_create_instance_kosmickrisp end
 function _top_create_instance_lavapipe end
 function _top_create_instance_loader end
+function _top_instance_proc_kosmickrisp end
 function _top_instance_proc_lavapipe end
 function _top_instance_proc_loader end
 
@@ -294,13 +294,15 @@ function _top_instance_proc_loader end
 
 # What is under the layer. A function called from C cannot be told, so there
 # is one entry point for each.
-const BELOW_LAVAPIPE, BELOW_LOADER = 1, 2
-_below_entry(below::Int) = below == BELOW_LAVAPIPE ? LAVAPIPE_ENTRY[] : SYSTEM_LOADER_ENTRY[]
+const BELOW_LAVAPIPE, BELOW_LOADER, BELOW_KOSMICKRISP = 1, 2, 3
+_below_entry(below::Int) = below == BELOW_LAVAPIPE ? LAVAPIPE_ENTRY[] :
+                           below == BELOW_KOSMICKRISP ? KOSMICKRISP_ENTRY[] : SYSTEM_LOADER_ENTRY[]
 
 # The `vkGetInstanceProcAddr` of the validation layer over that. For once the
 # layer and what is under it are loaded (see `_driver`).
 _layered_entry(below::Int) =
     below == BELOW_LAVAPIPE ? @cfunction(_top_instance_proc_lavapipe, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring)) :
+    below == BELOW_KOSMICKRISP ? @cfunction(_top_instance_proc_kosmickrisp, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring)) :
     @cfunction(_top_instance_proc_loader, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring))
 
 function _top_instance_proc(below::Int, instance::Ptr{Cvoid}, name::Cstring)
@@ -309,6 +311,8 @@ function _top_instance_proc(below::Int, instance::Ptr{Cvoid}, name::Cstring)
     text == "vkCreateInstance" && return (
         below == BELOW_LAVAPIPE ?
             @cfunction(_top_create_instance_lavapipe, Int32, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}})) :
+        below == BELOW_KOSMICKRISP ?
+            @cfunction(_top_create_instance_kosmickrisp, Int32, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}})) :
             @cfunction(_top_create_instance_loader, Int32, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}})))
     text == "vkCreateDevice" &&
         return @cfunction(_top_create_device, Int32, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}))
@@ -319,6 +323,8 @@ function _top_instance_proc(below::Int, instance::Ptr{Cvoid}, name::Cstring)
 end
 _top_instance_proc_lavapipe(instance::Ptr{Cvoid}, name::Cstring)::Ptr{Cvoid} =
     _top_instance_proc(BELOW_LAVAPIPE, instance, name)
+_top_instance_proc_kosmickrisp(instance::Ptr{Cvoid}, name::Cstring)::Ptr{Cvoid} =
+    _top_instance_proc(BELOW_KOSMICKRISP, instance, name)
 _top_instance_proc_loader(instance::Ptr{Cvoid}, name::Cstring)::Ptr{Cvoid} =
     _top_instance_proc(BELOW_LOADER, instance, name)
 
@@ -359,6 +365,8 @@ function _top_create_instance(below::Int, info::Ptr{Cvoid}, allocator::Ptr{Cvoid
 end
 _top_create_instance_lavapipe(info::Ptr{Cvoid}, allocator::Ptr{Cvoid}, out::Ptr{Ptr{Cvoid}})::Int32 =
     _top_create_instance(BELOW_LAVAPIPE, info, allocator, out)
+_top_create_instance_kosmickrisp(info::Ptr{Cvoid}, allocator::Ptr{Cvoid}, out::Ptr{Ptr{Cvoid}})::Int32 =
+    _top_create_instance(BELOW_KOSMICKRISP, info, allocator, out)
 _top_create_instance_loader(info::Ptr{Cvoid}, allocator::Ptr{Cvoid}, out::Ptr{Ptr{Cvoid}})::Int32 =
     _top_create_instance(BELOW_LOADER, info, allocator, out)
 

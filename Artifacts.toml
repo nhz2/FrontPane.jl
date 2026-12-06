@@ -163,24 +163,18 @@ git-tree-sha1 = "cc37117d9c7d0a0a58a7fb995e7c8907f9b121dd"
     sha256 = "45d366f702f8c13160c0f9467a56885b4692a17a328c3e784d83cd26fcf870b4"
     url = "https://github.com/JuliaBinaryWrappers/Vulkan_Headers_jll.jl/releases/download/Vulkan_Headers-v1.4.321+0/Vulkan_Headers.v1.4.321.any.tar.gz"
 
-# MoltenVK, the Vulkan driver for Apple GPUs, version 1.4.1: the archives that
-# the MoltenVK_jll package is built from.
-[[MoltenVK]]
+# KosmicKrisp, Mesa's Vulkan driver for Apple GPUs, version 26.3.1: the
+# archive that the KosmicKrisp_jll package
+# (https://github.com/nhz2/KosmicKrisp_jll.jl) is built from. There is only a
+# build for Apple silicon, and it needs macOS 26 or later.
+[[KosmicKrisp]]
 arch = "aarch64"
-git-tree-sha1 = "62e84126c98b9c08cb8fa4f6d6cddca71e35e7c6"
+git-tree-sha1 = "bf74b60aab4199a5a42134b5dc0730ae6f9e1e0f"
 os = "macos"
 
-    [[MoltenVK.download]]
-    sha256 = "451fbd3674c02093098c289cf84d7ba5f03522f9347cb0c3eeb660d500247b37"
-    url = "https://github.com/nhz2/MoltenVK_jll.jl/releases/download/MoltenVK-v1.4.1+0/MoltenVK.v1.4.1.aarch64-apple-darwin.tar.gz"
-[[MoltenVK]]
-arch = "x86_64"
-git-tree-sha1 = "861ea61e8d3ac70975b52a7160edc5e116ae7814"
-os = "macos"
-
-    [[MoltenVK.download]]
-    sha256 = "7a825f7360618a01cbcf864043ed6a39944753defcbb752526b73b522b428374"
-    url = "https://github.com/nhz2/MoltenVK_jll.jl/releases/download/MoltenVK-v1.4.1+0/MoltenVK.v1.4.1.x86_64-apple-darwin.tar.gz"
+    [[KosmicKrisp.download]]
+    sha256 = "2e62620e97d11188da97c5aea8d6bbfd3264ee2fa5c66778cb13656e3d8467db"
+    url = "https://github.com/nhz2/KosmicKrisp_jll.jl/releases/download/KosmicKrisp-v26.3.1+0/KosmicKrisp.v26.3.1.aarch64-apple-darwin.tar.gz"
 
 # The Vulkan validation layer (VK_LAYER_KHRONOS_validation) of the Khronos
 # Group, version 1.4.363, which `validation = true` runs a window under: the

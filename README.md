@@ -816,7 +816,7 @@ vkCmdDraw(window, commands.command_buffer, 3, 1, 0, 0)
 
 That is because FrontPane brings no Vulkan loader. It uses the system's
 where there is one, and a driver on its own where that is all a window needs:
-Lavapipe, the software renderer, and MoltenVK on macOS. Different windows can
+Lavapipe, the software renderer, and KosmicKrisp on macOS. Different windows can
 then be drawn by different drivers, so a call has to say which.
 
 The window exposes the handles needed: `instance`, `physical_device`,

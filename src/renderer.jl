@@ -419,7 +419,8 @@ function _create_instance!(g::Graphics, title::String, extensions::Vector{String
     offered = _instance_extension_names(vk)
     flags = UInt32(0)
     if Sys.isapple() && "VK_KHR_portability_enumeration" in offered
-        # Without this the loader hides MoltenVK, the driver for Apple GPUs.
+        # Without this the loader hides drivers that are portability
+        # implementations, such as MoltenVK in the Vulkan SDK.
         push!(extensions, "VK_KHR_portability_enumeration")
         flags = _flags(VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR)
     end
@@ -636,8 +637,9 @@ end
         (isempty(seen) ? "." : " among: " * join(seen, "; ") * ".") *
         "\nFrontPane needs Vulkan 1.3 with a few of its features, and the extensions that were asked for." *
         (!Sys.isapple() || software ? "" :
-            "\nOn macOS, drawing with the GPU goes through MoltenVK, which comes with " *
-            "FrontPane; it could not be loaded, or this Mac's GPU is not supported."))
+            "\nOn macOS, drawing with the GPU goes through KosmicKrisp, which comes with " *
+            "FrontPane and needs Apple silicon and macOS 26 or later; it could not be loaded, " *
+            "or this Mac's GPU is not supported."))
 end
 
 function _pick_surface_format(vk, physical_device::VkPhysicalDevice, surface::VkSurfaceKHR)
