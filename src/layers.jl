@@ -60,6 +60,17 @@
 # (FRONTPANE_TEST_VALIDATION=true runs all of them under the layer), not a
 # user's machine.
 #
+# The bottom also stands in for a graphics device that has no more than every
+# window has. The layer checks a call against what the device says it can do,
+# and the software renderer, which tests run on, can do nearly everything with
+# every format: mixing the texels of depths, for one, which not every GPU
+# can. So the layer's questions about formats are answered here
+# (`_bottom_get_format_properties` and the three like it): with what the
+# driver answers, less the uses that the window does not have (see
+# `BASELINE_FORMATS`, and `device_formats` for more). A shader of the
+# application's that looks a texture up in a way not every device can, or an
+# image it makes with Vulkan, is then reported on every device alike.
+#
 # Not done, because the validation layer has no use for it:
 #
 # - Two more structures a loader puts in the chain of `vkCreateInstance`:
@@ -149,6 +160,19 @@ CreateInfoLayout(::Type{T}) where {T} = CreateInfoLayout(_vk_size(T), _vk_offset
     _vk_offset(T, :enabledExtensionCount), _vk_offset(T, :ppEnabledExtensionNames))
 const INSTANCE_CREATE_INFO = CreateInfoLayout(VkInstanceCreateInfo)
 const DEVICE_CREATE_INFO = CreateInfoLayout(VkDeviceCreateInfo)
+
+# Where the features of a format are, as the layer is told them: of images
+# with linear and with optimal tiling.
+const FORMAT_LINEAR = Int(fieldoffset(VkFormatProperties, Base.fieldindex(VkFormatProperties, :linearTilingFeatures)))
+const FORMAT_OPTIMAL = Int(fieldoffset(VkFormatProperties, Base.fieldindex(VkFormatProperties, :optimalTilingFeatures)))
+const FORMAT_2_NEXT = _vk_offset(VkFormatProperties2, :pNext)
+const FORMAT_2_PROPERTIES = _vk_offset(VkFormatProperties2, :formatProperties)
+const FORMAT_3_NEXT = _vk_offset(VkFormatProperties3, :pNext)
+const FORMAT_3_LINEAR = _vk_offset(VkFormatProperties3, :linearTilingFeatures)
+const FORMAT_3_OPTIMAL = _vk_offset(VkFormatProperties3, :optimalTilingFeatures)
+const IMAGE_FORMAT_INFO_FORMAT = _vk_offset(VkPhysicalDeviceImageFormatInfo2, :format)
+const IMAGE_FORMAT_INFO_TILING = _vk_offset(VkPhysicalDeviceImageFormatInfo2, :tiling)
+const IMAGE_FORMAT_INFO_USAGE = _vk_offset(VkPhysicalDeviceImageFormatInfo2, :usage)
 
 const COMMAND_BUFFER_COUNT = _vk_offset(VkCommandBufferAllocateInfo, :commandBufferCount)
 const DEVICE_GROUP_SIZE = _vk_size(VkPhysicalDeviceGroupProperties)
@@ -240,6 +264,10 @@ mutable struct LayeredInstance
     const word::Ptr{Cvoid}              # the word of its own, to free; null over a loader
     create_device::Ptr{Cvoid}           # the layer's `vkCreateDevice`
     device_extensions::Vector{String}   # the device extensions the layer implements itself
+    # What the layer is told a format can be used for at most: the formats of
+    # the window. `nothing` until they are known, and then it is told all
+    # that the driver says (see `_limit_layer_formats!`).
+    formats::Union{Nothing,Vector{Pair{UInt32,UInt32}}}
 end
 struct LayeredDevice
     get_proc_addr::Ptr{Cvoid}           # the driver's `vkGetDeviceProcAddr`
@@ -277,6 +305,10 @@ function _bottom_destroy_instance end
 function _bottom_device_proc end
 function _bottom_enumerate_physical_device_groups end
 function _bottom_enumerate_physical_devices end
+function _bottom_get_format_properties end
+function _bottom_get_format_properties2 end
+function _bottom_get_image_format_properties end
+function _bottom_get_image_format_properties2 end
 function _bottom_get_device_queue end
 function _bottom_get_device_queue2 end
 function _bottom_instance_proc end
@@ -520,6 +552,16 @@ function _bottom_instance_proc(instance::Ptr{Cvoid}, name::Cstring)::Ptr{Cvoid}
     below == C_NULL && return C_NULL
     text == "vkDestroyInstance" &&
         return @cfunction(_bottom_destroy_instance, Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}))
+    # What a format can be used for: no more than the window has.
+    text == "vkGetPhysicalDeviceFormatProperties" &&
+        return @cfunction(_bottom_get_format_properties, Cvoid, (Ptr{Cvoid}, UInt32, Ptr{Cvoid}))
+    (text == "vkGetPhysicalDeviceFormatProperties2" || text == "vkGetPhysicalDeviceFormatProperties2KHR") &&
+        return @cfunction(_bottom_get_format_properties2, Cvoid, (Ptr{Cvoid}, UInt32, Ptr{Cvoid}))
+    text == "vkGetPhysicalDeviceImageFormatProperties" &&
+        return @cfunction(_bottom_get_image_format_properties, Int32,
+                          (Ptr{Cvoid}, UInt32, UInt32, UInt32, UInt32, UInt32, Ptr{Cvoid}))
+    (text == "vkGetPhysicalDeviceImageFormatProperties2" || text == "vkGetPhysicalDeviceImageFormatProperties2KHR") &&
+        return @cfunction(_bottom_get_image_format_properties2, Int32, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
     record.loader && return below
     text == "vkGetDeviceProcAddr" &&
         return @cfunction(_bottom_device_proc, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring))
@@ -552,7 +594,7 @@ function _bottom_create_instance(info::Ptr{Cvoid}, allocator::Ptr{Cvoid}, out::P
         word = Libc.malloc(sizeof(Ptr{Cvoid}))
         _stamp!(instance, word)
     end
-    record = LayeredInstance(instance, below, loader, word, C_NULL, String[])
+    record = LayeredInstance(instance, below, loader, word, C_NULL, String[], nothing)
     @lock LAYER_LOCK LAYERED_INSTANCES[_first_word(instance)] = record
     return result
 end
@@ -600,6 +642,117 @@ function _bottom_enumerate_physical_device_groups(instance::Ptr{Cvoid}, count::P
             end
         end
     end
+    return result
+end
+
+# --- Formats: the layer sees a device that has what every window has.
+
+# From now on, the layer under `instance` is told that a format can be used
+# for `formats` at most: the formats of the window that is being opened.
+# Before, it is told what the driver says, as is whoever asks through it:
+# FrontPane, choosing a device, and `configure_device`. Nothing to do for an
+# instance that is not under the layer.
+function _limit_layer_formats!(instance::Ptr{Cvoid}, formats::Vector{Pair{UInt32,UInt32}})
+    instance == C_NULL && return
+    record = _layered_instance(_first_word(instance))
+    record === nothing || (record.formats = copy(formats))
+    return
+end
+
+# The uses that the window's formats say yes or no to. The layer is told the
+# rest of what a driver says of a format as it is: buffers of it, and what
+# Vulkan added since (comparing depths, storage without a format).
+_governed_format_uses() = FORMAT_LOOKUP | FORMAT_MIX | FORMAT_DRAW | FORMAT_BLEND | FORMAT_STORE | FORMAT_DEPTH
+
+# The features at `linear` and `optimal` of `format`, without the uses the
+# window does not have: a `VkFormatFeatureFlags` each or, of 64 bits, a
+# `VkFormatFeatureFlags2`, whose first 32 bits mean the same. The window's
+# formats are for images with optimal tiling. Of images with linear tiling
+# Vulkan promises nothing, so none of those uses is left: the layer goes by
+# both where the tiling is not known, the formats of a pipeline for one.
+function _limit_features!(record::LayeredInstance, format::UInt32, linear::Ptr{T}, optimal::Ptr{T}) where {T<:Unsigned}
+    formats = record.formats
+    formats === nothing && return
+    governed = _governed_format_uses()
+    unsafe_store!(linear, unsafe_load(linear) & ~T(governed))
+    unsafe_store!(optimal, unsafe_load(optimal) & ~T(governed & ~_format_uses(formats, format)))
+    return
+end
+
+# What a format must be usable for, for an image of it to be made for `usage`.
+function _usage_format_uses(usage::UInt32)
+    needed = UInt32(0)
+    usage & UInt32(VK_IMAGE_USAGE_SAMPLED_BIT) == 0 || (needed |= UInt32(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))
+    usage & UInt32(VK_IMAGE_USAGE_STORAGE_BIT) == 0 || (needed |= FORMAT_STORE)
+    usage & UInt32(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) == 0 || (needed |= FORMAT_COLOR)
+    usage & UInt32(VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) == 0 || (needed |= FORMAT_DEPTH)
+    return needed
+end
+
+# Whether the layer is to be told that there are no images of `format` for
+# `usage`: the window does not have the format for that.
+function _image_refused(record::LayeredInstance, format::UInt32, tiling::UInt32, usage::UInt32)
+    formats = record.formats
+    formats === nothing && return false
+    has = tiling == UInt32(VK_IMAGE_TILING_OPTIMAL) ? _format_uses(formats, format) : UInt32(0)
+    return _usage_format_uses(usage) & ~has != 0
+end
+
+function _bottom_get_format_properties(physical_device::Ptr{Cvoid}, format::UInt32, out::Ptr{Cvoid})::Cvoid
+    record = _layered_instance(_first_word(physical_device))
+    record === nothing && return
+    get = _proc(record.below, record.instance, "vkGetPhysicalDeviceFormatProperties")
+    get == C_NULL && return
+    ccall(get, Cvoid, (Ptr{Cvoid}, UInt32, Ptr{Cvoid}), physical_device, format, out)
+    _limit_features!(record, format, Ptr{UInt32}(out + FORMAT_LINEAR), Ptr{UInt32}(out + FORMAT_OPTIMAL))
+    return
+end
+
+function _bottom_get_format_properties2(physical_device::Ptr{Cvoid}, format::UInt32, out::Ptr{Cvoid})::Cvoid
+    record = _layered_instance(_first_word(physical_device))
+    record === nothing && return
+    # One function under two names, since Vulkan 1.1.
+    get = _proc(record.below, record.instance, "vkGetPhysicalDeviceFormatProperties2")
+    get == C_NULL && (get = _proc(record.below, record.instance, "vkGetPhysicalDeviceFormatProperties2KHR"))
+    get == C_NULL && return
+    ccall(get, Cvoid, (Ptr{Cvoid}, UInt32, Ptr{Cvoid}), physical_device, format, out)
+    properties = out + FORMAT_2_PROPERTIES
+    _limit_features!(record, format, Ptr{UInt32}(properties + FORMAT_LINEAR), Ptr{UInt32}(properties + FORMAT_OPTIMAL))
+    # The same features again, with those that Vulkan 1.3 added, where they are asked for.
+    node = unsafe_load(Ptr{Ptr{Cvoid}}(out + FORMAT_2_NEXT))
+    while node != C_NULL
+        unsafe_load(Ptr{UInt32}(node)) == UInt32(VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3) &&
+            _limit_features!(record, format, Ptr{UInt64}(node + FORMAT_3_LINEAR), Ptr{UInt64}(node + FORMAT_3_OPTIMAL))
+        node = unsafe_load(Ptr{Ptr{Cvoid}}(node + FORMAT_3_NEXT))     # where `pNext` is in every structure
+    end
+    return
+end
+
+function _bottom_get_image_format_properties(physical_device::Ptr{Cvoid}, format::UInt32, type::UInt32,
+                                             tiling::UInt32, usage::UInt32, flags::UInt32,
+                                             out::Ptr{Cvoid})::Int32
+    record = _layered_instance(_first_word(physical_device))
+    record === nothing && return VK_ERROR_INITIALIZATION_FAILED
+    get = _proc(record.below, record.instance, "vkGetPhysicalDeviceImageFormatProperties")
+    get == C_NULL && return VK_ERROR_INITIALIZATION_FAILED
+    result = ccall(get, VkResult, (Ptr{Cvoid}, UInt32, UInt32, UInt32, UInt32, UInt32, Ptr{Cvoid}),
+                   physical_device, format, type, tiling, usage, flags, out)
+    result == VK_SUCCESS && _image_refused(record, format, tiling, usage) && return VK_ERROR_FORMAT_NOT_SUPPORTED
+    return result
+end
+
+function _bottom_get_image_format_properties2(physical_device::Ptr{Cvoid}, info::Ptr{Cvoid},
+                                              out::Ptr{Cvoid})::Int32
+    record = _layered_instance(_first_word(physical_device))
+    record === nothing && return VK_ERROR_INITIALIZATION_FAILED
+    get = _proc(record.below, record.instance, "vkGetPhysicalDeviceImageFormatProperties2")
+    get == C_NULL && (get = _proc(record.below, record.instance, "vkGetPhysicalDeviceImageFormatProperties2KHR"))
+    get == C_NULL && return VK_ERROR_INITIALIZATION_FAILED
+    result = ccall(get, VkResult, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}), physical_device, info, out)
+    result == VK_SUCCESS && info != C_NULL && _image_refused(record,
+        unsafe_load(Ptr{UInt32}(info + IMAGE_FORMAT_INFO_FORMAT)),
+        unsafe_load(Ptr{UInt32}(info + IMAGE_FORMAT_INFO_TILING)),
+        unsafe_load(Ptr{UInt32}(info + IMAGE_FORMAT_INFO_USAGE))) && return VK_ERROR_FORMAT_NOT_SUPPORTED
     return result
 end
 

@@ -445,7 +445,8 @@ every frame use `draw_image!` or a texture that is drawn to.
 ### Numbers, and Float16 textures
 
 A matrix of plain numbers, or of tuples of 2 or 4 of them, makes a texture
-whose texels reach the shader bit for bit. The element type picks the format:
+whose texels reach the shader bit for bit, with no mipmaps unless asked for
+(`mipmaps = true`). The element type picks the format:
 
 ```julia
 heights = GPUTexture(window, Float16.(terrain))                 # VK_FORMAT_R16_SFLOAT
@@ -477,35 +478,47 @@ uint id = texelFetch(usampler2D(uimages[constants.ids], samplers[0]), ivec2(x, y
 
 ### Which formats to count on
 
-Vulkan promises only some formats on every device, and not every use of
-each. A window opens only on a device with Vulkan 1.3, so this much is sure:
+Graphics devices differ in what they can do with a format, and the software
+renderer that tests run on can do nearly everything. So a window takes a
+format only for **what every device can do with it**, on every device
+alike: what works in a test works on a user's GPU. Any other use is an
+`ArgumentError` that says what to ask for.
 
-| Format | Elements | On every device | Depends on the device |
-|---|---|---|---|
-| `R8G8B8A8_SRGB`, `R8G8B8A8_UNORM`, `R8_UNORM`, `R8G8_UNORM`, `window.color_format` | Colors, `N0f8` | Everything: looked up, mixed, mipmaps, drawn to, blended | |
-| `R16_SFLOAT`, `R16G16_SFLOAT`, `R16G16B16A16_SFLOAT` | `Float16` | Everything | |
-| `R8_UINT`, ..., `R32G32B32A32_SINT` | `UInt8` to `Int32` | Looked up, drawn to (integers are never mixed or blended) | |
-| `R32_SFLOAT`, `R32G32_SFLOAT`, `R32G32B32A32_SFLOAT` | `Float32` | Looked up unmixed, drawn to | Mixing, mipmaps, blending |
-| `window.depth_format` | | The depths of a pass; looked up unmixed, or compared with `SAMPLER_SHADOW` | Mixing |
-| `R16_UNORM`, `R16G16_UNORM`, `R16G16B16A16_UNORM` | `N0f16` | Nothing | Everything |
+| Format | Elements | In every window |
+|---|---|---|
+| `R8G8B8A8_SRGB`, `R8G8B8A8_UNORM`, `R8_UNORM`, `R8G8_UNORM`, `window.color_format` | Colors, `N0f8` | Everything: looked up, mixed, mipmaps, drawn to, blended |
+| `R16_UNORM`, `R16G16_UNORM`, `R16G16B16A16_UNORM` | `N0f16` | Everything |
+| `R16_SFLOAT`, `R16G16_SFLOAT`, `R16G16B16A16_SFLOAT` | `Float16` | Everything |
+| `R32_SFLOAT`, `R32G32_SFLOAT`, `R32G32B32A32_SFLOAT` | `Float32` | Everything |
+| `R8_UINT`, ..., `R32G32B32A32_SINT` | `UInt8` to `Int32` | Looked up, drawn to (integers are never mixed or blended) |
+| `window.depth_format` (`D32_SFLOAT`), `D16_UNORM` | | The depths of a pass; looked up unmixed, or compared with `SAMPLER_SHADOW` |
+| Others, such as `R16_SNORM` or the three-channel `R8G8B8_UNORM` | | Nothing |
 
 "Mixed" is `SAMPLER_LINEAR` and `SAMPLER_ANISOTROPIC`; "unmixed" is
-`SAMPLER_NEAREST` and `texelFetch`. Current desktop GPUs offer most of the
-right-hand column, so relying on it does not show on the machine the code is
-written on; some Apple chips do not mix 32-bit floats. To stay on the left:
+`SAMPLER_NEAREST` and `texelFetch`. This is what Vulkan requires of every
+device, and a little more that every desktop GPU has, such as `N0f16`, and
+mixing and blending `Float32`; `?open_window` has the whole list. In
+practice:
 
 - **Numbers that are mixed** (heights, fields, lookup tables read between
-  texels): `Float16`, or `N0f8` where 256 steps do.
-- **`Float32`**: make the texture with `mipmaps = false`, read it with
-  `SAMPLER_NEAREST` or `texelFetch`, and draw to it with `blend = false`.
-- **16 bits from 0 to 1**: `UInt16` texels divided by 65535 in the shader,
-  or `Float16`, in place of `N0f16`.
-- **Depths**: `window.depth_format`, not a format by name (24-bit depths are
-  missing on AMD and Apple GPUs).
+  texels): `Float16`, `Float32`, `N0f16`, or `N0f8` where 256 steps do.
+- **Depths**: `window.depth_format`, the same on every device.
 
-A format or use that the device lacks is an `ArgumentError` when the texture
-is made. Mixing a texture that cannot be mixed, or blending into one that
-cannot be blended, is not checked: `open_window(validation = true)` reports it.
+A window that needs more is opened for it, and then only a graphics device
+that has it is used:
+
+```julia
+window = open_window(; device_formats = (
+    VK_FORMAT_D32_SFLOAT => VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT,))   # depths, mixed
+```
+
+What you make with Vulkan itself is held to the same under
+`validation = true`: the validation layer is told that the device has no
+more than the window's formats, so it reports an image, a pipeline or a
+descriptor set of your own that goes beyond them, on the software renderer
+too. One thing nobody checks: a shader of your own that looks a texture up
+in the window's array with a sampler that mixes texels. Keep to the table
+there.
 
 **Data that a shader reads by index needs no texture.** A
 [`GPUBuffer`](#-adding-a-3d-scene) holds an array of any plain numbers or
@@ -545,6 +558,8 @@ has the window's color format by default, so pipelines made for the window
 draw to it too. The depth image of a pass is a texture as well, of the same
 size and a depth format, given as `depth`; without one, the pass has none,
 and its pipelines are made with `depth_format = VK_FORMAT_UNDEFINED`.
+`draw_pipeline!` throws for a pipeline that was made for other formats than
+those of the pass, and `draw_gui!` draws for the pass it is in.
 `begin_pass!(commands, texture; depth, background)` clears to a color, by
 default `window.background`, or with `nothing` keeps what is there; the
 depths start at 1. Outside its passes a texture's image (`texture.handle`)
@@ -556,7 +571,7 @@ texture it draws to. To resize, `close` it and make another.
   a `R16G16B16A16_SFLOAT` texture, then a pass to the window that reads
   `images[hdr.index]` and tone-maps it.
 - **Depths.** After the pass, the depth texture is looked up like any other,
-  in its red channel, or compared with
+  in its red channel with `SAMPLER_NEAREST`, or compared with
   `sampler2DShadow(images[depth.index], samplers[6])`.
 - **Other uses.** `usage` takes Vulkan's `VK_IMAGE_USAGE_...` flags for
   commands of your own, such as `VK_IMAGE_USAGE_STORAGE_BIT` for an image a
@@ -617,7 +632,7 @@ are no render pass or framebuffer objects.
 | `begin_pass!(commands, texture::GPUTexture; depth, background)` | A pass to a texture, with another for its depths. |
 | `begin_pass!(commands, info)` | A pass of your own, from a `VkRenderingInfo` made with `@vkstruct`. |
 | `end_pass!(commands)` | Needed between passes, and before commands that cannot be in one. `submit_commands!` ends the last. |
-| `draw_gui!(commands; color_format, depth_format, samples)` | The interface, in the pass in progress, whatever its formats. |
+| `draw_gui!(commands; color_format, depth_format, samples)` | The interface, in the pass in progress. The keywords are for a pass of your own `VkRenderingInfo`; otherwise the formats are the pass's. |
 | `GPUPipeline(...; color_format, depth_format, samples)` | A pipeline for a pass of other formats; `depth_format = VK_FORMAT_UNDEFINED` for none. |
 
 `commands.image` and `commands.view` are the window's image, of
@@ -738,9 +753,12 @@ Binding sets with a layout that begins otherwise unbinds the window's: bind
 
 **Device features.** Every device has Vulkan 1.3 with dynamic rendering,
 `synchronization2`, buffer device addresses, `scalarBlockLayout`,
-`timelineSemaphore`, `samplerAnisotropy` and descriptor indexing. Ask for
-anything else in `open_window`, with `device_features`, `device_extensions`,
-or `configure_device`, which decides once it sees the device:
+`timelineSemaphore`, `samplerAnisotropy` and descriptor indexing, and the
+[formats above](#which-formats-to-count-on); a GPU without them is not used,
+and an on-screen window is drawn by the software renderer instead, with a
+warning. Ask for anything else in `open_window`, with `device_features`,
+`device_extensions`, `device_formats`, or `configure_device`, which decides
+once it sees the device:
 
 ```julia
 open_window(; device_features = (@vkstruct(VkPhysicalDeviceVulkan12Features(shaderFloat16 = true)),),

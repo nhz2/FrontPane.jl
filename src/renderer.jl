@@ -172,18 +172,23 @@ mutable struct GPUBuffer
     open::Bool
 end
 
+# `Graphics` holds the pipelines and the textures, and they need it, so one of
+# the types has to be named before it exists.
+abstract type AbstractGraphics end
+
 mutable struct GPUPipeline
     const handle::VkPipeline
     const layout::VkPipelineLayout      # the window's, which every pipeline has
     const device::VkDevice
     const vk::VulkanFunctions           # of its window
     const siblings::Vector{GPUPipeline}
+    # The render pass it was made to draw in; see `_check_pass`.
+    const color_format::VkFormat
+    const depth_format::VkFormat
+    const samples::VkSampleCountFlagBits
+    const graphics::AbstractGraphics
     open::Bool
 end
-
-# `Graphics` holds the textures and a texture needs it to be filled, so one of
-# the two types has to be named before it exists.
-abstract type AbstractGraphics end
 
 # An image that FrontPane made and destroys, its view of the whole of it, and
 # the view's place in the array of textures. The interface's own two textures
@@ -199,6 +204,10 @@ mutable struct GPUTexture
     const format::VkFormat
     const usage::UInt32                 # what the image was made for (`VkImageUsageFlags`)
     const srgb::Bool                    # made from sRGB-encoded colors; see `is_srgb`
+    # What its window may use its format for (`_format_uses`), and whether the
+    # format is one of integers: looked up here once, for `draw_texture!`.
+    const uses::UInt32
+    const integers::Bool
     const graphics::AbstractGraphics
     open::Bool
 end
@@ -283,6 +292,12 @@ Base.@kwdef mutable struct Graphics <: AbstractGraphics
         Dict{Tuple{VkFormat,VkFormat,VkFormat,VkSampleCountFlagBits},VkPipeline}()
     buffers::Vector{GPUBuffer} = GPUBuffer[]
     pipelines::Vector{GPUPipeline} = GPUPipeline[]
+    # The formats of the render pass in progress, where `begin_pass!` began
+    # it for the window or for a texture and so knows them (`pass_known`):
+    # what is drawn in it must have been made for them (`_check_pass`).
+    pass_known::Bool = false
+    pass_color::VkFormat = VK_FORMAT_UNDEFINED
+    pass_depth::VkFormat = VK_FORMAT_UNDEFINED      # `VK_FORMAT_UNDEFINED`: a pass without depths
     # One array of textures that every shader sees, in which a texture is
     # known by its index: the interface's own two, then the application's,
     # which are images made here (`textures`) or views of its own in a place
@@ -302,6 +317,9 @@ Base.@kwdef mutable struct Graphics <: AbstractGraphics
     sampler_used::Int = RESERVED_SAMPLERS       # indices below this have been handed out
     sampler_free::Vector{UInt32} = UInt32[]     # those that were given back
     max_anisotropy::Float32 = 1
+    # What the window may do with each format: the baseline, and what it was
+    # opened for beyond it (see `BASELINE_FORMATS`).
+    formats::Vector{Pair{VkFormat,UInt32}} = Pair{VkFormat,UInt32}[]
     upload_commands::VkCommandBuffer = VkCommandBuffer(C_NULL)   # for filling textures, between or during frames
     show_due::UInt64 = 0                        # `_show_frame!`: when the next frame may be shown,
     show_paced::Bool = false                    # unless the window system paced the last one
@@ -553,6 +571,207 @@ const BASELINE_10 = @vkstruct VkPhysicalDeviceFeatures(samplerAnisotropy = true,
 #        descriptorBindingVariableDescriptorCount, runtimeDescriptorArray
 #   1.3: dynamicRendering, synchronization2
 
+# ---------------------------------------------------------------------------
+# The formats every window has.
+#
+# Tests and most development run on the software renderer, which can do
+# nearly everything with every format, and so can the GPU of whoever writes
+# the code; other devices cannot. So what a format may be used for is not
+# asked of the device at hand, but looked up here: the uses that Vulkan
+# promises of every device, and very little more. Only a device that has them
+# all is used (`_formats_missing`), and FrontPane's own functions refuse any
+# other use (`_check_format`), on every device alike: what works on one
+# device works on all. An application that needs more asks for it as the
+# window opens (`device_formats`), and then only a device with that is used.
+#
+# A use is a set of Vulkan's `VK_FORMAT_FEATURE_...` bits.
+const FORMAT_LOOKUP = _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) | _flags(VK_FORMAT_FEATURE_BLIT_SRC_BIT)
+const FORMAT_MIX = _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)
+const FORMAT_COLOR = _flags(VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)
+const FORMAT_DRAW = FORMAT_COLOR | _flags(VK_FORMAT_FEATURE_BLIT_DST_BIT)
+const FORMAT_BLEND = _flags(VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT)
+const FORMAT_STORE = _flags(VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)
+const FORMAT_DEPTH = _flags(VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)
+# The smaller copies of a texture are made by blitting, mixing texels.
+const FORMAT_MIPMAPS = FORMAT_LOOKUP | FORMAT_MIX | _flags(VK_FORMAT_FEATURE_BLIT_DST_BIT)
+
+# (format, its name, uses) for each `VK_FORMAT_<name>`.
+function _format_rows(uses::UInt32, names::Symbol...)
+    return Tuple{VkFormat,String,UInt32}[
+        (getfield(LibVulkan, Symbol(:VK_FORMAT_, name))::VkFormat, "VK_FORMAT_" * String(name), uses)
+        for name in names]
+end
+
+# The rows are those of "Required Format Support" in the Vulkan specification
+# that an application is likely to use, with the uses required there of every
+# device. A few uses are added to them, marked below: nothing in the
+# specification promises them, but the drivers of every desktop GPU have them.
+const BASELINE_FORMAT_ROWS = vcat(
+    # Colors and numbers from 0 to 1, and half floats: everything but storage.
+    _format_rows(FORMAT_LOOKUP | FORMAT_MIX | FORMAT_DRAW | FORMAT_BLEND,
+        :R8_UNORM, :R8G8_UNORM, :R8G8B8A8_SRGB, :B8G8R8A8_UNORM, :B8G8R8A8_SRGB,
+        :A2B10G10R10_UNORM_PACK32, :R16_SFLOAT, :R16G16_SFLOAT),
+    _format_rows(FORMAT_LOOKUP | FORMAT_MIX | FORMAT_DRAW | FORMAT_BLEND | FORMAT_STORE,
+        :R8G8B8A8_UNORM, :R16G16B16A16_SFLOAT),
+    # 16 bits from 0 to 1. Vulkan promises nothing of them; all of this is
+    # added. The GPUs of AMD, Intel, NVIDIA and Apple have it. (Storage is
+    # not: Intel's have it only from the 11th generation.)
+    _format_rows(FORMAT_LOOKUP | FORMAT_MIX | FORMAT_DRAW | FORMAT_BLEND,
+        :R16_UNORM, :R16G16_UNORM, :R16G16B16A16_UNORM),
+    # Looked up and mixed, not drawn to.
+    _format_rows(FORMAT_LOOKUP | FORMAT_MIX,
+        :R8_SNORM, :R8G8_SNORM, :B10G11R11_UFLOAT_PACK32, :E5B9G9R9_UFLOAT_PACK32),
+    _format_rows(FORMAT_LOOKUP | FORMAT_MIX | FORMAT_STORE, :R8G8B8A8_SNORM),
+    # Integers: never mixed or blended.
+    _format_rows(FORMAT_LOOKUP | FORMAT_DRAW,
+        :R8_UINT, :R8_SINT, :R8G8_UINT, :R8G8_SINT, :R16_UINT, :R16_SINT, :R16G16_UINT, :R16G16_SINT),
+    _format_rows(FORMAT_LOOKUP | FORMAT_DRAW | FORMAT_STORE,
+        :R8G8B8A8_UINT, :R8G8B8A8_SINT, :R16G16B16A16_UINT, :R16G16B16A16_SINT,
+        :R32_UINT, :R32_SINT, :R32G32_UINT, :R32G32_SINT, :R32G32B32A32_UINT, :R32G32B32A32_SINT),
+    # Single floats. Vulkan promises neither mixing nor blending of them;
+    # both are added. The GPUs of AMD, Intel and NVIDIA have both, and so
+    # have Apple's from the M3 on. The M1 and M2 blend; whether they mix is
+    # not known here (Metal has a device say so itself,
+    # `supports32BitFloatFiltering`).
+    _format_rows(FORMAT_LOOKUP | FORMAT_MIX | FORMAT_DRAW | FORMAT_BLEND | FORMAT_STORE,
+        :R32_SFLOAT, :R32G32_SFLOAT, :R32G32B32A32_SFLOAT),
+    # Depths. Vulkan promises a pass depths of `D16_UNORM`, and of one of
+    # `D32_SFLOAT` and `X8_D24_UNORM_PACK32`; here it is always `D32_SFLOAT`
+    # (added), so that depths are as precise on every device.
+    _format_rows(FORMAT_LOOKUP | FORMAT_DEPTH, :D16_UNORM, :D32_SFLOAT),
+    # Depths with a stencil, for passes made with Vulkan (added: Vulkan
+    # promises one of this and `D24_UNORM_S8_UINT`, which AMD's GPUs lack).
+    _format_rows(FORMAT_DEPTH, :D32_SFLOAT_S8_UINT))
+
+const BASELINE_FORMATS = Pair{VkFormat,UInt32}[format => uses for (format, _, uses) in BASELINE_FORMAT_ROWS]
+
+# The format of the depths of the window's own pass.
+const DEPTH_FORMAT = VK_FORMAT_D32_SFLOAT
+
+# Formats of integers: a shader reads them as integers, and nothing mixes them.
+const INTEGER_FORMAT_ROWS = _format_rows(UInt32(0),
+    (Symbol(layout, :_, kind) for kind in (:UINT, :SINT) for layout in (
+        :R8, :R8G8, :R8G8B8, :B8G8R8, :R8G8B8A8, :B8G8R8A8, :R16, :R16G16, :R16G16B16, :R16G16B16A16,
+        :R32, :R32G32, :R32G32B32, :R32G32B32A32, :R64, :R64G64, :R64G64B64, :R64G64B64A64))...,
+    :A8B8G8R8_UINT_PACK32, :A8B8G8R8_SINT_PACK32, :A2R10G10B10_UINT_PACK32, :A2R10G10B10_SINT_PACK32,
+    :A2B10G10R10_UINT_PACK32, :A2B10G10R10_SINT_PACK32)
+const INTEGER_FORMATS = VkFormat[format for (format, _, _) in INTEGER_FORMAT_ROWS]
+
+# The names of formats, for messages: the ones above, and some that an
+# application may ask for.
+const FORMAT_NAMES = Pair{VkFormat,String}[format => name for (format, name, _) in vcat(
+    BASELINE_FORMAT_ROWS, INTEGER_FORMAT_ROWS, _format_rows(UInt32(0),
+        :R8G8B8_UNORM, :R8G8B8_SRGB, :B8G8R8_UNORM, :B8G8R8_SRGB, :R8G8B8_SNORM,
+        :R16G16B16_UNORM,
+        :R16_SNORM, :R16G16_SNORM, :R16G16B16A16_SNORM, :R16G16B16_SFLOAT, :R32G32B32_SFLOAT,
+        :R5G6B5_UNORM_PACK16, :A8B8G8R8_UNORM_PACK32, :A8B8G8R8_SRGB_PACK32, :A2R10G10B10_UNORM_PACK32,
+        :X8_D24_UNORM_PACK32, :S8_UINT, :D16_UNORM_S8_UINT, :D24_UNORM_S8_UINT, :UNDEFINED))]
+
+function _format_name(format::VkFormat)
+    for (known, name) in FORMAT_NAMES
+        known == format && return name
+    end
+    return "VkFormat(" * string(Int(format)) * ")"
+end
+
+const FORMAT_FEATURE_NAMES = Pair{UInt32,String}[
+    _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) => "VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT",
+    _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) => "VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT",
+    _flags(VK_FORMAT_FEATURE_BLIT_SRC_BIT) => "VK_FORMAT_FEATURE_BLIT_SRC_BIT",
+    _flags(VK_FORMAT_FEATURE_BLIT_DST_BIT) => "VK_FORMAT_FEATURE_BLIT_DST_BIT",
+    _flags(VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) => "VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT",
+    _flags(VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) => "VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT",
+    _flags(VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) => "VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT",
+    _flags(VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) => "VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT"]
+
+# The uses in `uses`, as Julia code that gives them.
+function _format_uses_text(uses::UInt32)
+    names = String[]
+    for (bit, name) in FORMAT_FEATURE_NAMES
+        uses & bit == 0 && continue
+        push!(names, name)
+        uses &= ~bit
+    end
+    uses == 0 || push!(names, "0x" * string(uses; base = 16, pad = 8))
+    return join(names, " | ")
+end
+
+# What the window may do with `format`: nothing, if it is not among its formats.
+function _format_uses(formats::Vector{Pair{VkFormat,UInt32}}, format::VkFormat)
+    for (known, uses) in formats
+        known == format && return uses
+    end
+    return UInt32(0)
+end
+_format_uses(g::Graphics, format::VkFormat) = _format_uses(g.formats, format)
+
+# Throw unless the window may use `format` for all of `needed`: `what` is
+# what is being done, to say in the error.
+function _check_format(g::Graphics, format::VkFormat, needed::UInt32, what::String)
+    lacking = needed & ~_format_uses(g, format)
+    lacking == 0 || _format_error(format, lacking, what)
+    return
+end
+
+@noinline function _format_error(format::VkFormat, lacking::UInt32, what::String)
+    name, uses = _format_name(format), _format_uses_text(lacking)
+    throw(ArgumentError(
+        what * " needs `" * uses * "` of `" * name * "`, which is not among the formats every window has: " *
+        "not every graphics device can do it. Use a format that is (they are listed with `open_window`), or " *
+        "open the window with `device_formats = (" * name * " => " * uses * ",)`, and only a graphics " *
+        "device that can do it is used."))
+end
+
+# Throw unless what is about to draw was made for the render pass in
+# progress: for the formats of its colors and of its depths, and for one
+# sample a pixel, as the passes that `begin_pass!` begins for the window and
+# for a texture are. Vulkan does not allow another pipeline in a pass, and not
+# every driver says so. Nothing is known of a pass that the application
+# described itself, or began with Vulkan.
+function _check_pass(g::Graphics, color_format::VkFormat, depth_format::VkFormat,
+                     samples::VkSampleCountFlagBits, gui::Bool)
+    g.pass_known || return
+    (color_format == g.pass_color && depth_format == g.pass_depth && samples == VK_SAMPLE_COUNT_1_BIT) && return
+    _pass_error(g, color_format, depth_format, samples, gui)
+end
+
+@noinline function _pass_error(g::Graphics, color_format::VkFormat, depth_format::VkFormat,
+                               samples::VkSampleCountFlagBits, gui::Bool)
+    said(color, depth) = "`color_format = " * _format_name(color) * ", depth_format = " * _format_name(depth) * "`"
+    throw(ArgumentError(
+        (gui ? "`draw_gui!` was told of" : "the pipeline was made for") * " a render pass with " *
+        said(color_format, depth_format) *
+        (samples == VK_SAMPLE_COUNT_1_BIT ? "" : " and more than one sample a pixel") *
+        ", but the pass in progress has " * said(g.pass_color, g.pass_depth) * " and one sample a pixel" *
+        (g.pass_depth == VK_FORMAT_UNDEFINED ? " (a pass to a texture has no depths unless it is given `depth`)" : "") *
+        (gui ? ". Leave the keywords out: `draw_gui!` then draws for the pass in progress." :
+               ". Make the pipeline with the formats of the pass.")))
+end
+
+# Add a use of a format to those a window is to have.
+function _add_format!(formats::Vector{Pair{VkFormat,UInt32}}, format::VkFormat, uses::UInt32)
+    for i in eachindex(formats)
+        if formats[i].first == format
+            formats[i] = format => (formats[i].second | uses)
+            return
+        end
+    end
+    push!(formats, format => uses)
+    return
+end
+
+# What a device lacks of `formats`, in words; empty if nothing.
+function _formats_missing(vk, physical_device::VkPhysicalDevice, formats::Vector{Pair{VkFormat,UInt32}})
+    lacking = String[]
+    for (format, uses) in formats
+        properties = @vkout VkFormatProperties vkGetPhysicalDeviceFormatProperties(vk, physical_device, format)
+        missing_uses = uses & ~_flags(properties.optimalTilingFeatures)
+        missing_uses == 0 ||
+            push!(lacking, _format_name(format) * " for " * _format_uses_text(missing_uses))
+    end
+    return lacking
+end
+
 # The features of one version are turned on in the structure of that version.
 # Vulkan does not take the structure of a single feature next to it, so those
 # cannot be given by an application.
@@ -634,7 +853,8 @@ end
 # Returns (physical_device, queue_family_index, seen) for the best usable
 # device, where `seen` lists every device with why it will not do. The device
 # is null if none will.
-function _find_device(g::Graphics, software::Bool, extensions::Vector{String})
+function _find_device(g::Graphics, software::Bool, extensions::Vector{String},
+                      formats::Vector{Pair{VkFormat,UInt32}})
     instance, surface = g.instance, g.surface
     best, best_family, best_rank = VkPhysicalDevice(C_NULL), -1, -1
     isnull(instance) && return best, best_family, [_no_driver_reason(software)]
@@ -649,6 +869,7 @@ function _find_device(g::Graphics, software::Bool, extensions::Vector{String})
         lacking = _baseline_missing(g, physical_device)
         available = device_extension_names(g, physical_device)
         append!(lacking, filter(!in(available), extensions))
+        append!(lacking, _formats_missing(g, physical_device, formats))
         family = _pick_queue_family(g, physical_device, surface)
         family < 0 && push!(lacking, isnull(surface) ? "a graphics queue" :
                                                          "a graphics queue that can show frames in the window")
@@ -669,7 +890,8 @@ end
     error(
         "no usable Vulkan " * (software ? "software renderer" : "device") * " was found" *
         (isempty(seen) ? "." : " among: " * join(seen, "; ") * ".") *
-        "\nFrontPane needs Vulkan 1.3 with a few of its features, and the extensions that were asked for." *
+        "\nFrontPane needs Vulkan 1.3 with a few of its features and formats, and the formats and " *
+        "extensions that were asked for." *
         (!Sys.isapple() || software ? "" :
             "\nOn macOS, drawing with the GPU goes through KosmicKrisp, which comes with " *
             "FrontPane and needs Apple silicon and macOS 26 or later; it could not be loaded, " *
@@ -686,18 +908,6 @@ function _pick_surface_format(vk, physical_device::VkPhysicalDevice, surface::Vk
         end
     end
     error("the window system offers no 8-bit sRGB surface format")
-end
-
-# The window's depth format: the most precise that a pass can draw depths to
-# and that shaders can look up (a `GPUTexture` of it is the `depth` of a pass).
-# Vulkan promises both of `VK_FORMAT_D16_UNORM`, so one is always found.
-function _pick_depth_format(vk, physical_device::VkPhysicalDevice)
-    needed = _flags(VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) | _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)
-    for format in (VK_FORMAT_D32_SFLOAT, VK_FORMAT_X8_D24_UNORM_PACK32, VK_FORMAT_D16_UNORM)
-        properties = @vkout VkFormatProperties vkGetPhysicalDeviceFormatProperties(vk, physical_device, format)
-        properties.optimalTilingFeatures & needed == needed && return format
-    end
-    error("the graphics device supports no depth format")
 end
 
 # `chain` is the feature structures the application asked for; the baseline
@@ -813,6 +1023,13 @@ function _gui_pipeline!(g::Graphics, color_format::VkFormat, depth_format::VkFor
     key = (color_format, depth_format, stencil_format, samples)
     pipeline = get(g.gui_pipelines, key, VkPipeline(C_NULL))
     if isnull(pipeline)
+        # The interface is laid over what is there by its alpha.
+        _check_format(g, color_format, FORMAT_COLOR | FORMAT_BLEND,
+                      "to draw the interface to a color attachment")
+        depth_format == VK_FORMAT_UNDEFINED ||
+            _check_format(g, depth_format, FORMAT_DEPTH, "to draw the interface in a pass with depths")
+        stencil_format == VK_FORMAT_UNDEFINED ||
+            _check_format(g, stencil_format, FORMAT_DEPTH, "to draw the interface in a pass with a stencil")
         pipeline = _create_gui_pipeline(g, g.device, g.pipeline_layout, color_format, depth_format,
                                         stencil_format, samples)
         g.gui_pipelines[key] = pipeline
@@ -1317,7 +1534,8 @@ function _create_texture(w, width::Int, height::Int, index::Int32)
     usage = _flags(VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
     image, memory, view = _create_image(g, format, width, height, usage, VK_IMAGE_ASPECT_COLOR_BIT)
     _write_texture!(g, index, view)
-    return GPUTexture(image, memory, view, UInt32(index), width, height, 1, format, usage, false, g, true)
+    return GPUTexture(image, memory, view, UInt32(index), width, height, 1, format, usage, false,
+                      _format_uses(g, format), false, g, true)
 end
 
 function _transition!(vk, cmd::VkCommandBuffer, image::VkImage, from_access, to_access,
@@ -1749,6 +1967,7 @@ function _abandon_frame!(w)
     w.pending = 0
     w.in_pass = false
     w.pass_target = w.pass_depth = nothing
+    w.graphics.pass_known = false
     # The atlas upload may have been recorded in the dropped command buffer,
     # which never runs: upload it again with the next frame.
     w.texture_dirty = true

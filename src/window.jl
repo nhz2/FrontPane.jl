@@ -78,7 +78,8 @@ They are valid until the window is closed.
   window system offers only that. It is an sRGB format, so shaders write
   linear light.
 - `depth_format::VkFormat`: the format of the depth image of the window's own
-  render pass, the one [`begin_pass!`](@ref) begins.
+  render pass, the one [`begin_pass!`](@ref) begins: `VK_FORMAT_D32_SFLOAT`,
+  on every graphics device.
 """
 mutable struct Window
     # Public.
@@ -245,7 +246,8 @@ closes it for you.
   both, `headless = true, software = true`: no display and no GPU.
 
   An on-screen window is also drawn this way, with a warning, when no GPU has
-  what FrontPane needs (see "What every window has" below).
+  what FrontPane needs (see "What every window has" below) and what was
+  asked for with `device_extensions` and `device_formats`.
 - `frame_limit = nothing`: after this many frames, [`should_close`](@ref)
   turns `true`, so that the application's loop ends. A frame counts when it
   ends, with [`end_drawing!`](@ref) or [`submit_commands!`](@ref), and also
@@ -258,7 +260,9 @@ closes it for you.
   (`VK_LAYER_KHRONOS_validation`), which checks every Vulkan call, and log
   what it reports: errors with `@error "Vulkan validation"`, the rest with
   `@warn`. The layer comes with FrontPane; nothing has to be installed for it.
-  For development and tests: it makes every call slower.
+  For development and tests: it makes every call slower. It checks against a
+  device that has no more formats than every window has (see below), whatever
+  the device at hand can do.
 - `device_extensions = String[]`: extra Vulkan device extensions to enable.
   Only a graphics device that has them all is used.
 - `device_features = ()`: the Vulkan device features to enable: a feature
@@ -279,12 +283,23 @@ closes it for you.
   that Vulkan 1.2 and 1.3 made part of the core are given in
   `VkPhysicalDeviceVulkan12Features` and `VkPhysicalDeviceVulkan13Features`,
   not in the structure of the single feature.
+- `device_formats = ()`: uses of formats beyond those every window has (see
+  below), as pairs of a format and Vulkan's `VK_FORMAT_FEATURE_...` bits. Only
+  a graphics device that has them all is used, and FrontPane's functions then
+  take them:
+
+  ```julia
+  open_window(; device_formats = (
+      VK_FORMAT_D32_SFLOAT => VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT,    # depths, mixed
+      VK_FORMAT_R16_SNORM => VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+                             VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
+  ```
 - `configure_device = nothing`: a function that is called with the Vulkan
   functions of the instance (a [`VulkanFunctions`](@ref), which Vulkan's
   functions take as their first argument) and the `VkPhysicalDevice` that was
   chosen, before the device is made, and says what else to enable on it. It returns `nothing`, or a named tuple with
-  `extensions`, `features`, or both, which are added to the two keywords
-  above. This is the way to use something only where it exists:
+  any of `extensions`, `features` and `formats`, which are added to the three
+  keywords above. This is the way to use something only where it exists:
 
   ```julia
   open_window(; configure_device = (vk, physical_device) -> begin
@@ -317,6 +332,43 @@ and they are always on, so an application can count on them:
   `descriptorBindingPartiallyBound` and
   `descriptorBindingVariableDescriptorCount`.
 
+The same goes for formats. The software renderer, which tests run on, can do
+nearly everything with every format, and other devices cannot; so a format
+can be used only for what is listed here, on every device alike, and what
+works in a test works on a user's GPU. FrontPane's functions throw an
+`ArgumentError` for any other use, unless the window was opened for it with
+`device_formats`:
+
+| Formats (`VK_FORMAT_...`) | Looked up | Mixed, mipmaps | Drawn to | Blended | Storage |
+|---|---|---|---|---|---|
+| `R8_UNORM`, `R8G8_UNORM`, `R8G8B8A8_SRGB`, `B8G8R8A8_UNORM`, `B8G8R8A8_SRGB`, `A2B10G10R10_UNORM_PACK32`, `R16_UNORM`, `R16G16_UNORM`, `R16G16B16A16_UNORM`, `R16_SFLOAT`, `R16G16_SFLOAT` | yes | yes | yes | yes | |
+| `R8G8B8A8_UNORM`, `R16G16B16A16_SFLOAT`, `R32_SFLOAT`, `R32G32_SFLOAT`, `R32G32B32A32_SFLOAT` | yes | yes | yes | yes | yes |
+| `R8_SNORM`, `R8G8_SNORM`, `B10G11R11_UFLOAT_PACK32`, `E5B9G9R9_UFLOAT_PACK32` | yes | yes (no mipmaps) | | | |
+| `R8G8B8A8_SNORM` | yes | yes (no mipmaps) | | | yes |
+| `R8_UINT`, `R8G8_UINT`, `R16_UINT`, `R16G16_UINT`, and their `_SINT` | yes | | yes | | |
+| `R8G8B8A8_UINT`, `R16G16B16A16_UINT`, `R32_UINT`, `R32G32_UINT`, `R32G32B32A32_UINT`, and their `_SINT` | yes | | yes | | yes |
+| `D32_SFLOAT` (`window.depth_format`), `D16_UNORM` | yes | | as depths | | |
+| `D32_SFLOAT_S8_UINT` | | | as depths and stencil | | |
+
+"Mixed" is a lookup with a sampler that mixes texels, such as
+`SAMPLER_LINEAR`; a format that is not can be looked up with
+`SAMPLER_NEAREST` or `texelFetch`, and depths compared with `SAMPLER_SHADOW`.
+These are what Vulkan requires of every device, and a few things more that
+the drivers of desktop GPUs have: the depths of a pass in `D32_SFLOAT` and in
+`D32_SFLOAT_S8_UINT`; mixing the texels of, and blending into, `R32_SFLOAT`,
+`R32G32_SFLOAT` and `R32G32B32A32_SFLOAT`; and all that is listed of
+`R16_UNORM`, `R16G16_UNORM` and `R16G16B16A16_UNORM`.
+
+What is made with Vulkan itself is held to the same with `validation = true`:
+the validation layer is told that the device can do no more with a format
+than this window has, so it reports an image, a view, a pipeline or a
+descriptor set of your own that goes beyond it, on every device. So is
+whoever asks the device through the window (`vkGetPhysicalDeviceFormatProperties`
+and the like) once it is open; `configure_device` still sees the device as
+it is. One thing nobody checks: a shader of your own that looks a texture up
+in the window's array with a sampler that mixes texels. Keep to the table
+there.
+
 The defaults of `headless`, `software`, `validation` and `frame_limit` can be
 changed for a scope, with [`FrontPane.HEADLESS`](@ref),
 [`FrontPane.SOFTWARE`](@ref), [`FrontPane.VALIDATION`](@ref) and
@@ -333,6 +385,7 @@ function open_window(; title::String = "FrontPane",
                      validation::Bool = VALIDATION[],
                      device_extensions::AbstractVector{String} = String[],
                      device_features = (),
+                     device_formats = (),
                      configure_device::F = nothing,
                      instance_extensions::AbstractVector{String} = String[],
                      vulkan_version::VersionNumber = v"1.3") where {F}
@@ -346,13 +399,33 @@ function open_window(; title::String = "FrontPane",
     basic = Ref(_vk_zero(VkPhysicalDeviceFeatures))
     chain = _VkLink[]
     _add_features!(basic, chain, device_features)
+    formats = copy(BASELINE_FORMATS)
+    _add_formats!(formats, device_formats)
     version = max(_vk_version(1, 3), _vk_version(vulkan_version.major, vulkan_version.minor))
     return _open_window(String(title), width, height, maximized, headless, software, frames_left,
                         convert(RGBA{Float32}, background), font, validation,
                         String[String(extension) for extension in device_extensions],
-                        basic, chain, configure_device,
+                        basic, chain, formats, configure_device,
                         String[String(extension) for extension in instance_extensions], version)
 end
+
+# The uses of formats an application asks for, added to those a window is to have.
+_add_formats!(formats, requests::Union{Tuple,AbstractVector}) =
+    foreach(request -> _add_formats!(formats, request), requests)
+function _add_formats!(formats, request::Pair{<:Integer,<:Integer})
+    format, uses = request
+    0 <= format <= typemax(UInt32) || throw(ArgumentError("$format is not a format, a `VK_FORMAT_...`"))
+    # The window's formats are kept in the 32 bits of a `VkFormatFeatureFlags`.
+    0 <= uses <= typemax(UInt32) || throw(ArgumentError(
+        "the uses of a device format are Vulkan's `VK_FORMAT_FEATURE_...` bits; `VK_FORMAT_FEATURE_2_...` " *
+        "bits that are not among them (0x" * string(uses; base = 16) * " has some) are not taken: ask " *
+        "the device for those in `configure_device`"))
+    _add_format!(formats, VkFormat(format), _flags(uses))
+    return nothing
+end
+_add_formats!(formats, request) = throw(ArgumentError(
+    "device formats are pairs of a format and what it is used for, such as " *
+    "`VK_FORMAT_R16_SNORM => VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT`, not a `$(typeof(request))`"))
 
 # Sort the feature structures an application gives: the one of Vulkan 1.0
 # goes to `basic`, the others to `chain`, to be chained to the device's.
@@ -364,11 +437,12 @@ _add_features!(basic, chain, feature) = throw(ArgumentError(
     "`VkPhysicalDeviceVulkan12Features` or `VkPhysicalDeviceFeatures`, not a `$(typeof(feature))`"))
 
 # What `configure_device` returned.
-_add_request!(extensions, basic, chain, ::Nothing) = nothing
-function _add_request!(extensions, basic, chain, request::NamedTuple)
-    all(in((:extensions, :features)), keys(request)) || throw(ArgumentError(
-        "`configure_device` returns `nothing` or a named tuple with `extensions` and `features`, " *
+_add_request!(extensions, basic, chain, formats, ::Nothing) = nothing
+function _add_request!(extensions, basic, chain, formats, request::NamedTuple)
+    all(in((:extensions, :features, :formats)), keys(request)) || throw(ArgumentError(
+        "`configure_device` returns `nothing` or a named tuple with `extensions`, `features` and `formats`, " *
         "not one with $(keys(request))"))
+    haskey(request, :formats) && _add_formats!(formats, request.formats)
     if haskey(request, :extensions)
         for extension in request.extensions
             String(extension) in extensions || push!(extensions, String(extension))
@@ -406,7 +480,7 @@ function _open_window(title::String, width::Int, height::Int, maximized::Bool, h
                       frames_left::Int,
                       background::RGBA{Float32}, font::Font, validation::Bool,
                       device_extensions::Vector{String}, basic::Base.RefValue{VkPhysicalDeviceFeatures},
-                      chain::Vector{_VkLink}, configure_device::F,
+                      chain::Vector{_VkLink}, formats::Vector{Pair{VkFormat,UInt32}}, configure_device::F,
                       instance_extensions::Vector{String}, version::UInt32) where {F}
     platform = headless ? nothing : _platform()
     inbox = Inbox(width, height, headless)
@@ -431,7 +505,7 @@ function _open_window(title::String, width::Int, height::Int, maximized::Bool, h
                                         vk = graphics.vk::VulkanFunctions).surface
             pushfirst!(device_extensions, "VK_KHR_swapchain")
         end
-        physical_device, family, seen = _find_device(graphics, software, device_extensions)
+        physical_device, family, seen = _find_device(graphics, software, device_extensions, formats)
         if isnull(physical_device) && swapchain
             # No GPU will do. Start over with the software renderer.
             _warn_software_fallback(seen)
@@ -440,13 +514,21 @@ function _open_window(title::String, width::Int, height::Int, maximized::Bool, h
             software = true
             filter!(!=("VK_KHR_swapchain"), device_extensions)
             _create_instance!(graphics, title, instance_extensions, validation, software, version)
-            physical_device, family, seen = _find_device(graphics, software, device_extensions)
+            physical_device, family, seen = _find_device(graphics, software, device_extensions, formats)
         end
         isnull(physical_device) && _no_device_error(software, seen)
         offscreen = isnull(graphics.surface)
         graphics.physical_device = physical_device
-        configure_device === nothing ||
-            _add_request!(device_extensions, basic, chain, configure_device(graphics.vk::VulkanFunctions, physical_device))
+        if configure_device !== nothing
+            _add_request!(device_extensions, basic, chain, formats,
+                          configure_device(graphics.vk::VulkanFunctions, physical_device))
+            lacking = _formats_missing(graphics, physical_device, formats)
+            isempty(lacking) || throw(ArgumentError(
+                "`configure_device` asked for formats that the graphics device does not have: " * join(lacking, ", ")))
+        end
+        graphics.formats = formats
+        # Under the validation layer, a device with no more than that (see layers.jl).
+        _limit_layer_formats!(getfield(graphics.instance, :handle), formats)
         # Drivers that implement Vulkan on top of another API (on macOS, over
         # Metal) require this extension to be enabled when they offer it.
         if "VK_KHR_portability_subset" in device_extension_names(graphics, physical_device) &&
@@ -461,7 +543,7 @@ function _open_window(title::String, width::Int, height::Int, maximized::Bool, h
         # A headless one is too, so that it is drawn as most windows are.
         color_format = !offscreen ? _pick_surface_format(graphics, physical_device, graphics.surface) :
                        VK_FORMAT_B8G8R8A8_SRGB
-        depth_format = _pick_depth_format(graphics, physical_device)
+        depth_format = DEPTH_FORMAT
         _create_gui_objects!(graphics, family, color_format, depth_format)
         properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(graphics, physical_device)
 
@@ -1647,6 +1729,7 @@ function draw_texture!(window::Window, texture::Union{GPUTexture,TextureSlot}, r
     texture.open || throw(ArgumentError("the texture is closed"))
     texture.graphics === window.graphics || throw(ArgumentError("the texture belongs to another window"))
     index = _sampler_index(window, sampler)
+    _check_drawn_texture(window, texture, sampler)
     (rect.width > 0 && rect.height > 0) || return
     # Every texture has its alpha multiplied into its colors.
     _reserve_batch!(window, 6; texture = Int32(texture.index), sampler = index,
@@ -1661,6 +1744,29 @@ function draw_texture!(window::Window, texture::Union{GPUTexture,TextureSlot}, r
     push!(window.vertices, a, b, c, a, c, d)
     return
 end
+
+# The interface's shader looks a texture up as colors, with the sampler it is
+# given: throw if that cannot be done with the texture's format on every
+# device. A view or a sampler made with Vulkan is not known here.
+_check_drawn_texture(window::Window, texture::TextureSlot, sampler) = nothing
+# What the window may do with the texture's format was looked up when the
+# texture was made, so this is a few comparisons for every texture drawn.
+function _check_drawn_texture(window::Window, texture::GPUTexture, sampler)
+    texture.integers && throw(ArgumentError(
+        "the interface draws textures of colors and of numbers that are not integers; this one is of `" *
+        _format_name(texture.format) * "`. Draw it with a pipeline of your own"))
+    sampler isa Integer || return
+    sampler == SAMPLER_SHADOW && throw(ArgumentError(
+        "`SAMPLER_SHADOW` compares depths, in a shader of your own (`sampler2DShadow`); the interface " *
+        "looks a texture up, with a sampler such as `SAMPLER_NEAREST`"))
+    (texture.uses & FORMAT_MIX != 0 || !_sampler_mixes(sampler)) && return
+    _format_error(texture.format, FORMAT_MIX,
+        "to draw the texture with a sampler that mixes texels (`SAMPLER_NEAREST` does not)")
+end
+
+# Whether one of the window's own samplers mixes texels.
+_sampler_mixes(index::Integer) = index in (SAMPLER_LINEAR, SAMPLER_ANISOTROPIC,
+                                           SAMPLER_LINEAR_REPEAT, SAMPLER_ANISOTROPIC_REPEAT)
 
 # The index of a sampler in the window's array of samplers.
 function _sampler_index(window::Window, slot::SamplerSlot)
@@ -1877,6 +1983,7 @@ function begin_commands!(window::Window)
     target = window.target::Target
     window.in_pass = false
     window.pass_target = window.pass_depth = nothing
+    window.graphics.pass_known = false
     window.pending = window.frame_serial += 1
     return Commands(window, window.frames[window.frame_index].command_buffer,
                  target.color_images[index + 1], target.color_views[index + 1],
@@ -1943,12 +2050,17 @@ begin_pass!(commands, @vkstruct VkRenderingInfo(
 The viewport and the scissor are not set for you in the third form. Pipelines that
 draw in the pass must have been made for the formats of its attachments and
 their samples per pixel; see the keywords of [`GPUPipeline`](@ref) and
-[`draw_gui!`](@ref).
+[`draw_gui!`](@ref). In the first two forms, [`draw_pipeline!`](@ref) and
+`draw_gui!` throw an `ArgumentError` for a pipeline that was not: one made
+for a pass with depths, say, in a pass to a texture without `depth`. In the
+third the formats are yours to get right.
 """
 function begin_pass!(commands::Commands)
     _check_no_pass(commands)
-    _begin_pass!(commands.window, commands.command_buffer, commands.image_index)
-    commands.window.in_pass = true
+    window = commands.window
+    _begin_pass!(window, commands.command_buffer, commands.image_index)
+    window.in_pass = true
+    _pass_formats!(window.graphics, window.color_format, window.depth_format)
     return nothing
 end
 
@@ -2003,7 +2115,14 @@ function begin_pass!(commands::Commands, texture::GPUTexture; depth::Union{Nothi
     window.pass_target = texture
     window.pass_depth = depth
     window.in_pass = true
+    _pass_formats!(window.graphics, texture.format, depth === nothing ? VK_FORMAT_UNDEFINED : depth.format)
     return nothing
+end
+
+# The formats of the pass that begins: see `_check_pass`.
+function _pass_formats!(g::Graphics, color_format::VkFormat, depth_format::VkFormat)
+    g.pass_known, g.pass_color, g.pass_depth = true, color_format, depth_format
+    return
 end
 
 const _DEPTH_STAGES = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
@@ -2037,6 +2156,7 @@ function _end_pass!(window::Window, cmd::VkCommandBuffer)
     end
     window.pass_target = window.pass_depth = nothing
     window.in_pass = false
+    window.graphics.pass_known = false
     return
 end
 
@@ -2063,18 +2183,22 @@ function end_pass!(commands::Commands)
 end
 
 """
-    draw_gui!(commands; color_format = window.color_format, depth_format = window.depth_format,
-              stencil_format = VK_FORMAT_UNDEFINED, samples = VK_SAMPLE_COUNT_1_BIT)
+    draw_gui!(commands; color_format, depth_format, stencil_format = VK_FORMAT_UNDEFINED,
+              samples = VK_SAMPLE_COUNT_1_BIT)
 
 Record the interface (everything drawn since [`begin_drawing!`](@ref) with
 widgets, text, images and triangles) into the render pass that is in progress
 on the frame's command buffer. It goes over what the pass has drawn so far,
 and under what it draws afterwards.
 
-The keywords describe the render pass, and their defaults are the window's
-own. In a render pass of your own, give the formats of its color attachment
-and of its depth and stencil attachments, `VK_FORMAT_UNDEFINED` for one it
-does not have, and the samples per pixel. The pass must have one color
+The keywords describe the render pass. In one that [`begin_pass!`](@ref)
+began for the window or for a texture they are not needed: the formats are
+those of the pass, with no depths in a pass to a texture that was given
+none, and saying others is an `ArgumentError`. In a render pass that you
+described yourself, with a `VkRenderingInfo` or with Vulkan, give the formats
+of its color attachment and of its depth and stencil attachments,
+`VK_FORMAT_UNDEFINED` for one it does not have, and the samples per pixel;
+their defaults are then the window's own. The pass must have one color
 attachment. The interface neither reads nor writes depth. It writes colors in
 linear light, with alpha multiplied in, so the color attachment should have
 an sRGB format, like `window.color_format`, or a floating-point one that a
@@ -2087,16 +2211,22 @@ The pipeline, the viewport, the scissor and the push constants of the command
 buffer are not what they were afterwards. Drawing the interface more than
 once in a frame is fine.
 """
-function draw_gui!(commands::Commands; color_format::VkFormat = commands.window.color_format,
-                   depth_format::VkFormat = commands.window.depth_format,
+function draw_gui!(commands::Commands; color_format::VkFormat = _pass_color(commands.window),
+                   depth_format::VkFormat = _pass_depth(commands.window),
                    stencil_format::VkFormat = VK_FORMAT_UNDEFINED,
                    samples::VkSampleCountFlagBits = VK_SAMPLE_COUNT_1_BIT)
     _check_frame(commands)
     window = commands.window
+    _check_pass(window.graphics, color_format, depth_format, samples, true)
     pipeline = _gui_pipeline!(window.graphics, color_format, depth_format, stencil_format, samples)
     _record_gui!(window, window.frames[window.frame_index], pipeline)
     return nothing
 end
+
+# The formats of the pass in progress where they are known, and the window's
+# own otherwise: what `draw_gui!` draws for unless told.
+_pass_color(window::Window) = window.graphics.pass_known ? window.graphics.pass_color : window.color_format
+_pass_depth(window::Window) = window.graphics.pass_known ? window.graphics.pass_depth : window.depth_format
 
 """
     submit_commands!(commands)

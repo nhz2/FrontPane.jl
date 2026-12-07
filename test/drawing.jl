@@ -755,6 +755,157 @@ struct ScaledConstants
     integers::UInt32
 end
 
+# The software renderer can do nearly everything with every format, and other
+# devices cannot: so a window takes a format only for what every device can do
+# with it, whatever the device at hand can.
+@testset "the formats every window has" begin
+    window = headless(size = (20, 10))
+    g = window.graphics
+    mixed, blended = VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT
+    @test window.depth_format == VK_FORMAT_D32_SFLOAT
+    @test g.formats == FrontPane.BASELINE_FORMATS
+    @test allunique(first.(FrontPane.BASELINE_FORMATS))
+    @test isempty(FrontPane._formats_missing(window, window.physical_device, FrontPane.BASELINE_FORMATS))
+    # The device can do more than the window takes: that is the point. Under
+    # the validation layer it is asked through the layer, which is told no
+    # more than the window takes (see validation.jl).
+    properties = FrontPane.@vkout VkFormatProperties vkGetPhysicalDeviceFormatProperties(
+        window, window.physical_device, VK_FORMAT_D32_SFLOAT)
+    @test (properties.optimalTilingFeatures & mixed != 0) == !VALIDATION
+    @test FrontPane._format_uses(g, VK_FORMAT_D32_SFLOAT) & mixed == 0
+    @test FrontPane._format_uses(g, VK_FORMAT_R32_SFLOAT) & (mixed | blended) == mixed | blended
+
+    # A picture has mipmaps unless told otherwise; numbers have none unless asked for,
+    # whatever their format. Floats, half and single, are mixed, and can have them; integers cannot.
+    floats = GPUTexture(window, Float32[1 2; 3 4]; mipmaps = true)
+    @test floats.format == VK_FORMAT_R32_SFLOAT && floats.levels == 2
+    @test GPUTexture(window, Float32[1 2; 3 4]).levels == 1
+    @test GPUTexture(window, Float16[1 2; 3 4]).levels == 1
+    @test GPUTexture(window, Float16[1 2; 3 4]; mipmaps = true).levels == 2
+    @test GPUTexture(window, fill(RGB{Float32}(1, 0, 0), 2, 2); format = VK_FORMAT_R32G32B32A32_SFLOAT).levels == 2
+    @test GPUTexture(window, fill(UInt32(0), 4, 4); format = VK_FORMAT_A2B10G10R10_UNORM_PACK32).levels == 1
+    @test GPUTexture(window, UInt8[1 2; 3 4]).levels == 1
+    @test_throws "VK_FORMAT_R8_UINT" GPUTexture(window, UInt8[1 2; 3 4]; mipmaps = true)
+    # 16 bits from 0 to 1, which Vulkan does not promise, and every desktop GPU has.
+    sixteens = GPUTexture(window, Colors.N0f16[0 1; 1 0]; mipmaps = true)
+    @test sixteens.format == VK_FORMAT_R16_UNORM && sixteens.levels == 2
+    @test GPUTexture(window, 4, 4; format = VK_FORMAT_R16G16B16A16_UNORM) isa GPUTexture
+    @test_throws "VK_FORMAT_R16_SNORM" GPUTexture(window, 4, 4; format = VK_FORMAT_R16_SNORM)
+    @test_throws "VK_FORMAT_R16_SNORM => VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT" GPUTexture(
+        window, Int16[0 1; 1 0]; format = VK_FORMAT_R16_SNORM)
+    # Mixed, but with no smaller copies: nothing is promised to be drawn to it.
+    @test GPUTexture(window, Int8[0 127; -127 0]; format = VK_FORMAT_R8_SNORM).levels == 1
+    @test_throws "VK_FORMAT_FEATURE_BLIT_DST_BIT" GPUTexture(window, Int8[0 127; -127 0]; format = VK_FORMAT_R8_SNORM,
+                                                            mipmaps = true)
+    @test_throws "VK_FORMAT_X8_D24_UNORM_PACK32" GPUTexture(window, 4, 4; format = VK_FORMAT_X8_D24_UNORM_PACK32)
+    @test_throws "VK_FORMAT_R8G8B8_UNORM" GPUTexture(window, 4, 4; format = VK_FORMAT_R8G8B8_UNORM)
+    @test_throws "VkFormat(1) => VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT" GPUTexture(
+        window, 4, 4; format = VK_FORMAT_R4G4_UNORM_PACK8)
+    # Uses that it does not promise of a format.
+    @test_throws "VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT" GPUTexture(window, 4, 4; format = VK_FORMAT_R16_SFLOAT,
+                                                                 usage = VK_IMAGE_USAGE_STORAGE_BIT)
+    @test_throws "VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT" GPUTexture(window, 4, 4; format = VK_FORMAT_R16_UNORM,
+                                                                 usage = VK_IMAGE_USAGE_STORAGE_BIT)
+    @test_throws "VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT" GPUTexture(
+        window, 4, 4; format = VK_FORMAT_B10G11R11_UFLOAT_PACK32)
+    @test GPUTexture(window, 4, 4; format = VK_FORMAT_R32G32B32A32_SFLOAT, usage = VK_IMAGE_USAGE_STORAGE_BIT |
+                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) isa GPUTexture
+    @test_throws "make the image with Vulkan" GPUTexture(window, 4, 4; usage = VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT)
+
+    # Pipelines: single floats are drawn to and blended into; integers are drawn to.
+    target = GPUTexture(window, 4, 4; format = VK_FORMAT_R32G32B32A32_SFLOAT)
+    @test GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; blend = true, color_format = target.format,
+                      depth_format = VK_FORMAT_UNDEFINED) isa GPUPipeline
+    @test GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; depth = false,
+                      color_format = VK_FORMAT_R8G8B8A8_UINT, depth_format = VK_FORMAT_UNDEFINED) isa GPUPipeline
+    @test_throws "VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT" GPUPipeline(
+        window, PICTURE_VERTEX, PICTURE_FRAGMENT; blend = true, color_format = VK_FORMAT_R8G8B8A8_UINT,
+        depth_format = VK_FORMAT_UNDEFINED)
+    @test_throws "VK_FORMAT_D24_UNORM_S8_UINT" GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT;
+                                                           depth_format = VK_FORMAT_D24_UNORM_S8_UINT)
+    @test_throws ArgumentError GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT;
+                                           color_format = VK_FORMAT_B10G11R11_UFLOAT_PACK32)
+
+    # The interface: it mixes texels unless told not to, blends, and reads colors.
+    ids = GPUTexture(window, UInt8[1 2; 3 4])
+    depths = GPUTexture(window, 4, 4; format = window.depth_format)
+    begin_drawing!(window)
+    rect = PixelRect(0, 0, 4, 4)
+    @test_throws "SAMPLER_NEAREST" draw_texture!(window, depths, rect)
+    @test_throws "VK_FORMAT_D32_SFLOAT => VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT" draw_texture!(
+        window, depths, rect; sampler = SAMPLER_ANISOTROPIC_REPEAT)
+    @test_throws "VK_FORMAT_R8_UINT" draw_texture!(window, ids, rect; sampler = SAMPLER_NEAREST)
+    @test_throws "sampler2DShadow" draw_texture!(window, depths, rect; sampler = SAMPLER_SHADOW)
+    draw_texture!(window, floats, rect)
+    draw_texture!(window, depths, PixelRect(4, 0, 4, 4); sampler = SAMPLER_NEAREST_REPEAT)
+    commands = begin_commands!(window)
+    whole = GPUTexture(window, 4, 4; format = VK_FORMAT_R8G8B8A8_UINT)
+    begin_pass!(commands, whole; background = nothing)
+    @test_throws "VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT" draw_gui!(commands)      # nothing blends into integers
+    end_pass!(commands)
+    begin_pass!(commands, target)
+    draw_gui!(commands)                             # into single floats
+    end_pass!(commands)
+    begin_pass!(commands)
+    draw_gui!(commands)
+    submit_commands!(commands)
+    shown = screenshot(window)
+    @test all(==(RGBA{N0f8}(1, 0, 0, 1)), shown[1:4, 1:8])     # 1 and more, and depths of 1, in red
+    close(window)
+
+    # A window opened for more takes it, on a device that has it.
+    window = headless(size = (20, 10), device_formats = (
+        VK_FORMAT_D32_SFLOAT => VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT,
+        VK_FORMAT_R16_SNORM => VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
+                               VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT,
+        VK_FORMAT_B10G11R11_UFLOAT_PACK32 => VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+                                             VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT))
+    @test length(window.graphics.formats) == length(FrontPane.BASELINE_FORMATS) + 1
+    depths = GPUTexture(window, 4, 4; format = window.depth_format)
+    signed = GPUTexture(window, Int16[0 1; 1 0]; format = VK_FORMAT_R16_SNORM, mipmaps = true)
+    @test signed.format == VK_FORMAT_R16_SNORM && signed.levels == 2
+    @test_throws ArgumentError GPUTexture(window, fill((Int16(1), Int16(0)), 2, 2); format = VK_FORMAT_R16G16_SNORM)    # not asked for
+    @test GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; blend = true,
+                      color_format = VK_FORMAT_B10G11R11_UFLOAT_PACK32, depth_format = VK_FORMAT_UNDEFINED) isa GPUPipeline
+    begin_drawing!(window)
+    draw_texture!(window, depths, PixelRect(0, 0, 20, 10))      # with a sampler that mixes
+    end_drawing!(window)
+    @test all(==(RGBA{N0f8}(1, 0, 0, 1)), screenshot(window))
+    close(window)
+
+    # Where a device is asked what it has, a format can be used only there.
+    seen = Ref(false)
+    window = headless(size = (20, 10), configure_device = (vk, physical_device) -> begin
+        properties = FrontPane.@vkout VkFormatProperties vkGetPhysicalDeviceFormatProperties(
+            vk, physical_device, VK_FORMAT_R16_SNORM)
+        seen[] = true
+        properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT == 0 && return nothing
+        (formats = (VK_FORMAT_R16_SNORM => VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT,),)
+    end)
+    @test seen[] && GPUTexture(window, Int16[0 1; 1 0]; format = VK_FORMAT_R16_SNORM).levels == 1
+    @test_throws "VK_FORMAT_R16_SNORM" GPUTexture(window, Int16[0 1; 1 0]; format = VK_FORMAT_R16_SNORM,
+                                                 mipmaps = true)       # asked for being looked up only
+    close(window)
+
+    # No device has it: none is used, and with nothing to fall back on that is an error.
+    @test_throws "VK_FORMAT_R8G8B8_UNORM for VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT" headless(
+        device_formats = (VK_FORMAT_R8G8B8_UNORM => VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT,))
+    @test_throws "does not have" headless(configure_device = (vk, physical_device) ->
+        (formats = [VK_FORMAT_R8G8B8_UNORM => VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT],))
+    @test_throws "pairs of a format" headless(device_formats = (VK_FORMAT_R16_UNORM,))
+    # A use is one of the 32 bits of a `VkFormatFeatureFlags`: the later ones are not taken, with an error that says so.
+    @test_throws "`VK_FORMAT_FEATURE_2_...` bits" headless(
+        device_formats = (VK_FORMAT_D32_SFLOAT => VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_DEPTH_COMPARISON_BIT,))
+    @test_throws "`VK_FORMAT_FEATURE_2_...` bits" headless(configure_device = (vk, physical_device) ->
+        (formats = (VK_FORMAT_D32_SFLOAT => VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_DEPTH_COMPARISON_BIT,),))
+    @test_throws "is not a format" headless(device_formats = (-1 => VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT,))
+    # The same bit by its later name is taken.
+    window = headless(device_formats = (VK_FORMAT_D32_SFLOAT => VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_BIT,))
+    @test FrontPane._format_uses(window.graphics, VK_FORMAT_D32_SFLOAT) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT != 0
+    close(window)
+    @test_throws "`formats`" headless(configure_device = (vk, physical_device) -> (format = 1,))
+end
+
 @testset "textures of numbers, and of other formats" begin
     window = headless(size = (20, 10))
     pipeline = GPUPipeline(window, PICTURE_VERTEX, SCALED_FRAGMENT; depth = false)
@@ -773,7 +924,7 @@ end
 
     # One channel of half floats, read as (r, 0, 0, 1), bit for bit.
     heights = GPUTexture(window, Float16[0 1; 1 4])
-    @test heights.format == VK_FORMAT_R16_SFLOAT && !is_srgb(heights) && heights.levels == 2
+    @test heights.format == VK_FORMAT_R16_SFLOAT && !is_srgb(heights) && heights.levels == 1
     @test quartered(shot(heights), black, red, red, red)
     # 4 is not clamped: a quarter of it is 1.
     @test quartered(shot(heights; scale = 0.25), black, RGBA{N0f8}(0.537, 0, 0, 1), RGBA{N0f8}(0.537, 0, 0, 1), red)
@@ -818,11 +969,11 @@ end
     @test_throws ArgumentError GPUTexture(window, fill(RGB(1, 0, 0), 2, 2); format = VK_FORMAT_R16_SFLOAT)
 
     # A texture made with nothing in it, for a use of one's own, holds what is written to it.
-    stored = GPUTexture(window, 2, 2; format = VK_FORMAT_R16_SFLOAT, usage = VK_IMAGE_USAGE_STORAGE_BIT)
-    @test stored.format == VK_FORMAT_R16_SFLOAT && stored.usage & VK_IMAGE_USAGE_STORAGE_BIT != 0
+    stored = GPUTexture(window, 2, 2; format = VK_FORMAT_R32_SFLOAT, usage = VK_IMAGE_USAGE_STORAGE_BIT)
+    @test stored.format == VK_FORMAT_R32_SFLOAT && stored.usage & VK_IMAGE_USAGE_STORAGE_BIT != 0
     @test stored.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT == 0
     @test all(==(black), shot(stored))                                  # nothing there: zeros
-    write_texture!(stored, Float16[0 1; 1 1])
+    write_texture!(stored, Float32[0 1; 1 1])
     @test quartered(shot(stored), black, red, red, red)
 
     # An image view of one's own, given an index; closing it frees the index
@@ -1200,6 +1351,93 @@ end
     @test GPUTexture(window, 1, 1).index == 4                           # the index is given out again
     close(window)
     @test !isopen(target)
+end
+
+# A pipeline draws only in a render pass of the formats it was made for, and
+# not every driver, nor the validation layer, says so of one that was not.
+# `begin_pass!` knows the formats of the passes it begins for the window and
+# for a texture, so what draws in them is checked.
+@testset "what draws in a pass was made for it" begin
+    window = headless(size = (20, 10))
+    red, blue = RGBA{N0f8}(1, 0, 0, 1), RGBA{N0f8}(0, 0, 1, 1)
+    reds = GPUTexture(window, fill(red, 2, 2); mipmaps = false)
+    target = GPUTexture(window, 20, 10)
+    depths = GPUTexture(window, 20, 10; format = window.depth_format)
+    lights = GPUTexture(window, 20, 10; format = VK_FORMAT_R16G16B16A16_SFLOAT)
+    constants = PictureConstants(reds.index, 0, 0.5)
+    make(; kwargs...) = GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; kwargs...)
+    with_depths, without = make(), make(depth_format = VK_FORMAT_UNDEFINED)
+    for_lights = make(color_format = lights.format, depth_format = VK_FORMAT_UNDEFINED)
+    four = make(samples = VK_SAMPLE_COUNT_4_BIT)
+    draw(commands, pipeline) = draw_pipeline!(commands.command_buffer, pipeline, constants; vertices = 3)
+    g = window.graphics
+    @test !g.pass_known
+
+    begin_drawing!(window)
+    draw_texture!(window, reds, PixelRect(0, 0, 20, 10))
+    commands = begin_commands!(window)
+    # Before any pass, and between passes, nothing is known.
+    @test !g.pass_known
+    # A pass to a texture has no depths unless it is given them.
+    begin_pass!(commands, target)
+    @test g.pass_known && g.pass_color == target.format && g.pass_depth == VK_FORMAT_UNDEFINED
+    @test_throws "a pass to a texture has no depths unless it is given `depth`" draw(commands, with_depths)
+    @test_throws "depth_format = VK_FORMAT_D32_SFLOAT" draw(commands, with_depths)
+    @test_throws "the pipeline was made for" draw(commands, for_lights)
+    draw(commands, without)
+    @test_throws "`draw_gui!` was told of" draw_gui!(commands; depth_format = window.depth_format)
+    @test_throws ArgumentError draw_gui!(commands; samples = VK_SAMPLE_COUNT_4_BIT)
+    draw_gui!(commands)                             # for the pass in progress
+    draw_gui!(commands; color_format = target.format, depth_format = VK_FORMAT_UNDEFINED)       # said, and right
+    end_pass!(commands)
+    @test !g.pass_known
+    # With depths.
+    begin_pass!(commands, target; depth = depths)
+    @test g.pass_depth == depths.format
+    @test_throws "the pipeline was made for" draw(commands, without)
+    @test_throws "more than one sample a pixel" draw(commands, four)
+    draw(commands, with_depths)
+    draw_gui!(commands)
+    end_pass!(commands)
+    # Of another format.
+    begin_pass!(commands, lights)
+    @test_throws "color_format = VK_FORMAT_R16G16B16A16_SFLOAT" draw(commands, without)
+    draw(commands, for_lights)
+    draw_gui!(commands)
+    end_pass!(commands)
+    # The window's own.
+    begin_pass!(commands)
+    @test g.pass_color == window.color_format && g.pass_depth == window.depth_format
+    @test_throws "the pipeline was made for" draw(commands, without)
+    @test_throws "`draw_gui!` was told of" draw_gui!(commands; depth_format = VK_FORMAT_UNDEFINED)
+    draw(commands, with_depths)
+    draw_gui!(commands)
+    submit_commands!(commands)
+    @test !g.pass_known
+    @test all(==(red), screenshot(window))
+
+    # A pass that the application describes is its own to get right: nothing is known of it.
+    begin_drawing!(window)
+    commands = begin_commands!(window)
+    begin_pass!(commands, @vkstruct VkRenderingInfo(
+        renderArea = VkRect2D(VkOffset2D(0, 0), VkExtent2D(commands.width, commands.height)), layerCount = 1,
+        pColorAttachments = VkRenderingAttachmentInfo(imageView = commands.view,
+            imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, clearValue = clear_value(0, 0, 1))))
+    @test !g.pass_known
+    draw_gui!(commands; depth_format = VK_FORMAT_UNDEFINED)
+    submit_commands!(commands)
+    @test all(==(blue), screenshot(window))
+
+    # A frame that is given up leaves no pass behind.
+    begin_drawing!(window)
+    commands = begin_commands!(window)
+    begin_pass!(commands, target)
+    @test g.pass_known
+    begin_drawing!(window)
+    @test !g.pass_known
+    end_drawing!(window)
+    close(window)
 end
 
 @testset "scene helpers" begin

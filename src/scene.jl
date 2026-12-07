@@ -112,7 +112,7 @@ end
 """
     GPUTexture(window, image::AbstractMatrix{<:Colorant}; format, srgb = true, premultiplied = false,
                mipmaps = true) -> GPUTexture
-    GPUTexture(window, data::AbstractMatrix; format, mipmaps) -> GPUTexture
+    GPUTexture(window, data::AbstractMatrix; format, mipmaps = false) -> GPUTexture
     GPUTexture(window, width, height; format = window.color_format, usage) -> GPUTexture
 
 A picture on the GPU that shaders can look up: an image that the window makes
@@ -160,7 +160,8 @@ picture is stored so.
     channel as they are.
   - `VK_FORMAT_R16G16B16A16_SFLOAT` or `VK_FORMAT_R32G32B32A32_SFLOAT`:
     half or single precision floats in linear light, not clamped to 1, for
-    colors brighter than white, such as an environment map.
+    colors brighter than white, such as an environment map. Half floats
+    take half the memory.
 - `srgb = true`: `image` holds sRGB-encoded colors, as `Colors.jl` colors are,
   and they are decoded to linear light. With `false` the numbers in it are
   taken as they are, for pictures that hold something else, such as
@@ -201,14 +202,28 @@ uint id = texelFetch(usampler2D(uimages[constants.ids], samplers[0]), ivec2(x, y
 
 # From a matrix of either
 
-`mipmaps = true` makes smaller copies of the picture, which a sampler that
-mixes texels uses where the picture is drawn small, so that it does not
-flicker there. Not for integers, where the default is `false`.
+`mipmaps` makes smaller copies of the picture, which a sampler that mixes
+texels uses where the picture is drawn small, so that it does not flicker
+there. A picture has them unless told otherwise. Numbers have none unless
+asked for, and then the format must be one that can be mixed and drawn to:
+not integers.
 
-The graphics device must be able to look up the format, and with `mipmaps`
-make the smaller copies. To look it up with a sampler that mixes texels, it
-must be able to mix the format; most can for every format above, but some
-cannot mix 32-bit floats.
+# Formats on every device
+
+Graphics devices differ in what they can do with a format. So that what
+works in a test, on the software renderer, works on every GPU, a window uses
+a format only for what every device can do with it, listed under "What every
+window has" in [`open_window`](@ref), and any other use is an
+`ArgumentError`, on every device. In short:
+
+- 8-bit colors, `N0f8`, `N0f16`, `Float16` and `Float32`: everything.
+- Integers: looked up, never mixed.
+- Depths: looked up, not mixed.
+- Other formats, such as `VK_FORMAT_R16_SNORM`: not at all.
+
+For more, open the window with `device_formats`: only a device that can do it
+is then used. Data that a shader reads by index, with nothing mixed, can be
+in a [`GPUBuffer`](@ref) instead, which holds any plain data.
 
 # Drawn to
 
@@ -226,16 +241,18 @@ draws to.
   window's own render pass draws to, so one [`GPUPipeline`](@ref) draws in
   both. Another, such as `VK_FORMAT_R16G16B16A16_SFLOAT` for colors brighter
   than white, needs pipelines made for it. A format of depths, which is
-  `window.depth_format`, `VK_FORMAT_D16_UNORM`, `VK_FORMAT_X8_D24_UNORM_PACK32`
-  or `VK_FORMAT_D32_SFLOAT`, makes the depth image of a pass, given to
-  `begin_pass!` as its `depth`. Shaders look the depths up afterwards as they
-  do colors, in the red channel, or compare them with `SAMPLER_SHADOW`.
+  `window.depth_format` (`VK_FORMAT_D32_SFLOAT`) or `VK_FORMAT_D16_UNORM`,
+  makes the depth image of a pass, given to `begin_pass!` as its `depth`.
+  Shaders look the depths up afterwards as they do colors, in the red
+  channel and with `SAMPLER_NEAREST`, or compare them with `SAMPLER_SHADOW`.
 - `usage`: what the image is made for, in Vulkan's `VK_IMAGE_USAGE_...` flags.
   The default is what a render pass needs, `VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT`,
   or `VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT` for a format of depths.
   Others are for commands of your own, such as `VK_IMAGE_USAGE_STORAGE_BIT`
   for an image that a compute shader writes. Being looked up and being
   copied to and from (`SAMPLED`, `TRANSFER_DST`, `TRANSFER_SRC`) are always added.
+  The format must be one that every window has for the use, or that this
+  one was opened for.
 
 A texture of colors starts out transparent, and one of depths at 1, the
 farthest. What is drawn has its alpha multiplied in, as everything drawn
@@ -263,7 +280,7 @@ function GPUTexture(window::Window, image::AbstractMatrix{<:Colorant}; srgb::Boo
 end
 
 function GPUTexture(window::Window, data::AbstractMatrix{T}; format::VkFormat = _data_format(T),
-                    mipmaps::Bool = !_is_integer(T)) where {T}
+                    mipmaps::Bool = false) where {T}
     window.open || throw(ArgumentError("the window is closed"))
     _check_data(T, format)
     return _gpu_texture(window, _data_rows(data), format, false, mipmaps)
@@ -275,13 +292,11 @@ function _gpu_texture(window::Window, rows::Matrix, format::VkFormat, srgb::Bool
     _check_texture_size(window, width, height)
     g = window.graphics
     levels = mipmaps ? ndigits(max(width, height); base = 2) : 1
-    needed = _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) | _flags(VK_FORMAT_FEATURE_TRANSFER_DST_BIT)
-    # The smaller copies are made by blitting, mixing texels.
-    levels > 1 && (needed |= _flags(VK_FORMAT_FEATURE_BLIT_SRC_BIT) | _flags(VK_FORMAT_FEATURE_BLIT_DST_BIT) |
-                             _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
-    _check_format_features(g, format, needed,
-        "look textures up in format $(Int(format))" *
-        (levels > 1 ? " and make smaller copies of them (`mipmaps`)" : ""))
+    if levels > 1
+        _check_format(g, format, FORMAT_MIPMAPS, "a texture with smaller copies of itself (`mipmaps = true`)")
+    else
+        _check_format(g, format, _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT), "a texture")
+    end
     _check_texture_room(g)
     handle, memory, view = _create_image(g, format, width, height, _ALWAYS_USAGE,
                                          VK_IMAGE_ASPECT_COLOR_BIT; levels)
@@ -308,7 +323,7 @@ function _register_texture!(g::Graphics, handle::VkImage, memory::VkDeviceMemory
                             usage::UInt32, srgb::Bool)
     index = _texture_index!(g, view)
     texture = GPUTexture(handle, memory, view, index, Int(width), Int(height), Int(levels), format, usage,
-                         srgb, g, true)
+                         srgb, _format_uses(g, format), format in INTEGER_FORMATS, g, true)
     push!(g.textures, texture)
     return texture
 end
@@ -331,10 +346,11 @@ function GPUTexture(window::Window, width::Integer, height::Integer;
         "and give a view of its depths to `TextureSlot`"))
     g = window.graphics
     usage = _flags(usage) | _ALWAYS_USAGE
+    _check_format(g, format, _usage_needs(usage), "a texture with this `usage`")
     properties = Ref{VkImageFormatProperties}()
     vkGetPhysicalDeviceImageFormatProperties(g, g.physical_device, format, VK_IMAGE_TYPE_2D,
         VK_IMAGE_TILING_OPTIMAL, usage, 0, properties) == VK_SUCCESS || throw(ArgumentError(
-        "the graphics device has no images of format $(Int(format)) for this use (`usage` $(repr(usage)))"))
+        "the graphics device has no images of `$(_format_name(format))` for this use (`usage` $(repr(usage)))"))
     _check_texture_room(g)
     depth = _is_depth(format)
     handle, memory, view = _create_image(g, format, width, height, usage,
@@ -350,11 +366,22 @@ function GPUTexture(window::Window, width::Integer, height::Integer;
     end
 end
 
-function _check_format_features(g::Graphics, format::VkFormat, needed::UInt32, what::String)
-    properties = @vkout VkFormatProperties vkGetPhysicalDeviceFormatProperties(g, g.physical_device, format)
-    properties.optimalTilingFeatures & needed == needed ||
-        throw(ArgumentError("the graphics device cannot " * what))
-    return
+# What a format must be usable for, for an image of it to be made for `usage`.
+function _usage_needs(usage::UInt32)
+    needed = _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)
+    known = _ALWAYS_USAGE | _flags(VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)
+    for (bit, feature) in ((VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, FORMAT_COLOR),
+                           (VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, FORMAT_DEPTH),
+                           (VK_IMAGE_USAGE_STORAGE_BIT, FORMAT_STORE))
+        usage & _flags(bit) == 0 || (needed |= feature)
+        known |= _flags(bit)
+    end
+    usage & ~known == 0 || throw(ArgumentError(
+        "a texture is made to be looked up, copied, drawn to (`VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT`, " *
+        "`VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT`, `VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT`) or written by a " *
+        "compute shader (`VK_IMAGE_USAGE_STORAGE_BIT`), not for `usage` $(repr(usage & ~known)); make the " *
+        "image with Vulkan, and give a view of it to `TextureSlot`"))
+    return needed
 end
 
 # The formats a texture of colors can have, and the type of their texels.
@@ -397,8 +424,6 @@ _data_format(::Type{T}) where {T} = throw(ArgumentError(
     "a tuple of 3 is padded to 4, which is what the graphics devices offer; " *
     "for another type, give a `format` whose texels have its size"))
 
-_is_integer(::Type{T}) where {T} = T <: Union{Integer,NTuple{N,<:Integer} where N}
-
 # The size in bytes of a texel of a format a texture can be made with; 0 if
 # that is not known here.
 function _texel_bytes(format::VkFormat)
@@ -410,8 +435,10 @@ function _texel_bytes(format::VkFormat)
     format in (VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_SRGB,
                VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_A2R10G10B10_UNORM_PACK32,
                VK_FORMAT_B10G11R11_UFLOAT_PACK32, VK_FORMAT_E5B9G9R9_UFLOAT_PACK32) && return 4
-    format in (VK_FORMAT_R8G8_SRGB,) && return 2
-    format in (VK_FORMAT_R8_SRGB,) && return 1
+    format in (VK_FORMAT_R16G16B16A16_SNORM,) && return 8
+    format in (VK_FORMAT_R8G8B8A8_SNORM, VK_FORMAT_R16G16_SNORM) && return 4
+    format in (VK_FORMAT_R8G8_SRGB, VK_FORMAT_R8G8_SNORM, VK_FORMAT_R16_SNORM) && return 2
+    format in (VK_FORMAT_R8_SRGB, VK_FORMAT_R8_SNORM) && return 1
     return 0
 end
 
@@ -641,9 +668,14 @@ it was given; see [`GPUBuffer`](@ref). Three vertices in a row make a triangle.
 - `color_format = window.color_format`, `depth_format = window.depth_format`,
   `samples = VK_SAMPLE_COUNT_1_BIT`: the render pass the pipeline draws in.
   The defaults are the window's own, the one [`begin_pass!`](@ref) begins
-  without further arguments. For a render pass of your own, give the formats
-  of its color and depth attachments (`VK_FORMAT_UNDEFINED` for no depth) and
-  its samples per pixel.
+  without further arguments. For another render pass, give the formats of
+  its color and depth attachments and its samples per pixel: for a pass to
+  a texture, `color_format = texture.format`, and `depth_format =
+  VK_FORMAT_UNDEFINED` unless the pass is given `depth`. [`draw_pipeline!`](@ref)
+  throws in a pass of other formats that `begin_pass!` began for the window
+  or a texture. They must be formats that every window can draw to,
+  and with `blend = true` blend into, or that this one was opened for with
+  `device_formats` (see [`open_window`](@ref)).
 
 Colors that a fragment shader writes are linear light. Both sides of a
 triangle are drawn.
@@ -665,6 +697,11 @@ function GPUPipeline(window::Window, vertex_shader::Vector{UInt32}, fragment_sha
                      samples::VkSampleCountFlagBits = VK_SAMPLE_COUNT_1_BIT)
     window.open || throw(ArgumentError("the window is closed"))
     g = window.graphics
+    color_format == VK_FORMAT_UNDEFINED ||
+        _check_format(g, color_format, blend ? FORMAT_COLOR | FORMAT_BLEND : FORMAT_COLOR,
+                      blend ? "a pipeline that draws with `blend = true`" : "a pipeline that draws")
+    depth_format == VK_FORMAT_UNDEFINED ||
+        _check_format(g, depth_format, FORMAT_DEPTH, "a pipeline that draws in a pass with depths")
     device = g.device
     layout = g.pipeline_layout
     vertex = fragment = VkShaderModule(C_NULL)
@@ -673,7 +710,8 @@ function GPUPipeline(window::Window, vertex_shader::Vector{UInt32}, fragment_sha
         fragment = _load_shader(g, device, fragment_shader)
         handle = _create_scene_pipeline(g, device, layout, vertex, fragment, depth, blend,
                                         color_format, depth_format, samples)
-        pipeline = GPUPipeline(handle, layout, device, g.vk::VulkanFunctions, g.pipelines, true)
+        pipeline = GPUPipeline(handle, layout, device, g.vk::VulkanFunctions, g.pipelines,
+                               color_format, depth_format, samples, g, true)
         push!(g.pipelines, pipeline)
         return pipeline
     finally
@@ -781,9 +819,12 @@ texture_set(window::Window) = (_check_open(window); window.graphics.texture_set)
     draw_pipeline!(command_buffer, pipeline, constants; vertices, instances = 1)
 
 Draw with a [`GPUPipeline`](@ref): run its vertex shader `vertices` times,
-`instances` times over, and fill the triangles that come out. For use in the
-window's render pass, after [`begin_pass!`](@ref),
-on the `command_buffer` of the [`Commands`](@ref).
+`instances` times over, and fill the triangles that come out. For use in a
+render pass, after [`begin_pass!`](@ref), on the `command_buffer` of the
+[`Commands`](@ref). The pipeline must have been made for the formats of the
+pass (the `color_format` and `depth_format` of [`GPUPipeline`](@ref)): in a
+pass that `begin_pass!` began for the window or for a texture, another is an
+`ArgumentError`.
 
 `constants` is what the shaders are told for this draw, as their push
 constants: a plain value of at most $PUSH_CONSTANT_BYTES bytes, laid out as the shaders
@@ -815,6 +856,7 @@ function draw_pipeline!(command_buffer::VkCommandBuffer, pipeline::GPUPipeline, 
     (0 < bytes <= PUSH_CONSTANT_BYTES && bytes % 4 == 0) || throw(ArgumentError(
         "push constants must be a multiple of 4 bytes and at most $PUSH_CONSTANT_BYTES; these are $bytes"))
     pipeline.open || throw(ArgumentError("the pipeline is closed"))
+    _check_pass(pipeline.graphics::Graphics, pipeline.color_format, pipeline.depth_format, pipeline.samples, false)
     vkCmdBindPipeline(pipeline.vk, command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.handle)
     vkCmdPushConstants(pipeline.vk, command_buffer, pipeline.layout, PUSH_CONSTANT_STAGES, 0, bytes, Ref(constants))
     vkCmdDraw(pipeline.vk, command_buffer, vertices, instances, 0, 0)
