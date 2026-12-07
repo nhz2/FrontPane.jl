@@ -19,8 +19,9 @@ custom Vulkan 3D scene with a 2D user interface drawn on top of it.
   [`ViewTexture`](@ref) (an image view of your own), are found by shaders
   by their index in one array, and the samplers that say how to look them
   up ([`SAMPLER_LINEAR`](@ref) and the rest, and [`CustomSampler`](@ref)) in
-  another; [`FrontPane.texture_set`](@ref) also gives both to pipelines made
-  with Vulkan itself.
+  another. Both are bound once for a frame, and
+  [`FrontPane.pipeline_layout`](@ref) also gives them to pipelines made with
+  Vulkan itself.
 - [`draw_text!`](@ref) draws text with a [`Font`](@ref), and
   [`measure_text`](@ref) measures it from the font alone; each window has a
   default one. Text is drawn and measured one line at a time.
@@ -76,7 +77,7 @@ export open_window, begin_drawing!, end_drawing!, Commands, begin_commands!, beg
        Rows, row!, inset, cut_top, cut_bottom, cut_left, cut_right, split_columns, split_rows
 
 public LibVulkan, @vkcheck, @vkout, @vklist, @vkstruct, VkChain, VkView, VkCView, VulkanFunctions, vulkan_result_name, clear_value,
-       copy_to_mapped!, copy_from_mapped!, memory_type, texture_set_layout, texture_set,
+       copy_to_mapped!, copy_from_mapped!, memory_type, pipeline_layout, texture_set_layout, texture_set,
        device_extension_names, PlatformError, HEADLESS, SOFTWARE, VALIDATION, FRAME_LIMIT
 
 include("namespaced_enum.jl")

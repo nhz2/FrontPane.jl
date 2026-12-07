@@ -174,8 +174,7 @@ end
 
 mutable struct GPUPipeline
     const handle::VkPipeline
-    const layout::VkPipelineLayout
-    const textures::VkDescriptorSet     # the window's textures, which every draw is given
+    const layout::VkPipelineLayout      # the window's, which every pipeline has
     const device::VkDevice
     const vk::VulkanFunctions           # of its window
     const siblings::Vector{GPUPipeline}
@@ -300,7 +299,12 @@ Base.@kwdef mutable struct Graphics <: AbstractGraphics
     api_version::UInt32 = 0                     # of Vulkan, as asked of the instance
     command_pool::VkCommandPool = VkCommandPool(C_NULL)
     frames::Vector{FrameSlot} = FrameSlot[]
-    gui_layout::VkPipelineLayout = VkPipelineLayout(C_NULL)
+    # The one layout of every pipeline, the interface's and the application's:
+    # the arrays of textures and samplers as set 0, and push constants. With
+    # it, the set is bound once for a frame and stays bound, whichever
+    # pipelines draw (see `_bind_textures!`).
+    pipeline_layout::VkPipelineLayout = VkPipelineLayout(C_NULL)
+    compute::Bool = false                       # the queue also runs compute pipelines
     # The pipeline that draws the interface, one for each kind of render pass
     # it has been drawn in: the formats of the color, depth and stencil
     # attachments, and the samples per pixel.
@@ -402,8 +406,7 @@ function _destroy(pipeline::GPUPipeline)
     pipeline.open || return nothing
     pipeline.open = false
     vkDestroyPipeline(pipeline.vk, pipeline.device, pipeline.handle, C_NULL)
-    vkDestroyPipelineLayout(pipeline.vk, pipeline.device, pipeline.layout, C_NULL)
-    return nothing
+    return nothing      # its layout is the window's
 end
 
 function _destroy(g::Graphics, buffer::HostBuffer)
@@ -843,7 +846,7 @@ function _gui_pipeline!(g::Graphics, color_format::VkFormat, depth_format::VkFor
     key = (color_format, depth_format, stencil_format, samples)
     pipeline = get(g.gui_pipelines, key, VkPipeline(C_NULL))
     if isnull(pipeline)
-        pipeline = _create_gui_pipeline(g, g.device, g.gui_layout, color_format, depth_format,
+        pipeline = _create_gui_pipeline(g, g.device, g.pipeline_layout, color_format, depth_format,
                                         stencil_format, samples)
         g.gui_pipelines[key] = pipeline
     end
@@ -858,11 +861,14 @@ function _create_gui_objects!(g::Graphics, family::Integer, color_format::VkForm
     g.command_pool = @vkout VkCommandPool vkCreateCommandPool(g, device, info, C_NULL)
     _create_frame_slots!(g)
     _create_texture_set!(g)
+    families = @vklist VkQueueFamilyProperties vkGetPhysicalDeviceQueueFamilyProperties(g, g.physical_device)
+    g.compute = families[family + 1].queueFlags & _flags(VK_QUEUE_COMPUTE_BIT) != 0
 
-    # The interface draws from the same array of textures as the scene.
+    # The interface draws with the same layout as the scene, and so from the
+    # same arrays of textures and samplers.
     info = @vkstruct VkPipelineLayoutCreateInfo(pSetLayouts = g.texture_layout,
-        pPushConstantRanges = VkPushConstantRange(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 28))
-    g.gui_layout = @vkout VkPipelineLayout vkCreatePipelineLayout(g, device, info, C_NULL)
+        pPushConstantRanges = VkPushConstantRange(PUSH_CONSTANT_STAGES, 0, PUSH_CONSTANT_BYTES))
+    g.pipeline_layout = @vkout VkPipelineLayout vkCreatePipelineLayout(g, device, info, C_NULL)
     # For the window's own pass.
     _gui_pipeline!(g, color_format, depth_format, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT)
     return
@@ -872,6 +878,11 @@ end
 # The arrays of textures and samplers.
 
 const MAX_TEXTURES = 4096
+
+# The push constants of the window's pipeline layout: as many bytes as every
+# Vulkan device offers at least, for the shaders of every stage.
+const PUSH_CONSTANT_BYTES = 128
+const PUSH_CONSTANT_STAGES = VK_SHADER_STAGE_ALL
 
 # What an array that grows and shrinks while frames use the set needs.
 const _ARRAY_BINDING_FLAGS = _flags(VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT) |
@@ -883,7 +894,8 @@ const _ARRAY_BINDING_FLAGS = _flags(VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT) |
 # which shaders combine as they look up. The textures start out empty; an
 # entry is written when a texture is made, also while a frame that has the
 # set bound is being recorded, and entries that no draw uses may be empty or
-# stale. The window's own samplers are written here, once.
+# stale. The window's own samplers are written here, once. A frame binds the
+# set once, as it begins (`_bind_textures!`).
 function _create_texture_set!(g::Graphics)
     device = g.device
     properties = @vkstruct VkPhysicalDeviceProperties2(pNext = VkPhysicalDeviceVulkan12Properties())
@@ -1168,7 +1180,7 @@ function _release!(g::Graphics)
             vkDestroyPipeline(g, device, pipeline, C_NULL)
         end
         empty!(g.gui_pipelines)
-        vkDestroyPipelineLayout(g, device, g.gui_layout, C_NULL)
+        vkDestroyPipelineLayout(g, device, g.pipeline_layout, C_NULL)
         vkDestroyCommandPool(g, device, g.command_pool, C_NULL)           # frees the command buffers
         vkDestroyDevice(g, device, C_NULL)
         g.device = VkDevice(C_NULL)
@@ -1496,10 +1508,7 @@ function _record_gui!(w, slot::FrameSlot, pipeline::VkPipeline)
     width, height = w.size
     vkCmdBindPipeline(g, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline)
     vkCmdSetViewport(g, cmd, 0, 1, Ref(VkViewport(0, 0, width, height, 0, 1)))
-    vkCmdBindDescriptorSets(g, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g.gui_layout, 0, 1,
-                            Ref(g.texture_set), 0, C_NULL)
     vkCmdBindVertexBuffers(g, cmd, 0, 1, Ref((slot.vertex_buffer::HostBuffer).buffer), Ref(UInt64(0)))
-    stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
     current = (Int32(-1), Int32(-1), Int32(-1))    # what the shader is set up to draw from, and how
     for batch in w.batches
         if (batch.texture, batch.sampler, batch.mode) != current
@@ -1510,7 +1519,7 @@ function _record_gui!(w, slot::FrameSlot, pipeline::VkPipeline)
                      batch.texture == IMAGES_TEXTURE ? _texels(w.image_texture::Texture) : (1.0f0, 1.0f0)
             constants = Ref((2.0f0 / width, 2.0f0 / height, 1.0f0 / texels[1], 1.0f0 / texels[2],
                              batch.mode, batch.texture, batch.sampler))
-            vkCmdPushConstants(g, cmd, g.gui_layout, stages, 0, sizeof(constants), constants)
+            vkCmdPushConstants(g, cmd, g.pipeline_layout, PUSH_CONSTANT_STAGES, 0, sizeof(constants), constants)
         end
         x, y, sw, sh = batch.scissor
         vkCmdSetScissor(g, cmd, 0, 1, Ref(VkRect2D(VkOffset2D(x, y), VkExtent2D(sw, sh))))
@@ -1560,6 +1569,19 @@ function _destroy(g::Graphics, slot::FrameSlot)
     return nothing   # the command buffer goes with its pool
 end
 
+# Bind the window's arrays of textures and samplers as set 0, for every
+# pipeline that draws or computes in the command buffer from here on. What is
+# bound stays bound from one pipeline to the next as long as their layouts
+# agree on it, and all of them have the window's layout, or one that begins
+# as it does (see `pipeline_layout`).
+function _bind_textures!(g::Graphics, cmd::VkCommandBuffer)
+    set = Ref(g.texture_set)
+    vkCmdBindDescriptorSets(g, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g.pipeline_layout, 0, 1, set, 0, C_NULL)
+    g.compute &&
+        vkCmdBindDescriptorSets(g, cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g.pipeline_layout, 0, 1, set, 0, C_NULL)
+    return
+end
+
 function _begin_commands(vk, cmd::VkCommandBuffer)
     info = @vkstruct VkCommandBufferBeginInfo(flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)
     @vkcheck vkBeginCommandBuffer(vk, cmd, info)
@@ -1607,6 +1629,7 @@ function _begin_frame!(w)
     try
         _upload_vertices!(w, slot)
         _begin_commands(w, slot.command_buffer)
+        _bind_textures!(w.graphics, slot.command_buffer)
         w.texture_dirty && _upload_texture!(w, slot)
         _upload_images!(w, slot)
         # What was in the images is not kept. From here to the end of the

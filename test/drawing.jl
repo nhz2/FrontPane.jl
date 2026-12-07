@@ -859,9 +859,11 @@ end
     @test ViewTexture(window, mine.view, 2, 2).index == index
     @test_throws ArgumentError ViewTexture(window, VkImageView(C_NULL), 2, 2)
 
-    # The array itself, for pipelines made with Vulkan.
-    @test FrontPane.texture_set(window) == pipeline.textures
-    @test !isnull(FrontPane.texture_set_layout(window))
+    # The arrays themselves, and the one layout of every pipeline, for
+    # pipelines made with Vulkan.
+    @test FrontPane.pipeline_layout(window) == pipeline.layout
+    @test GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT).layout == pipeline.layout
+    @test !isnull(FrontPane.texture_set(window)) && !isnull(FrontPane.texture_set_layout(window))
 
     close(mirrored)                        # before the sampler, which is ours, is destroyed
     @test !isopen(mirrored)
@@ -875,6 +877,119 @@ end
     close(window)
     @test !isopen(heights) && !isopen(mine)
     @test_throws ArgumentError FrontPane.texture_set(window)
+    @test_throws ArgumentError FrontPane.pipeline_layout(window)
+end
+
+# Copies a texel of texture `picture` to a buffer: one found by its address,
+# with the window's own pipeline layout, and one that is a descriptor of the
+# pipeline's own, in set 1 of a layout that begins as the window's does.
+const TEXEL_TO_ADDRESS = compile_glsl("""
+    #version 450
+    #extension GL_EXT_nonuniform_qualifier : require
+    #extension GL_EXT_buffer_reference : require
+    layout(local_size_x = 1) in;
+    layout(set = 0, binding = 0) uniform texture2D images[];
+    layout(set = 0, binding = 1) uniform sampler samplers[];
+    layout(buffer_reference, std430) buffer Result { vec4 texel; };
+    layout(push_constant) uniform Constants { Result result; uint picture; } constants;
+
+    void main() {
+        constants.result.texel = texelFetch(sampler2D(images[constants.picture], samplers[0]), ivec2(1, 0), 0);
+    }
+    """, :comp)
+const TEXEL_TO_SET = compile_glsl("""
+    #version 450
+    #extension GL_EXT_nonuniform_qualifier : require
+    layout(local_size_x = 1) in;
+    layout(set = 0, binding = 0) uniform texture2D images[];
+    layout(set = 0, binding = 1) uniform sampler samplers[];
+    layout(set = 1, binding = 0, std430) buffer Result { vec4 texel; } result;
+    layout(push_constant) uniform Constants { uint picture; } constants;
+
+    void main() {
+        result.texel = texelFetch(sampler2D(images[constants.picture], samplers[0]), ivec2(0, 1), 0);
+    }
+    """, :comp)
+struct TexelConstants
+    result::UInt64
+    picture::UInt32
+    padding::UInt32
+end
+
+@testset "textures are bound once for a frame" begin
+    # With the validation layer, which checks what is bound at every draw and
+    # dispatch, and whose remarks would fail the tests.
+    window = open_window(; headless = true, software = true, size = (20, 10), validation = true)
+    device = window.device
+    numbers = GPUTexture(window, Float32[1 2; 3 4]; mipmaps = false)
+    red, blue = RGBA{N0f8}(1, 0, 0, 1), RGBA{N0f8}(0, 0, 1, 1)
+    reds = GPUTexture(window, fill(red, 2, 2); mipmaps = false)
+    blues = GPUTexture(window, fill(blue, 2, 2); mipmaps = false)
+    picture = GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; depth = false)
+    other = GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; depth = false, blend = true)
+    by_address, in_set = GPUBuffer(window, 16), GPUBuffer(window, 16)
+
+    compute_pipeline(code, layout) = begin
+        shader = @vkout VkShaderModule vkCreateShaderModule(window, device,
+            @vkstruct(VkShaderModuleCreateInfo(codeSize = sizeof(code), pCode = code)), C_NULL)
+        info = @vkstruct VkComputePipelineCreateInfo(layout = layout,
+            stage = VkPipelineShaderStageCreateInfo(stage = VK_SHADER_STAGE_COMPUTE_BIT, _module = shader, pName = "main"))
+        pipeline = @vkout VkPipeline vkCreateComputePipelines(window, device, VkPipelineCache(C_NULL), 1, info, C_NULL)
+        vkDestroyShaderModule(window, device, shader, C_NULL)
+        pipeline
+    end
+    # A pipeline with the window's layout binds nothing.
+    shared = FrontPane.pipeline_layout(window)
+    to_address = compute_pipeline(TEXEL_TO_ADDRESS, shared)
+    # One with a set of its own binds only that, as set 1.
+    set_layout = @vkout VkDescriptorSetLayout vkCreateDescriptorSetLayout(window, device,
+        @vkstruct(VkDescriptorSetLayoutCreateInfo(pBindings = VkDescriptorSetLayoutBinding(binding = 0,
+            descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptorCount = 1,
+            stageFlags = VK_SHADER_STAGE_COMPUTE_BIT))), C_NULL)
+    layout = @vkout VkPipelineLayout vkCreatePipelineLayout(window, device,
+        @vkstruct(VkPipelineLayoutCreateInfo(pSetLayouts = (FrontPane.texture_set_layout(window), set_layout),
+            pPushConstantRanges = VkPushConstantRange(VK_SHADER_STAGE_ALL, 0, 128))), C_NULL)
+    pool = @vkout VkDescriptorPool vkCreateDescriptorPool(window, device,
+        @vkstruct(VkDescriptorPoolCreateInfo(maxSets = 1,
+            pPoolSizes = VkDescriptorPoolSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1))), C_NULL)
+    set = @vkout VkDescriptorSet vkAllocateDescriptorSets(window, device,
+        @vkstruct(VkDescriptorSetAllocateInfo(descriptorPool = pool, pSetLayouts = set_layout)))
+    vkUpdateDescriptorSets(window, device, 1, @vkstruct(VkWriteDescriptorSet(dstSet = set, dstBinding = 0,
+        descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        pBufferInfo = VkDescriptorBufferInfo(in_set.handle, 0, VK_WHOLE_SIZE))), 0, C_NULL)
+    to_set = compute_pipeline(TEXEL_TO_SET, layout)
+
+    begin_drawing!(window)
+    draw_texture!(window, blues, PixelRect(10, 0, 10, 10); sampler = SAMPLER_NEAREST)
+    commands = begin_commands!(window)
+    cmd = commands.command_buffer
+    vkCmdBindPipeline(commands, cmd, VK_PIPELINE_BIND_POINT_COMPUTE, to_address)
+    vkCmdPushConstants(commands, cmd, shared, VK_SHADER_STAGE_ALL, 0, sizeof(TexelConstants),
+                       Ref(TexelConstants(by_address.address, numbers.index, 0)))
+    vkCmdDispatch(commands, cmd, 1, 1, 1)
+    vkCmdBindPipeline(commands, cmd, VK_PIPELINE_BIND_POINT_COMPUTE, to_set)
+    vkCmdBindDescriptorSets(commands, cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 1, 1, Ref(set), 0, C_NULL)
+    vkCmdPushConstants(commands, cmd, layout, VK_SHADER_STAGE_ALL, 0, 4, Ref(numbers.index))
+    vkCmdDispatch(commands, cmd, 1, 1, 1)
+    # Then the window's pass: a pipeline, the interface over its right half,
+    # and another pipeline over the interface, blending nothing in.
+    begin_pass!(commands)
+    draw_pipeline!(cmd, picture, PictureConstants(reds.index, 0, 1); vertices = 3)
+    draw_gui!(commands)
+    clear = GPUTexture(window, fill(RGBA{N0f8}(0, 0, 0, 0), 1, 1); mipmaps = false)   # made in the frame
+    draw_pipeline!(cmd, other, PictureConstants(clear.index, 0, 1); vertices = 3)
+    submit_commands!(commands)
+    @test FrontPane.copy_from_mapped!(zeros(Float32, 4), by_address.pointer) == [2, 0, 0, 1]
+    @test FrontPane.copy_from_mapped!(zeros(Float32, 4), in_set.pointer) == [3, 0, 0, 1]
+    shot = screenshot(window)
+    @test all(==(red), shot[:, 1:10]) && all(==(blue), shot[:, 11:20])
+
+    vkDestroyPipeline(window, device, to_address, C_NULL)
+    vkDestroyPipeline(window, device, to_set, C_NULL)
+    vkDestroyPipelineLayout(window, device, layout, C_NULL)
+    vkDestroyDescriptorPool(window, device, pool, C_NULL)
+    vkDestroyDescriptorSetLayout(window, device, set_layout, C_NULL)
+    close(window)
 end
 
 @testset "drawing to a texture" begin

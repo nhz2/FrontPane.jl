@@ -375,7 +375,8 @@ draw_pipeline!(commands.command_buffer, pipeline, Constants(transform, corners.a
 Every shader sees a window's **array of images**, its textures, and its
 **array of samplers**, which say how to look one up. A texture is known by
 its **`index`**, passed with the draw call as a buffer's address; a shader
-pairs it with a sampler. There is nothing to bind:
+pairs it with a sampler. There is nothing to bind: both arrays are bound once
+for the frame, whichever pipelines draw in it:
 
 ```glsl
 #extension GL_EXT_nonuniform_qualifier : require
@@ -736,19 +737,30 @@ field = ViewTexture(window, view, w, h; layout = VK_IMAGE_LAYOUT_GENERAL)
 ```
 
 **Pipelines of your own** (compute, vertex input, other state) take the
-SPIR-V of `compile_glsl` as `@vkstruct VkShaderModuleCreateInfo(pCode = SHADER)`,
-and can use the window's textures and samplers: put
-`FrontPane.texture_set_layout(window)` first in `pSetLayouts`, and bind
-`FrontPane.texture_set(window)` as set 0, before your own sets:
+SPIR-V of `compile_glsl` as `@vkstruct VkShaderModuleCreateInfo(pCode = SHADER)`.
+Made with `FrontPane.pipeline_layout(window)`, the one layout of every
+`GPUPipeline` and of the interface, they see the window's textures and
+samplers with nothing to bind: `begin_commands!` binds them once for the
+frame, to draw and to compute. Its 128 bytes of push constants are for every
+stage, so `vkCmdPushConstants` takes `VK_SHADER_STAGE_ALL`.
+
+A pipeline with descriptor sets of its own has its own layout, which begins
+as the window's does: then the window's set stays bound, and only yours are
+bound, from set 1:
 
 ```julia
 layout = @vkout VkPipelineLayout vkCreatePipelineLayout(window, window.device,
     @vkstruct(VkPipelineLayoutCreateInfo(
-        pSetLayouts = (FrontPane.texture_set_layout(window), my_set_layout),
-        pPushConstantRanges = VkPushConstantRange(VK_SHADER_STAGE_ALL, 0, 128))), C_NULL)
+        pSetLayouts = (FrontPane.texture_set_layout(window), my_set_layout),   # the window's is set 0
+        pPushConstantRanges = VkPushConstantRange(VK_SHADER_STAGE_ALL, 0, 128))), C_NULL)   # as the window's
 vkCmdBindDescriptorSets(commands, commands.command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, layout,
-                        0, 2, [FrontPane.texture_set(window), my_set], 0, C_NULL)   # in a frame
+                        1, 1, Ref(my_set), 0, C_NULL)   # in a frame
 ```
+
+Binding sets with a layout that begins otherwise unbinds the window's: bind
+`FrontPane.texture_set(window)` again, as set 0 with
+`FrontPane.pipeline_layout(window)`, before the next `draw_pipeline!` or
+`draw_gui!`.
 
 **Device features.** Every device has Vulkan 1.3 with dynamic rendering,
 `synchronization2`, buffer device addresses, `scalarBlockLayout`,

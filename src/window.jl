@@ -1843,6 +1843,10 @@ After this, nothing more can be added to the interface until the next
 `begin_drawing!`. A frame that is not ended, because of an error for one, is
 discarded by the next `begin_drawing!`.
 
+The window's textures and samplers are bound for the whole frame, so neither
+[`draw_pipeline!`](@ref) nor [`draw_gui!`](@ref) binds anything; see
+[`FrontPane.pipeline_layout`](@ref) for pipelines made with Vulkan itself.
+
 Anything the recorded commands refer to (buffers, images, pipelines) must stay
 alive and unchanged until `submit_commands!` returns.
 """

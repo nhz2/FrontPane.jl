@@ -10,9 +10,6 @@
 # Anything these do not cover is done with Vulkan's C API directly, on the
 # handles that the objects and the window expose.
 
-const PUSH_CONSTANT_BYTES = 128      # what every Vulkan device offers at least
-const PUSH_CONSTANT_STAGES = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
-
 """
     GPUBuffer(window, data::Array) -> GPUBuffer
     GPUBuffer(window, bytes::Integer) -> GPUBuffer
@@ -635,11 +632,11 @@ triangle are drawn.
 
 # Fields
 - `handle::VkPipeline` and `layout::VkPipelineLayout`, for use with Vulkan's C
-  API. The layout has $PUSH_CONSTANT_BYTES bytes of push constants, for both shaders,
-  and one descriptor set, set 0, with the window's textures at binding 0 and
-  its samplers at binding 1; see [`GPUTexture`](@ref). A pipeline made with
-  Vulkan itself gets the same arrays from [`FrontPane.texture_set_layout`](@ref) and
-  [`FrontPane.texture_set`](@ref).
+  API. The layout is the window's, the same for every pipeline: $PUSH_CONSTANT_BYTES bytes
+  of push constants, and one descriptor set, set 0, with the window's textures
+  at binding 0 and its samplers at binding 1; see [`GPUTexture`](@ref) and
+  [`FrontPane.pipeline_layout`](@ref), which gives it to a pipeline made with
+  Vulkan itself.
 
 The pipeline is destroyed by `close(pipeline)`, or with its window.
 """
@@ -651,21 +648,16 @@ function GPUPipeline(window::Window, vertex_shader::Vector{UInt32}, fragment_sha
     window.open || throw(ArgumentError("the window is closed"))
     g = window.graphics
     device = g.device
-    info = @vkstruct VkPipelineLayoutCreateInfo(pSetLayouts = g.texture_layout,
-        pPushConstantRanges = VkPushConstantRange(PUSH_CONSTANT_STAGES, 0, PUSH_CONSTANT_BYTES))
-    layout = @vkout VkPipelineLayout vkCreatePipelineLayout(g, device, info, C_NULL)
+    layout = g.pipeline_layout
     vertex = fragment = VkShaderModule(C_NULL)
     try
         vertex = _load_shader(g, device, vertex_shader)
         fragment = _load_shader(g, device, fragment_shader)
         handle = _create_scene_pipeline(g, device, layout, vertex, fragment, depth, blend,
                                         color_format, depth_format, samples)
-        pipeline = GPUPipeline(handle, layout, g.texture_set, device, g.vk::VulkanFunctions, g.pipelines, true)
+        pipeline = GPUPipeline(handle, layout, device, g.vk::VulkanFunctions, g.pipelines, true)
         push!(g.pipelines, pipeline)
         return pipeline
-    catch
-        vkDestroyPipelineLayout(g, device, layout, C_NULL)
-        rethrow()
     finally
         # A pipeline keeps what it needs of its shaders.
         vkDestroyShaderModule(g, device, vertex, C_NULL)
@@ -712,32 +704,59 @@ function _create_scene_pipeline(vk, device::VkDevice, layout::VkPipelineLayout,
 end
 
 """
+    FrontPane.pipeline_layout(window) -> VkPipelineLayout
     FrontPane.texture_set_layout(window) -> VkDescriptorSetLayout
     FrontPane.texture_set(window) -> VkDescriptorSet
 
-The window's arrays of textures and samplers, for a pipeline made with
-Vulkan itself, so that it looks up the textures that [`GPUTexture`](@ref),
-[`RenderTexture`](@ref) and [`ViewTexture`](@ref) give an index, with the
-samplers of [`SAMPLER_LINEAR`](@ref) and [`CustomSampler`](@ref): put the
-layout in the pipeline layout's `pSetLayouts` (first, for it to be set 0,
-as shaders written for a [`GPUPipeline`](@ref) expect), and bind the set
-before drawing.
+What a pipeline made with Vulkan itself needs to look up the window's
+textures and samplers as a [`GPUPipeline`](@ref) does: those that
+[`GPUTexture`](@ref), [`RenderTexture`](@ref) and [`ViewTexture`](@ref) give
+an index, with the samplers of [`SAMPLER_LINEAR`](@ref) and
+[`CustomSampler`](@ref).
+
+`pipeline_layout` is the layout of every `GPUPipeline` and of the interface.
+It has one descriptor set, set 0, and $PUSH_CONSTANT_BYTES bytes of push constants for the
+shaders of every stage, so `vkCmdPushConstants` is given `VK_SHADER_STAGE_ALL`
+with it. A pipeline made with it, to draw or to compute, has nothing to bind:
+[`begin_commands!`](@ref) binds the set for the whole frame.
+
+```julia
+info = @vkstruct VkComputePipelineCreateInfo(layout = FrontPane.pipeline_layout(window), ...)
+...
+vkCmdBindPipeline(commands, commands.command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline)
+vkCmdPushConstants(commands, commands.command_buffer, FrontPane.pipeline_layout(window),
+                   VK_SHADER_STAGE_ALL, 0, sizeof(constants), Ref(constants))
+vkCmdDispatch(commands, commands.command_buffer, 16, 16, 1)
+```
+
+A pipeline with descriptor sets of its own has a layout of its own, which
+begins as the window's does: `texture_set_layout` first in `pSetLayouts`,
+for it to be set 0, and the same push constants. The window's set then stays
+bound as pipelines change, and only the other sets are bound, from set 1:
 
 ```julia
 layout = @vkout VkPipelineLayout vkCreatePipelineLayout(window, window.device,
     @vkstruct(VkPipelineLayoutCreateInfo(pSetLayouts = (FrontPane.texture_set_layout(window), my_set_layout),
-        pPushConstantRanges = VkPushConstantRange(VK_SHADER_STAGE_ALL, 0, 128))), C_NULL)
+        pPushConstantRanges = VkPushConstantRange(VK_SHADER_STAGE_ALL, 0, $PUSH_CONSTANT_BYTES))), C_NULL)
 ...
 vkCmdBindDescriptorSets(commands, commands.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
-                        0, 2, [FrontPane.texture_set(window), my_set], 0, C_NULL)
+                        1, 1, Ref(my_set), 0, C_NULL)
 ```
+
+Binding sets with a layout that begins otherwise (another set 0, or other
+push constants) unbinds the window's: bind `texture_set` again, as set 0
+with `pipeline_layout`, before the next [`draw_pipeline!`](@ref) or
+[`draw_gui!`](@ref). A command buffer of your own, which no frame began, has
+nothing bound until you do the same.
 
 The set has two bindings, for every shader stage: 0, an array of
 `VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE`, and 1, an array of
 `VK_DESCRIPTOR_TYPE_SAMPLER`. Both are partly bound and updated after being
-bound, as textures and samplers are made and closed. The layout and the set belong to the window,
-which destroys them with itself; they are not to be changed.
+bound, as textures and samplers are made and closed. The layouts and the set
+belong to the window, which destroys them with itself; they are not to be
+changed.
 """
+pipeline_layout(window::Window) = (_check_open(window); window.graphics.pipeline_layout)
 texture_set_layout(window::Window) = (_check_open(window); window.graphics.texture_layout)
 texture_set(window::Window) = (_check_open(window); window.graphics.texture_set)
 
@@ -780,8 +799,6 @@ function draw_pipeline!(command_buffer::VkCommandBuffer, pipeline::GPUPipeline, 
         "push constants must be a multiple of 4 bytes and at most $PUSH_CONSTANT_BYTES; these are $bytes"))
     pipeline.open || throw(ArgumentError("the pipeline is closed"))
     vkCmdBindPipeline(pipeline.vk, command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.handle)
-    vkCmdBindDescriptorSets(pipeline.vk, command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout, 0, 1,
-                            Ref(pipeline.textures), 0, C_NULL)
     vkCmdPushConstants(pipeline.vk, command_buffer, pipeline.layout, PUSH_CONSTANT_STAGES, 0, bytes, Ref(constants))
     vkCmdDraw(pipeline.vk, command_buffer, vertices, instances, 0, 0)
     return nothing
