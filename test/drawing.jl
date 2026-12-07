@@ -412,12 +412,12 @@ end
     # whose own pointers must be filled in when the pipeline's structure is passed.
     window = headless(size = (8, 8))
     device = window.device
-    code = glsl"""
+    code = compile_glsl("""
         #version 450
         layout(local_size_x = 1) in;
         layout(constant_id = 0) const uint N = 1;
         void main() {}
-        """comp
+        """, :comp)
     shader = @vkout VkShaderModule vkCreateShaderModule(window, device,
         @vkstruct(VkShaderModuleCreateInfo(codeSize = sizeof(code), pCode = code)), C_NULL)
     layout = @vkout VkPipelineLayout vkCreatePipelineLayout(window, device, @vkstruct(VkPipelineLayoutCreateInfo()), C_NULL)
@@ -492,7 +492,7 @@ end
 
 # The two ways of writing a shader: in a file of its own, and in the Julia code.
 const SCENE_VERTEX = @glsl_file "shaders/scene.vert"
-const SCENE_FRAGMENT = glsl"""
+const SCENE_FRAGMENT = compile_glsl("""
     #version 450
     layout(location = 0) in vec4 in_color;
     layout(location = 0) out vec4 out_color;
@@ -500,11 +500,11 @@ const SCENE_FRAGMENT = glsl"""
     void main() {
         out_color = in_color;
     }
-    """frag
+    """, :frag)
 
-@testset "GLSL macros" begin
+@testset "GLSL" begin
     @test SCENE_VERTEX isa Vector{UInt32} && SCENE_VERTEX[1] == 0x07230203      # SPIR-V's magic number
-    same_source = glsl"""
+    same_source = compile_glsl("""
         #version 450
         #extension GL_EXT_buffer_reference : require
 
@@ -519,18 +519,18 @@ const SCENE_FRAGMENT = glsl"""
             gl_Position = vec4(v.position.xy, constants.depth, 1.0);
             out_color = v.color;
         }
-        """vert
+        """, :vert)
     @test same_source == SCENE_VERTEX
-    # Mistakes are reported when the code is compiled, saying where.
-    line = @__LINE__
-    broken = :(glsl"""
+    # Mistakes say where, the given line offset added.
+    broken = """
         #version 450
         void main() {
             undeclared = 1;
         }
-        """frag)
-    @test_throws "$(@__FILE__):$(line + 4): 'undeclared'" macroexpand(@__MODULE__, broken)
-    @test_throws "needs a stage" macroexpand(@__MODULE__, :(glsl"void main() {}"))
+        """
+    @test_throws "shader.frag:13: 'undeclared'" compile_glsl(broken, :frag, "shader.frag", 10)
+    @test_throws GLSLError compile_glsl(broken, :frag)
+    @test_throws "the stage must be one of" compile_glsl("void main() {}", :vertex)
     @test_throws "must say the kind of shader" macroexpand(@__MODULE__, :(@glsl_file "shaders/scene.txt"))
     @test_throws "there is no file" macroexpand(@__MODULE__, :(@glsl_file "shaders/missing.vert"))
 end
@@ -552,7 +552,7 @@ struct PackedVertex
     position::NTuple{3,Float32}
     color::NTuple{3,Float32}
 end
-const PACKED_VERTEX = glsl"""
+const PACKED_VERTEX = compile_glsl("""
     #version 450
     #extension GL_EXT_buffer_reference : require
     #extension GL_EXT_scalar_block_layout : require
@@ -568,7 +568,7 @@ const PACKED_VERTEX = glsl"""
         gl_Position = vec4(v.position.xy, constants.depth, 1.0);
         out_color = vec4(v.color, 1.0);
     }
-    """vert
+    """, :vert)
 
 @testset "what every window has" begin
     window = headless(size = (20, 10))
@@ -588,7 +588,7 @@ end
 
 # The whole window, with no buffer: the corners come from their numbers, and
 # texture coordinates run from (0, 0) at the top-left to (1, 1).
-const PICTURE_VERTEX = glsl"""
+const PICTURE_VERTEX = compile_glsl("""
     #version 450
     layout(location = 0) out vec2 out_uv;
 
@@ -596,8 +596,8 @@ const PICTURE_VERTEX = glsl"""
         out_uv = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
         gl_Position = vec4(out_uv * 2.0 - 1.0, 0.5, 1.0);
     }
-    """vert
-const PICTURE_FRAGMENT = glsl"""
+    """, :vert)
+const PICTURE_FRAGMENT = compile_glsl("""
     #version 450
     #extension GL_EXT_nonuniform_qualifier : require
     layout(set = 0, binding = 0) uniform texture2D images[];
@@ -610,7 +610,7 @@ const PICTURE_FRAGMENT = glsl"""
         out_color = textureLod(sampler2D(images[constants.picture], samplers[constants.sampler_index]),
                                in_uv * constants.scale, constants.level);
     }
-    """frag
+    """, :frag)
 struct PictureConstants
     picture::UInt32
     level::Float32
@@ -732,7 +732,7 @@ end
 
 # Shows texture `picture` over the whole window, its value times `scale`:
 # floats through `textures`, unsigned integers through `utextures`.
-const SCALED_FRAGMENT = glsl"""
+const SCALED_FRAGMENT = compile_glsl("""
     #version 450
     #extension GL_EXT_nonuniform_qualifier : require
     layout(set = 0, binding = 0) uniform texture2D images[];
@@ -748,7 +748,7 @@ const SCALED_FRAGMENT = glsl"""
                                              : texture(sampler2D(images[constants.picture], samplers[0]), in_uv);
         out_color = vec4(value.rgb * constants.scale, 1.0);
     }
-    """frag
+    """, :frag)
 struct ScaledConstants
     picture::UInt32
     scale::Float32

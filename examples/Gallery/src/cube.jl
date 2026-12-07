@@ -67,7 +67,7 @@ struct Constants                    # as `Constants` in VERTEX_SHADER; sent with
     light::SVector{4,Float32}       # toward the light, from the cube; w = 0
 end
 
-const VERTEX_SHADER = glsl"""
+const VERTEX_SHADER = compile_glsl("""
     #version 450
     #extension GL_EXT_buffer_reference : require
 
@@ -87,9 +87,9 @@ const VERTEX_SHADER = glsl"""
         // Some light from everywhere, and more on faces turned to the light.
         out_color = COLOR * (0.2 + 0.8 * max(dot(v.normal.xyz, constants.light.xyz), 0.0));
     }
-    """vert
+    """, :vert)
 
-const FRAGMENT_SHADER = glsl"""
+const FRAGMENT_SHADER = compile_glsl("""
     #version 450
     layout(location = 0) in vec3 in_color;
     layout(location = 0) out vec4 out_color;
@@ -97,7 +97,7 @@ const FRAGMENT_SHADER = glsl"""
     void main() {
         out_color = vec4(in_color, 1.0);
     }
-    """frag
+    """, :frag)
 
 # What the cube needs on the GPU. It belongs to the window and is freed with it.
 struct Scene

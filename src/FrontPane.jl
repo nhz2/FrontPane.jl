@@ -65,7 +65,7 @@ export open_window, begin_drawing!, end_drawing!, Commands, begin_commands!, beg
        Window, Event, EventTag, EventTags, Button, Buttons, ButtonSet, Vertex, Rect, PixelRect,
        GPUBuffer, GPUPipeline, AbstractGPUTexture, GPUTexture, RenderTexture, ViewTexture, CustomSampler,
        SAMPLER_NEAREST, SAMPLER_LINEAR, SAMPLER_ANISOTROPIC, SAMPLER_NEAREST_REPEAT, SAMPLER_LINEAR_REPEAT,
-       SAMPLER_ANISOTROPIC_REPEAT, SAMPLER_SHADOW, write_buffer!, write_texture!, is_srgb, draw_pipeline!, @glsl_str, @glsl_file, compile_glsl, GLSLError,
+       SAMPLER_ANISOTROPIC_REPEAT, SAMPLER_SHADOW, write_buffer!, write_texture!, is_srgb, draw_pipeline!, @glsl_file, compile_glsl, GLSLError,
        Font, JULIAMONO, DEJAVU_SANS, font_metrics, draw_text!, measure_text, measure_ink, clear_atlas!, draw_rect!,
        ID, Style, WidgetResult, label!, button!, checkbox!, slider!, choice!, text_field!, selectable_label!,
        TextArea, set_text!, append_text!, text_area!, selectable_text!,

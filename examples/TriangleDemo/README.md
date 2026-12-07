@@ -88,7 +88,7 @@ drawing the first frame 0.07 s; without it, the first frame takes 1.3 s.
 
 Do not read files from the package's directory at run time, so the program
 does not depend on where the package is installed. The shaders are compiled
-into constants with `glsl"..."`.
+into constants with `compile_glsl`.
 
 ## Testing
 

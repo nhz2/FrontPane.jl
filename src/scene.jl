@@ -610,8 +610,8 @@ end
 
 What draws triangles: a vertex shader, which places the corners, and a
 fragment shader, which colors the pixels. Both are given compiled, as SPIR-V
-words: write them in GLSL with [`@glsl_str`](@ref) or [`@glsl_file`](@ref),
-which compile them with the code that uses them. The bytes of a `.spv` file
+words: write them in GLSL with [`compile_glsl`](@ref) or [`@glsl_file`](@ref),
+which in a `const` compile them with the code that uses them. The bytes of a `.spv` file
 also work.
 
 The pipeline takes no description of vertices. The vertex shader is run once

@@ -90,7 +90,7 @@ end
 # The vertex shader runs once per corner, `gl_VertexIndex` counting them: three
 # for each triangle, which it reads from GPU memory at the address in
 # `constants`.
-const VERTEX_SHADER = glsl"""
+const VERTEX_SHADER = compile_glsl("""
     #version 450
     #extension GL_EXT_buffer_reference : require
 
@@ -105,10 +105,10 @@ const VERTEX_SHADER = glsl"""
         gl_Position = constants.transform * t.corners[gl_VertexIndex % 3];
         out_color = t.color.rgb;
     }
-    """vert
+    """, :vert)
 
 # The fragment shader runs once per pixel that a triangle covers.
-const FRAGMENT_SHADER = glsl"""
+const FRAGMENT_SHADER = compile_glsl("""
     #version 450
     layout(location = 0) in vec3 in_color;
     layout(location = 0) out vec4 out_color;
@@ -116,7 +116,7 @@ const FRAGMENT_SHADER = glsl"""
     void main() {
         out_color = vec4(in_color, 1.0);        // linear light; the window is sRGB
     }
-    """frag
+    """, :frag)
 
 # What the triangles need on the GPU. It belongs to the window and is freed with it.
 struct Scene

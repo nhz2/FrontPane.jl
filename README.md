@@ -319,7 +319,7 @@ struct Constants                     # as `Constants` in the shaders
     corners::UInt64                  # a GPUBuffer's address
 end
 
-const VERTEX_SHADER = glsl"""
+const VERTEX_SHADER = compile_glsl("""
     #version 450
     #extension GL_EXT_buffer_reference : require
     struct Vertex { vec4 position; vec4 color; };
@@ -332,7 +332,7 @@ const VERTEX_SHADER = glsl"""
         gl_Position = constants.transform * v.position;
         out_color = v.color;
     }
-    """vert
+    """, :vert)
 const FRAGMENT_SHADER = @glsl_file "shaders/cube.frag"    # or in a file of its own
 
 corners = GPUBuffer(window, CORNERS)                       # a Vector{Corner}, copied to the GPU
@@ -343,8 +343,8 @@ draw_pipeline!(commands.command_buffer, pipeline, Constants(transform, corners.a
 
 | | |
 |---|---|
-| `glsl"""..."""vert`, `@glsl_file "path.frag"` | GLSL compiled to SPIR-V with your code. The suffix or extension is the stage: `vert`, `frag`, `comp`, `geom`, `tesc`, `tese`. |
-| `compile_glsl(source, :frag)` | The same when the program runs; a mistake throws a `GLSLError`. |
+| `compile_glsl(source, :vert)` | GLSL compiled to SPIR-V; in a `const`, with your code. The stage is `:vert`, `:frag`, `:comp`, `:geom`, `:tesc` or `:tese`. A mistake throws a `GLSLError`. |
+| `@glsl_file "path.frag"` | A GLSL file, relative to the Julia file, compiled with your code; the extension is the stage. |
 | `GPUBuffer(window, data)`, `GPUBuffer(window, bytes)` | A copy of an array of plain data, or empty. `buffer.address` goes to shaders. |
 | `write_buffer!(buffer, data)` | New contents, read by the draws of the frame it is next submitted in; fine every frame. |
 | `GPUPipeline(window, vertex, fragment; depth = true, blend = false)` | `depth`: nearer hides farther. `blend`: lay colors over what is there by their alpha, which must be multiplied in. |
@@ -727,7 +727,7 @@ field = ViewTexture(window, view, w, h; layout = VK_IMAGE_LAYOUT_GENERAL)
 ```
 
 **Pipelines of your own** (compute, vertex input, other state) take the
-SPIR-V of `glsl"..."` as `@vkstruct VkShaderModuleCreateInfo(pCode = SHADER)`,
+SPIR-V of `compile_glsl` as `@vkstruct VkShaderModuleCreateInfo(pCode = SHADER)`,
 and can use the window's textures and samplers: put
 `FrontPane.texture_set_layout(window)` first in `pSetLayouts`, and bind
 `FrontPane.texture_set(window)` as set 0, before your own sets:
