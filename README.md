@@ -188,6 +188,15 @@ state.offset = scroll!(window, ID(LIST), area, state.offset; name = "Files") do 
 end
 ```
 
+**Disabling.** With `enabled = false`, a widget is grayed out and returns
+its value unchanged. Clicks on it still don't reach what is behind it, and
+`hovered` still works, to say why it is disabled. Text in a disabled text
+field or text area can still be selected and copied.
+
+```julia
+button!(window, ID(FILE, 1), row, "Save"; enabled = document.changed) && save(document)
+```
+
 **Names** (`name = "Speed"`) are for screen readers (not supported yet);
 give them to widgets that show a value rather than a label. **Keyboard:**
 Tab moves the focus, Enter or Space clicks, arrows change sliders; text

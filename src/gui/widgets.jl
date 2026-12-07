@@ -52,6 +52,10 @@
 #    nothing the user can change (`selectable_label!`) has no `use_thing!`,
 #    but still calls `_take_use!`, so that another widget's `use_*!` given its
 #    ID is an error rather than lost.
+#    A widget the user can change also takes `enabled::Bool = true`. Not
+#    enabled, it calls `_disabled!` instead of `_interact!` and takes no
+#    input, and draws itself as usual but not hovered, held or focused, with
+#    its text in `style.dim_text` and `style.disabled` for `style.accent`.
 # 5. Square corners (`_draw_box!`), colors from `gui.style`, lengths through
 #    `_px` so they follow `window.scale`, and `String` for text. A widget that
 #    shows no text saying what it is for (a slider, unlike a checkbox) takes
@@ -968,6 +972,32 @@ function _interact!(window::Window, id::ID, rect::PixelRect; focus_on_click::Boo
     return hovered, gui.active == id, clicked
 end
 
+# What a widget that is not enabled calls in place of `_interact!`, with
+# its `id` and where it is drawn. It is drawn, but it is not a widget the
+# user can use: it claims its ID, and takes the mouse from what is under it,
+# the scene included, as `block_mouse!` does, so that `hovered` says when
+# the mouse is over it (for a hint that says why it is not enabled). A
+# `use_*!` function given it throws, as a user could not use it.
+#
+# It takes no input. What the start of the frame gave it, from the last
+# frame, where it may have been enabled, it does not look at: a press, the
+# focus and its keys, a hold. As it is not seen with the focus or held, the
+# end of the frame lets those go, and closes its popup or file dialog, as for
+# a widget that is not drawn.
+function _disabled!(window::Window, id::ID, rect::PixelRect)
+    gui = window.gui
+    gui.used = true
+    _claim_id!(gui, id)
+    _add_region!(gui, id, _visible(window, rect))
+    use = pop!(gui.uses, id, nothing)
+    use === nothing || throw(_not_enabled(use, id))
+    return
+end
+
+# The error of a widget that is not enabled, given `use` by a `use_*!` function.
+_not_enabled(use::Use, id::ID) =
+    ArgumentError("`use_$(use.kind)!` was given $id, which is not enabled, so a user could not use it")
+
 # Whether an edit of the widget `id` (see `WidgetResult`) is done in this
 # frame, given whether the user changed its value in this frame
 # (`value_changed`) and whether it is `in_edit`, able to change over several
@@ -1278,7 +1308,9 @@ hovered(window, export_id) && label!(window, status_bar, "Write the scene to a .
 
 It is `false` while the mouse is locked or outside the window, for a widget
 covered by a popup or by [`block_mouse!`](@ref), and for one that was not
-drawn in the last frame. For a scroll area's `id`, it is about its bar.
+drawn in the last frame. For a scroll area's `id`, it is about its bar. For a
+widget given `enabled = false` it is `true` as for any other, to say why it is
+grayed out.
 """
 hovered(window::Window, id::ID) = _hovered(window.gui, id)
 

@@ -84,6 +84,28 @@ using Base.ScopedValues: @with
         @test get_clipboard(window) == "Select and copy me, but no editing"
         feed_key!(window, Buttons.key_escape); step!(app)
         @test !wants_keyboard(window)
+        # The color picker.
+        use_color_picker!(window, ID(1, 10), colorant"teal"); step!(app)
+        @test state.color == convert(RGB{Float32}, colorant"teal")
+        # Reset is enabled once something on the left changed, and puts it all back.
+        @test Gallery.widgets_changed(state)
+        use_button!(window, ID(1, 12)); step!(app)
+        @test !Gallery.widgets_changed(state) && state.level == Gallery.START.level
+        use_button!(window, ID(1, 12))
+        @test_throws "not enabled" step!(app)          # with nothing to reset, it cannot be clicked
+        step!(app)
+        # Unticked, the checkbox grays out the widgets on the left, which a user cannot use then.
+        use_checkbox!(window, ID(1, 11), false); step!(app)
+        feed_click!(window, ID(1, 1)); step!(app)
+        @test state.clicks == 0
+        use_slider!(window, ID(1, 3), 9)
+        @test_throws "not enabled" step!(app)
+        step!(app)
+        @test state.level == Gallery.START.level
+        # The widgets on the left are drawn before the checkbox: enabled again from the frame after.
+        use_checkbox!(window, ID(1, 11), true); step!(app); step!(app)
+        feed_click!(window, ID(1, 1)); step!(app)
+        @test state.clicks == 1
     end
 
     @testset "text" begin
@@ -108,6 +130,15 @@ using Base.ScopedValues: @with
         @test state.text_edits == 1 && !wants_keyboard(window) && !should_close(window)
         use_text_area!(window, ID(7, 2), "All new"); step!(app)
         @test text() == "All new" && state.text_edits == 2
+        # Not editable, it is text to select and copy, and typing does nothing.
+        use_checkbox!(window, ID(7, 7), false); step!(app)
+        feed_click!(window, ID(7, 2)); step!(app)
+        feed_key!(window, Buttons.key_a; holding = command)
+        feed_key!(window, Buttons.key_c; holding = command)
+        feed_text!(window, "typed"); step!(app)
+        @test text() == "All new" && get_clipboard(window) == "All new" && state.text_edits == 2
+        feed_key!(window, Buttons.key_escape); step!(app)
+        use_checkbox!(window, ID(7, 7), true); step!(app)
         # The long text is only read; a line added to it is followed while its end is in view.
         bytes = length(shown.bytes)
         use_button!(window, ID(7, 3)); step!(app)

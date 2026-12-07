@@ -78,6 +78,7 @@ precompile(_stop_platform, ())
 # compiles those on first use.
 precompile(label!, (Window, Rect, String))
 precompile(button!, (Window, ID, Rect, String))
+precompile(Core.kwcall, (@NamedTuple{enabled::Bool}, typeof(button!), Window, ID, Rect, String))
 precompile(checkbox!, (Window, ID, Rect, String, Bool))
 precompile(slider!, (Window, ID, Rect, Int, UnitRange{Int}))
 precompile(slider!, (Window, ID, Rect, Float64, Tuple{Float64,Float64}))

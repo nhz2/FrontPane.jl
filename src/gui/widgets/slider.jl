@@ -24,7 +24,7 @@ _format_value(value::AbstractFloat) = string(round(value; sigdigits = 4))
 _format_value(value) = string(value)
 
 """
-    slider!(window, id::ID, rect, value, range; format = ..., name = "") -> WidgetResult
+    slider!(window, id::ID, rect, value, range; format = ..., name = "", enabled = true) -> WidgetResult
 
 A slider filling `rect`, showing its value. Returns a [`WidgetResult`](@ref)
 whose value is the new value: `value`, or what the user chose by dragging
@@ -41,6 +41,7 @@ numbers are shown with up to four significant digits.
 
 `name` says what the slider is for, as a [`label!`](@ref) beside it says it
 to the eye. It is for screen readers, which FrontPane does not support yet.
+With `enabled = false` it is grayed out and cannot be changed (see [`button!`](@ref)).
 
 ```julia
 gain = slider!(window, ID(AUDIO, 1), rect, gain, 0:0.1:2; name = "Gain")[]
@@ -49,36 +50,41 @@ angle = slider!(window, ID(VIEW, 1), rect, angle, (0, 2π); format = a -> "\$(ro
 """
 function slider!(window::Window, id::ID, rect::Rect, value,
                  range::Union{AbstractRange,Tuple{Real,Real}}; format = _format_value,
-                 name::String = "")
+                 name::String = "", enabled::Bool = true)
     _check_drawing(window)
     rect = pixel_rect(window, rect)
     gui = window.gui
     style = gui.style
     widget = id
-    hovered, held, _ = _interact!(window, widget, rect)
-    focused = gui.focus == widget
     position = _slider_position(value, range)
     given = position
-    if _left_down_on_during_frame(gui, widget) && rect.width > 0 && !isnan(gui.mouse[1])    # NaN: the mouse left the window
-        position = clamp((gui.mouse[1] - rect.x) / rect.width, 0.0, 1.0)
-        value = _slider_value(position, range)
-    else
-        steps = _key_presses_for(window, widget, Buttons.key_right; repeats = true) -
-                _key_presses_for(window, widget, Buttons.key_left; repeats = true)
-        if steps != 0
-            value = _slider_value(position + steps * _slider_step(range), range)
+    if enabled
+        hovered, held, _ = _interact!(window, widget, rect)
+        focused = gui.focus == widget
+        if _left_down_on_during_frame(gui, widget) && rect.width > 0 && !isnan(gui.mouse[1])    # NaN: the mouse left the window
+            position = clamp((gui.mouse[1] - rect.x) / rect.width, 0.0, 1.0)
+            value = _slider_value(position, range)
+        else
+            steps = _key_presses_for(window, widget, Buttons.key_right; repeats = true) -
+                    _key_presses_for(window, widget, Buttons.key_left; repeats = true)
+            if steps != 0
+                value = _slider_value(position + steps * _slider_step(range), range)
+            end
         end
+        use = _take_use!(gui, id, :slider)
+        use === nothing || (value = _slider_value(_slider_position(use.number, range), range))
+        (hovered || held) && (gui.cursor = Cursors.resize_horizontal)
+    else
+        _disabled!(window, id, rect)
+        hovered = held = focused = false
     end
-    use = _take_use!(gui, id, :slider)
-    use === nothing || (value = _slider_value(_slider_position(use.number, range), range))
     range isa Tuple && (value = float(value))
     position = _slider_position(value, range)
     # Compared as positions: a value given between the elements of a range is
     # moved to the nearest one, which is not the user's doing.
     # Let go and taken again in one frame, the edit that was let go is done.
     edit_done = _edit_done!(gui, id; value_changed = position != given, in_edit = held,
-                            ended = gui.released_hold == id)
-    (hovered || held) && (gui.cursor = Cursors.resize_horizontal)
+                            ended = enabled && gui.released_hold == id)
 
     # Unlike the other widgets, a slider has rounded corners, which tell it apart.
     radius = floor(rect.height / 4)
@@ -87,9 +93,9 @@ function slider!(window::Window, id::ID, rect::Rect, value,
     # clip, so that its left corners stay rounded.
     edge = focused ? max(1.0, _px(window, 1.5)) : 0.0
     push_clip!(window, PixelRect(rect.x, rect.y, round(rect.width * position), rect.height))
-    draw_rect!(window, inset(rect, edge), style.accent; radius = max(0, radius - edge))
+    draw_rect!(window, inset(rect, edge), enabled ? style.accent : style.disabled; radius = max(0, radius - edge))
     pop_clip!(window)
-    _draw_label!(window, string(format(value)), rect, style.text; align = :center)
+    _draw_label!(window, string(format(value)), rect, enabled ? style.text : style.dim_text; align = :center)
     return WidgetResult(value, edit_done, held)
 end
 

@@ -27,6 +27,11 @@ include("cube.jl")
 const PAGES = (:widgets, :text, :drawing, :input, :drop, :files, :window)
 const FRUITS = (:apple, :pear, :plum)
 
+# What the widgets on the left of the widgets page start with, and what its
+# Reset button puts back.
+const START = (; clicks = 0, checked = true, level = 3, amount = 0.5, fruit = :apple, name = "Type here",
+               notes = "Tab moves between fields", color = RGB{Float32}(0.95, 0.55, 0.2))
+
 # What the text page starts with, to edit.
 const EDITED_TEXT = """
     # Text of many lines, to edit.
@@ -66,13 +71,15 @@ Base.@kwdef mutable struct State
     angle::Float64 = 0.0
     time::Float64 = 0.0
     # The widgets page.
-    clicks::Int = 0
-    checked::Bool = true
-    level::Int = 3
-    amount::Float64 = 0.5
-    fruit::Symbol = :apple
-    name::String = "Type here"
-    notes::String = "Tab moves between fields"
+    clicks::Int = START.clicks
+    checked::Bool = START.checked
+    level::Int = START.level
+    amount::Float64 = START.amount
+    fruit::Symbol = START.fruit
+    name::String = START.name
+    notes::String = START.notes
+    color::RGB{Float32} = START.color
+    widgets_enabled::Bool = true            # the widgets on the left can be used
     row_clicked::Int = 0
     list_offset::Float64 = 0
     font_size::Int = 14
@@ -82,6 +89,7 @@ Base.@kwdef mutable struct State
     shown::TextArea = TextArea(long_text(200_000))
     line_numbers::Bool = true
     wrap::Bool = true
+    editable::Bool = true                   # the text to edit is enabled
     line_spacing::Float64 = 1.2
     text_changes::Int = 0                   # frames in which the user changed the text to edit
     text_edits::Int = 0                     # edits that were finished
@@ -215,36 +223,54 @@ end
 
 # --- The pages. The first number of a widget's ID is its page.
 
+# Whether a widget on the left of the widgets page is not as it started.
+widgets_changed(state::State) =
+    (state.clicks, state.checked, state.level, state.amount, state.fruit, state.name, state.notes, state.color) !=
+    values(START)
+
+function reset_widgets!(state::State)
+    (; clicks, checked, level, amount, fruit, name, notes, color) = START
+    state.clicks, state.checked, state.level, state.amount = clicks, checked, level, amount
+    state.fruit, state.name, state.notes, state.color = fruit, name, notes, color
+    return
+end
+
 function widgets_page!(app::App, at)
     window, state = app.window, app.state
     rows = Rows(at.left, row_height(window); gap = 0.012)
     label!(window, row!(rows), "Every kind of widget. Tab and Shift+Tab move between them."; color = window.gui.style.dim_text)
+    # Every widget the user can use takes `enabled`; given `false`, it is
+    # grayed out and does nothing (see the checkbox on the right).
+    enabled = state.widgets_enabled
 
     # A button as wide as its text, sized with `text_box`, and a label next to it.
     row = row!(rows)
     width = text_box(window, "Click me"; padding = window.gui.style.padding).width
     button, rest = cut_left(row, width; gap = 0.01)
-    button!(window, ID(1, 1), button, "Click me") && (state.clicks += 1)
+    button!(window, ID(1, 1), button, "Click me"; enabled) && (state.clicks += 1)
     label!(window, rest, "clicked $(state.clicks) times")
 
-    state.checked = checkbox!(window, ID(1, 2), row!(rows), "A checkbox", state.checked)[]
+    state.checked = checkbox!(window, ID(1, 2), row!(rows), "A checkbox", state.checked; enabled)[]
     # A slider shows its value, not what it is for: that is the label beside
     # it, and the `name` given to it for screen readers.
     place, name = named(window, rows, "Whole steps")
-    state.level = slider!(window, ID(1, 3), place, state.level, 0:10; name)[]
+    state.level = slider!(window, ID(1, 3), place, state.level, 0:10; name, enabled)[]
     place, name = named(window, rows, "Any value")
     state.amount = slider!(window, ID(1, 4), place, state.amount, (0.0, 1.0);
-                           format = value -> "$(round(Int, 100 * value)) %", name)[]
+                           format = value -> "$(round(Int, 100 * value)) %", name, enabled)[]
     place, name = named(window, rows, "One of")
-    state.fruit = choice!(window, ID(1, 5), place, state.fruit, FRUITS; name)[]
+    state.fruit = choice!(window, ID(1, 5), place, state.fruit, FRUITS; name, enabled)[]
     place, name = named(window, rows, "Text")
-    state.name = text_field!(window, ID(1, 6), place, state.name; name)[]
+    state.name = text_field!(window, ID(1, 6), place, state.name; name, enabled)[]
     place, name = named(window, rows, "More text")
-    state.notes = text_field!(window, ID(1, 7), place, state.notes; name)[]
+    state.notes = text_field!(window, ID(1, 7), place, state.notes; name, enabled)[]
+    # A swatch that opens a color wheel in a popup, over everything else.
+    place, name = named(window, rows, "Color")
+    state.color = color_picker!(window, ID(1, 10), place, state.color; name, enabled)[]
 
     # The style is a property of the window and can be changed at any time.
     place, name = named(window, rows, "Font size")
-    state.font_size = slider!(window, ID(1, 8), place, state.font_size, 10:22; name)[]
+    state.font_size = slider!(window, ID(1, 8), place, state.font_size, 10:22; name, enabled)[]
     window.gui.style.font_size = state.font_size
 
     place, _ = named(window, rows, "Read only")
@@ -256,8 +282,21 @@ function widgets_page!(app::App, at)
         label!(window, place, string(align); align)
     end
 
-    # A scroll area lays its content out in rows, as many as there are.
     rows = Rows(at.right, row_height(window); gap = 0.012)
+    state.widgets_enabled = checkbox!(window, ID(1, 11), row!(rows), "Enable the widgets on the left",
+                                      state.widgets_enabled)[]
+    # A button that can only be used when there is something for it to do.
+    # Not enabled, it still tells `hovered` that the mouse is over it, to say why.
+    row = row!(rows)
+    width = text_box(window, "Reset"; padding = window.gui.style.padding).width
+    button, rest = cut_left(row, width; gap = 0.01)
+    changed = widgets_changed(state)
+    button!(window, ID(1, 12), button, "Reset"; enabled = changed) && reset_widgets!(state)
+    hint = changed ? "Puts the left side back" :
+           hovered(window, ID(1, 12)) ? "Change something first" : "Nothing to reset yet"
+    label!(window, rest, hint; color = changed ? window.gui.style.text : window.gui.style.dim_text)
+
+    # A scroll area lays its content out in rows, as many as there are.
     label!(window, row!(rows), state.row_clicked == 0 ? "A list that scrolls. Drag the bar or use the wheel." :
                                                          "Row $(state.row_clicked) was clicked.")
     state.list_offset = scroll!(window, ID(1, 100), rows.area, state.list_offset; name = "Rows") do list
@@ -397,17 +436,20 @@ function text_page!(app::App, at)
     # whether it changed in this frame, and when an edit is finished.
     rows = Rows(at.left, height; gap)
     label!(window, row!(rows), "Text to edit. Tab indents, Ctrl+Z undoes."; color = style.dim_text)
-    numbers, wrap = split_columns(row!(rows), 2; gap = 0.01)
+    numbers, wrap, editable = split_columns(row!(rows), 3; gap = 0.01)
     state.line_numbers = checkbox!(window, ID(7, 1), numbers, "Line numbers", state.line_numbers)[]
     # Without wrapping, a line is one row, and the rows are scrolled sideways.
     state.wrap = checkbox!(window, ID(7, 6), wrap, "Wrap", state.wrap)[]
+    # Not enabled, the text is grayed out and cannot be edited, but can still be selected and copied.
+    state.editable = checkbox!(window, ID(7, 7), editable, "Editable", state.editable)[]
     # How high a row of text is belongs to the style, like the font size.
     place, name = named(window, rows, "Line spacing")
     state.line_spacing = slider!(window, ID(7, 5), place, state.line_spacing, (1.0, 2.0); name)[]
     style.line_spacing = state.line_spacing
     status, place = cut_bottom(rows.area, height; gap)
     result = text_area!(window, ID(7, 2), place, state.edited; line_numbers = state.line_numbers,
-                        wrap = state.wrap, indent_with_tab = true, name = "Text to edit")
+                        wrap = state.wrap, indent_with_tab = true, name = "Text to edit",
+                        enabled = state.editable)
     result[] && (state.text_changes += 1)
     result.edit_done && (state.text_edits += 1)
     label!(window, status, "$(length(state.edited.bytes)) bytes   $(state.text_changes) changes   " *

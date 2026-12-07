@@ -45,6 +45,7 @@ with_logger(logger) do
         include("text.jl")
         include("widgets.jl")
         include("text_area.jl")
+        include("enabled.jl")
         get(ENV, "FRONTPANE_TEST_DISPLAY", "false") == "true" && include("onscreen.jl")
     end
 end

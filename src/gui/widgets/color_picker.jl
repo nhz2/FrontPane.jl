@@ -57,6 +57,10 @@ end
 _text_on(color::RGB{Float32}) =
     gray(convert(Gray{Float32}, color)) > 0.6f0 ? RGBA{Float32}(0.08, 0.08, 0.1, 1) : RGBA{Float32}(1, 1, 1, 1)
 
+# The color halfway between `color` and `other`.
+_halfway(color::RGB{Float32}, other::RGBA{Float32}) =
+    RGB{Float32}((color.r + other.r) / 2, (color.g + other.g) / 2, (color.b + other.b) / 2)
+
 _picker_result(::Colorant, color::RGB{Float32}) = color
 _picker_result(given::TransparentColor, color::RGB{Float32}) =
     RGBA{Float32}(color.r, color.g, color.b, Colors.alpha(given))
@@ -76,7 +80,7 @@ function _arrow_steps(window::Window, id::ID, plus::Button, minus::Button)
 end
 
 """
-    color_picker!(window, id::ID, rect, color; name = "") -> WidgetResult
+    color_picker!(window, id::ID, rect, color; name = "", enabled = true) -> WidgetResult
 
 A swatch of `color` filling `rect`, with its hex code on it. Clicking it, or
 pressing Enter or Space while it has keyboard focus, opens a popup under it
@@ -106,7 +110,8 @@ and Right for saturation), ten times as far with Shift.
 
 `name` says what the color is for, as a [`label!`](@ref) beside the swatch
 says it to the eye. It is for screen readers, which FrontPane does not
-support yet.
+support yet. With `enabled = false` it is grayed out, and does not open (see
+[`button!`](@ref)).
 
 ```julia
 state.color = color_picker!(window, ID(LOOK, 1), rect, state.color; name = "Fill")[]
@@ -114,43 +119,52 @@ state.color = color_picker!(window, ID(LOOK, 1), rect, state.color; name = "Fill
 
 To choose a color in a test, use [`use_color_picker!`](@ref).
 """
-function color_picker!(window::Window, id::ID, rect::Rect, color::Colorant; name::String = "")
+function color_picker!(window::Window, id::ID, rect::Rect, color::Colorant; name::String = "",
+                       enabled::Bool = true)
     _check_drawing(window)
     rect = pixel_rect(window, rect)
     gui = window.gui
     style = gui.style
     current = given = convert(RGB{Float32}, Colors.color(color))
-    use = _take_use!(gui, id, :color_picker)
-    use === nothing || (current = use.color)
-    was_open = gui.popup == id
-    hovered, held, clicked = _interact!(window, id, rect)
-    focused = gui.focus == id
-    by_key = _key_presses_for(window, id, Buttons.key_enter) + _key_presses_for(window, id, Buttons.key_space) > 0
-    clicked |= by_key
-    if clicked
-        if was_open
-            _close_popup!(gui, id; restore = by_key)
-        else
-            # Opening a popup closes any other.
-            _open_popup!(gui, id, PickerPopup(_to_hsv(current, (0.0f0, 0.0f0, 0.0f0)),
-                                              current, current, ""); focused)
+    if enabled
+        use = _take_use!(gui, id, :color_picker)
+        use === nothing || (current = use.color)
+        was_open = gui.popup == id
+        hovered, held, clicked = _interact!(window, id, rect)
+        focused = gui.focus == id
+        by_key = _key_presses_for(window, id, Buttons.key_enter) + _key_presses_for(window, id, Buttons.key_space) > 0
+        clicked |= by_key
+        if clicked
+            if was_open
+                _close_popup!(gui, id; restore = by_key)
+            else
+                # Opening a popup closes any other.
+                _open_popup!(gui, id, PickerPopup(_to_hsv(current, (0.0f0, 0.0f0, 0.0f0)),
+                                                  current, current, ""); focused)
+            end
         end
+        open = gui.popup == id
+        hovered && (gui.cursor = Cursors.hand)
+    else
+        # Its popup is not drawn, so it closes at the end of the frame.
+        _disabled!(window, id, rect)
+        was_open = hovered = held = focused = open = false
     end
-    open = gui.popup == id
-    hovered && (gui.cursor = Cursors.hand)
 
     _draw_box!(window, rect, held || hovered || open ? style.hover : style.widget; focused,
                outline = style.border)
     edge = max(2.0, _px(window, 3))
-    draw_rect!(window, inset(rect, edge), current)
-    _draw_label!(window, _hex(current), rect, _text_on(current); align = :center)
+    # Not enabled, the color is shown halfway to the color of the box, grayed out.
+    shown = enabled ? current : _halfway(current, style.widget)
+    draw_rect!(window, inset(rect, edge), shown)
+    _draw_label!(window, _hex(current), rect, _text_on(shown); align = :center)
 
     if open
         gui.popup_seen = true
         current = _color_popup!(window, id, rect, current, was_open)
     end
     # It is in an edit while its popup is open, which may have closed by now.
-    in_edit = gui.popup == id
+    in_edit = open && gui.popup == id
     edit_done = _edit_done!(gui, id; value_changed = current != given, in_edit)
     return WidgetResult(_picker_result(color, current), edit_done, in_edit)
 end

@@ -1,7 +1,7 @@
 # `choice!`: one of a few options, side by side.
 
 """
-    choice!(window, id::ID, rect, value, options; format = string, name = "") -> WidgetResult
+    choice!(window, id::ID, rect, value, options; format = string, name = "", enabled = true) -> WidgetResult
 
 A row of buttons filling `rect`, one for each of `options` (a tuple or
 vector), of which the one equal to `value` is lit. Returns a
@@ -14,49 +14,57 @@ Use it to pick one of a few alternatives that are all worth seeing at once.
 
 `name` says what the choice is for, as a [`label!`](@ref) beside it says it
 to the eye. It is for screen readers, which FrontPane does not support yet.
+With `enabled = false` it is grayed out and cannot be changed (see [`button!`](@ref)).
 
 ```julia
 mode = choice!(window, ID(VIEW, 2), rect, mode, (:orbit, :pan, :zoom); name = "Mode")[]
 ```
 """
 function choice!(window::Window, id::ID, rect::Rect, value,
-                 options::Union{Tuple,AbstractVector}; format = string, name::String = "")
+                 options::Union{Tuple,AbstractVector}; format = string, name::String = "",
+                 enabled::Bool = true)
     _check_drawing(window)
     rect = pixel_rect(window, rect)
     gui = window.gui
     style = gui.style
     widget = id
-    hovered, held, clicked = _interact!(window, widget, rect)
-    focused = gui.focus == widget
     count = length(options)
     segment = count == 0 ? rect.width : rect.width / count
-    # The mouse position is NaN while the mouse is outside the window.
-    under_mouse = count == 0 || segment <= 0 || !(hovered || held) || isnan(gui.mouse[1]) ? 0 :
-                  clamp(floor(Int, (gui.mouse[1] - rect.x) / segment) + 1, 1, count)
     selected = something(findfirst(isequal(value), options), 0)
     given = selected
-    if clicked && under_mouse != 0
-        selected = under_mouse
-    elseif count > 0
-        steps = _key_presses_for(window, widget, Buttons.key_right; repeats = true) -
-                _key_presses_for(window, widget, Buttons.key_left; repeats = true)
-        steps != 0 && (selected = clamp(max(selected, 1) + steps, 1, count))
-    end
-    use = _take_use!(gui, id, :choice)
-    if use !== nothing
-        # A loop, not `findfirst` with a function of its own, which Base calls
-        # by dynamic dispatch.
-        chosen = 0
-        for (index, option) in enumerate(options)
-            string(option) == use.text && (chosen = index; break)
+    if enabled
+        hovered, held, clicked = _interact!(window, widget, rect)
+        focused = gui.focus == widget
+        # The mouse position is NaN while the mouse is outside the window.
+        under_mouse = count == 0 || segment <= 0 || !(hovered || held) || isnan(gui.mouse[1]) ? 0 :
+                      clamp(floor(Int, (gui.mouse[1] - rect.x) / segment) + 1, 1, count)
+        if clicked && under_mouse != 0
+            selected = under_mouse
+        elseif count > 0
+            steps = _key_presses_for(window, widget, Buttons.key_right; repeats = true) -
+                    _key_presses_for(window, widget, Buttons.key_left; repeats = true)
+            steps != 0 && (selected = clamp(max(selected, 1) + steps, 1, count))
         end
-        chosen == 0 && throw(ArgumentError(
-            "`use_choice!` was given $(repr(use.text)), which is not an option of $id"))
-        selected = chosen
+        use = _take_use!(gui, id, :choice)
+        if use !== nothing
+            # A loop, not `findfirst` with a function of its own, which Base
+            # calls by dynamic dispatch.
+            chosen = 0
+            for (index, option) in enumerate(options)
+                string(option) == use.text && (chosen = index; break)
+            end
+            chosen == 0 && throw(ArgumentError(
+                "`use_choice!` was given $(repr(use.text)), which is not an option of $id"))
+            selected = chosen
+        end
+        hovered && (gui.cursor = Cursors.hand)
+    else
+        _disabled!(window, id, rect)
+        hovered = held = focused = false
+        under_mouse = 0
     end
     selected != 0 && (value = options[selected])
     edit_done = selected != given           # each change is an edit of its own
-    hovered && (gui.cursor = Cursors.hand)
 
     _draw_box!(window, rect, style.widget; focused)
     edge = focused ? max(1.0, _px(window, 1.5)) : 0.0
@@ -65,14 +73,14 @@ function choice!(window::Window, id::ID, rect::Rect, value,
         # Segment edges are shared, so that rounding never leaves a gap.
         x0 = round(rect.x + (index - 1) * segment)
         x1 = round(rect.x + index * segment)
-        lit = index == selected ? style.accent :
+        lit = index == selected ? (enabled ? style.accent : style.disabled) :
               index == under_mouse && (hovered || held) ? style.hover : nothing
         if lit !== nothing
             left, right = max(x0, inner.x), min(x1, inner.x + inner.width)
             draw_rect!(window, PixelRect(left, inner.y, right - left, inner.height), lit)
         end
-        _draw_label!(window, string(format(option)), PixelRect(x0, rect.y, x1 - x0, rect.height), style.text;
-                     align = :center)
+        _draw_label!(window, string(format(option)), PixelRect(x0, rect.y, x1 - x0, rect.height),
+                     enabled ? style.text : style.dim_text; align = :center)
     end
     return WidgetResult(value, edit_done, false)
 end

@@ -1,7 +1,7 @@
 # `button!`: something to click.
 
 """
-    button!(window, id::ID, rect, label) -> Bool
+    button!(window, id::ID, rect, label; enabled = true) -> Bool
 
 A button filling `rect`, a [`Rect`](@ref): in fractions of the window's
 width and height. Returns `true` in the frame it is clicked, which
@@ -11,22 +11,45 @@ pressed while it has keyboard focus.
 ```julia
 button!(window, ID(TOOLBAR, 1), Rect(0.02, 0.02, 0.15, 0.05), "Save") && save(document)
 ```
+
+With `enabled = false` it is grayed out and returns `false`. Every widget
+the user can change takes `enabled`:
+
+```julia
+button!(window, ID(TOOLBAR, 1), rect, "Save"; enabled = document.changed) && save(document)
+```
+
+A disabled widget is drawn in `dim_text` and `disabled` (see [`Style`](@ref))
+and returns its value unchanged. It ignores the mouse and keyboard, and Tab
+skips it, but it still blocks the mouse from what is behind it (see
+[`wants_mouse`](@ref)), and [`hovered`](@ref) still works, to say why it is
+disabled. Disabled while in use, it loses the focus, closes its popup, and
+finishes its edit (see [`WidgetResult`](@ref)). A disabled text field or
+text area is still text to select and copy, as [`selectable_label!`](@ref)
+and [`selectable_text!`](@ref) are. A `use_*!`
+function given a disabled widget makes it throw an `ArgumentError`, as a
+user could not use it.
 """
-function button!(window::Window, id::ID, rect::Rect, label::String)
+function button!(window::Window, id::ID, rect::Rect, label::String; enabled::Bool = true)
     _check_drawing(window)
     rect = pixel_rect(window, rect)
     gui = window.gui
     style = gui.style
     widget = id
-    hovered, held, clicked = _interact!(window, widget, rect)
-    focused = gui.focus == widget
-    if _key_presses_for(window, widget, Buttons.key_enter) + _key_presses_for(window, widget, Buttons.key_space) > 0
-        clicked = true
+    if enabled
+        hovered, held, clicked = _interact!(window, widget, rect)
+        focused = gui.focus == widget
+        if _key_presses_for(window, widget, Buttons.key_enter) + _key_presses_for(window, widget, Buttons.key_space) > 0
+            clicked = true
+        end
+        _take_use!(gui, id, :button) === nothing || (clicked = true)
+        hovered && (gui.cursor = Cursors.hand)
+    else
+        _disabled!(window, id, rect)
+        hovered = held = clicked = focused = false
     end
-    _take_use!(gui, id, :button) === nothing || (clicked = true)
-    hovered && (gui.cursor = Cursors.hand)
     _draw_box!(window, rect, held ? style.accent : hovered ? style.hover : style.widget; focused)
-    _draw_label!(window, label, rect, style.text; align = :center)
+    _draw_label!(window, label, rect, enabled ? style.text : style.dim_text; align = :center)
     return clicked
 end
 

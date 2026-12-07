@@ -67,7 +67,7 @@ function _word_end(characters::Vector{Char}, position::Int)
 end
 
 """
-    text_field!(window, id::ID, rect, text::String; name = "") -> WidgetResult{String}
+    text_field!(window, id::ID, rect, text::String; name = "", enabled = true) -> WidgetResult{String}
 
 A one-line text field filling `rect`. Returns a [`WidgetResult`](@ref) whose
 value is the new text: `text`, or what it became through the user's editing
@@ -83,6 +83,9 @@ title = text_field!(window, ID(FORM, 1), rect, title; name = "Title")[]
 
 `name` says what the field is for, as a [`label!`](@ref) beside it says it
 to the eye. It is for screen readers, which FrontPane does not support yet.
+With `enabled = false` it is grayed out and its text cannot be changed: it
+is a [`selectable_label!`](@ref) in a box, which can be selected and copied
+(see [`button!`](@ref) for what else not being enabled means).
 
 Click the field to put the caret there, or reach it with Tab, which selects
 all of its text. Then:
@@ -111,7 +114,8 @@ caret is (see [`start_text_input!`](@ref)), for input methods. Where what an
 input method is composing is the application's to show (`EventTags.composition`,
 see [`Event`](@ref)), it is shown underlined at the caret.
 """
-function text_field!(window::Window, id::ID, rect::Rect, text::String; name::String = "")
+function text_field!(window::Window, id::ID, rect::Rect, text::String; name::String = "",
+                     enabled::Bool = true)
     _check_drawing(window)
     field = pixel_rect(window, rect)
     gui = window.gui
@@ -120,19 +124,27 @@ function text_field!(window::Window, id::ID, rect::Rect, text::String; name::Str
     given = text
     # What is dropped on it gives it the focus, as a click does (see
     # `_fold_keyboard!`), and goes in with its keys (see `_line_input!`).
-    target = drop_target!(window, id, rect; text = true)
-    push!(gui.drop_targets_taking_focus, id)
+    # One that is not enabled takes nothing, and keeps drops from what it covers.
+    target = drop_target!(window, id, rect; text = enabled)
+    enabled && push!(gui.drop_targets_taking_focus, id)
     hovered, held, _ = _interact!(window, id, field; focus_on_click = true)
     use = _take_use!(gui, id, :text_field)
-    use === nothing || (text = use.text)
-    result, focused = _line_input!(window, id, inner, text, hovered, held; editable = true, takes_drops = true)
-    edit_done = _edit_done!(gui, id; value_changed = result != given, in_edit = focused)
+    if use !== nothing
+        enabled || throw(_not_enabled(use, id))
+        text = use.text
+    end
+    # Not enabled, it is text to select, as `selectable_label!` is.
+    result, focused = _line_input!(window, id, inner, text, hovered, held; editable = enabled,
+                                   takes_drops = enabled)
+    # Selecting is not editing.
+    in_edit = enabled && focused
+    edit_done = _edit_done!(gui, id; value_changed = result != given, in_edit)
     # Something that would go in is being dragged over it: outlined as with
     # focus, which a drop gives it.
     _draw_box!(window, field, style.field; focused = focused || target.hovering,
                outline = hovered ? style.hover : style.border)
-    _draw_line!(window, inner, result, focused; editable = true)
-    return WidgetResult(result, edit_done, focused)
+    _draw_line!(window, inner, result, focused; editable = enabled, color = enabled ? style.text : style.dim_text)
+    return WidgetResult(result, edit_done, in_edit)
 end
 
 # How far text `width` wide is moved to the right to align it in `room`; 0 if

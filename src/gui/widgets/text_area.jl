@@ -7,7 +7,7 @@ const _NO_BYTES = UInt8[]
 
 """
     text_area!(window, id::ID, rect, area::TextArea; line_numbers = false, wrap = true,
-               indent_with_tab = false, name = "") -> WidgetResult{Bool}
+               indent_with_tab = false, name = "", enabled = true) -> WidgetResult{Bool}
 
 Text of many lines to edit, filling `rect`: wrapped to its width, with a
 scroll bar on the right and, with `line_numbers = true`, the number of each
@@ -70,25 +70,37 @@ ends a line; Enter types the kind the text already has around the caret,
 `"\\r\\n"` or `"\\n"`. Text can be dropped on it from other programs, as on a
 text field. `name` says what the text is for, for screen readers.
 
+With `enabled = false` it is grayed out and its text cannot be changed:
+it is a [`selectable_text!`](@ref), which can be scrolled, selected and
+copied (see [`button!`](@ref) for what else not being enabled means).
+
 See also [`selectable_text!`](@ref), for text that is only read, and
 [`use_text_area!`](@ref).
 """
 function text_area!(window::Window, id::ID, rect::Rect, area::TextArea; line_numbers::Bool = false,
-                    wrap::Bool = true, indent_with_tab::Bool = false, name::String = "")
+                    wrap::Bool = true, indent_with_tab::Bool = false, name::String = "",
+                    enabled::Bool = true)
     _check_drawing(window)
     gui = window.gui
     _begin_text_area!(area)
     use = _take_use!(gui, id, :text_area)
-    use === nothing || _edit!(area, 0, area.length, codeunits(use.text))
+    if use !== nothing
+        enabled || throw(_not_enabled(use, id))
+        _edit!(area, 0, area.length, codeunits(use.text))
+    end
     # What is dropped on it gives it the focus, as a click does, and goes in
-    # where it is dropped.
-    target = drop_target!(window, id, rect; text = true)
-    push!(gui.drop_targets_taking_focus, id)
-    _text_area!(window, id, pixel_rect(window, rect), area; editable = true, line_numbers, wrap,
-                indent_with_tab, drop_hovering = target.hovering)
-    focused = gui.focus == id
-    edit_done = _edit_done!(gui, id; value_changed = area.changed, in_edit = focused)
-    return WidgetResult(area.changed, edit_done, focused)
+    # where it is dropped. One that is not enabled takes nothing, and keeps
+    # drops from what it covers.
+    target = drop_target!(window, id, rect; text = enabled)
+    enabled && push!(gui.drop_targets_taking_focus, id)
+    # Not enabled, it is text to select, as `selectable_text!` is.
+    _text_area!(window, id, pixel_rect(window, rect), area; editable = enabled, line_numbers, wrap,
+                indent_with_tab, drop_hovering = target.hovering,
+                text_color = enabled ? gui.style.text : gui.style.dim_text)
+    # Selecting is not editing.
+    in_edit = enabled && gui.focus == id
+    edit_done = _edit_done!(gui, id; value_changed = area.changed, in_edit)
+    return WidgetResult(area.changed, edit_done, in_edit)
 end
 
 """
@@ -125,7 +137,7 @@ function selectable_text!(window::Window, id::ID, rect::Rect, area::TextArea; li
     _begin_text_area!(area)
     _take_use!(window.gui, id, :selectable_text)        # only to reject another widget's
     _text_area!(window, id, pixel_rect(window, rect), area; editable = false, line_numbers, wrap,
-                indent_with_tab = false, drop_hovering = false)
+                indent_with_tab = false, drop_hovering = false, text_color = window.gui.style.text)
     return
 end
 
@@ -191,9 +203,11 @@ end
 
 # The text area `id` in `field`, for `text_area!` and `selectable_text!`,
 # which have made sure that `area` has the text given: its input, and
-# drawing it. `area.changed` says whether the user changed the text.
+# drawing it, its text in `text_color`. `area.changed` says whether the
+# user changed the text.
 function _text_area!(window::Window, id::ID, field::PixelRect, area::TextArea; editable::Bool,
-                     line_numbers::Bool, wrap::Bool, indent_with_tab::Bool, drop_hovering::Bool)
+                     line_numbers::Bool, wrap::Bool, indent_with_tab::Bool, drop_hovering::Bool,
+                     text_color::RGBA{Float32})
     gui = window.gui
     hovered, held, _ = _interact!(window, id, field; focus_on_click = true,
                                   takes_tab = editable && indent_with_tab, takes_enter = editable,
@@ -327,7 +341,7 @@ function _text_area!(window::Window, id::ID, field::PixelRect, area::TextArea; e
                _contains(parts.bottom_bar, mouse) ? :across : :none
     hovered && over_bar === :none && (gui.cursor = Cursors.text)
     _draw_text_area!(window, id, field, area, parts; focused, editable, line_numbers, wrap,
-                     outlined = focused || drop_hovering, hovered, over_bar)
+                     outlined = focused || drop_hovering, hovered, over_bar, text_color)
     return
 end
 
@@ -621,10 +635,10 @@ end
 
 # Draw a text area: its box, the line numbers, the rows in view with the
 # selection and the caret, and the scroll bars. `over_bar` is the bar that
-# the mouse is over, as `held_bar` has them.
+# the mouse is over, as `held_bar` has them. The rows are drawn in `text_color`.
 function _draw_text_area!(window::Window, id::ID, field::PixelRect, area::TextArea, parts::TextAreaParts;
                           focused::Bool, editable::Bool, line_numbers::Bool, wrap::Bool, outlined::Bool,
-                          hovered::Bool, over_bar::Symbol)
+                          hovered::Bool, over_bar::Symbol, text_color::RGBA{Float32})
     gui = window.gui
     style = gui.style
     pens = gui.positions
@@ -697,7 +711,7 @@ function _draw_text_area!(window::Window, id::ID, field::PixelRect, area::TextAr
             left = min(left, right)
             draw_rect!(window, PixelRect(lines_left + row.x + left, y, right - left, line), highlight)
         end
-        width, _ = draw_text!(window, text, lines_left + row.x, y + parts.text_top; size, color = style.text)
+        width, _ = draw_text!(window, text, lines_left + row.x, y + parts.text_top; size, color = text_color)
         area.widest_seen = max(area.widest_seen, row.x + width)
         if row.piece == area.composing_piece
             # What is being composed is underlined, as text that is not finished is.

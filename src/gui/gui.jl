@@ -16,7 +16,8 @@ can be assigned.
   terminal; 1.2 unless it is assigned, which is about what editors have.
 - Colors: `panel` (for backgrounds you draw behind groups of widgets),
   `widget`, `hover`, `accent`, `selection` (behind selected text), `field`,
-  `border`, `text`, `dim_text`.
+  `border`, `text`, `dim_text`. A widget given `enabled = false` draws its
+  text in `dim_text`, and `disabled` where it would use `accent`.
 """
 Base.@kwdef mutable struct Style
     font_size::Float64 = 14
@@ -32,6 +33,7 @@ Base.@kwdef mutable struct Style
     border::RGBA{Float32} = RGBA{Float32}(0.36, 0.39, 0.46, 1)
     text::RGBA{Float32} = RGBA{Float32}(0.93, 0.94, 0.96, 1)
     dim_text::RGBA{Float32} = RGBA{Float32}(0.62, 0.65, 0.71, 1)
+    disabled::RGBA{Float32} = RGBA{Float32}(0.33, 0.36, 0.43, 1)
 end
 
 # FrontPane's own IDs (see `ID`, in `events.jl`) have a fourth number that is

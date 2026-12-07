@@ -353,7 +353,8 @@ use_file_dialog!(window::Window, id::ID, ::Nothing) = _use!(window, id, Use(:fil
 
 """
     file_picker!(window, id::ID, rect, label, paths::Vector{String}; save = false, folders = false,
-                 multiple = false, title = "", folder = "", name = "", filters = []) -> WidgetResult
+                 multiple = false, title = "", folder = "", name = "", filters = [],
+                 enabled = true) -> WidgetResult
 
 A button filling `rect`, with `label` on it, that asks the user for files.
 Clicking it, or pressing Enter or Space while it has keyboard focus, opens a
@@ -389,16 +390,28 @@ Like a popup, the dialog is open only while the button is drawn: not drawing
 it closes the dialog. Only one file dialog of a window is open at a time.
 To choose in a test, use [`use_file_picker!`](@ref); [`feed_drop!`](@ref)
 drops on the button, or on the panel while it is open, both by its `id`.
+With `enabled = false` it is grayed out, does not open, and takes no drops
+(see [`button!`](@ref)).
 """
 function file_picker!(window::Window, id::ID, rect::Rect, label::String, paths::Vector{String};
                       save::Bool = false, folders::Bool = false, multiple::Bool = false, title::String = "",
                       folder::String = "", name::String = "",
-                      filters::Vector{Pair{String,Vector{String}}} = _NO_FILTERS)
+                      filters::Vector{Pair{String,Vector{String}}} = _NO_FILTERS, enabled::Bool = true)
     _check_drawing(window)
     options = _file_dialog_options(save, folders, multiple, title, folder, name, filters)
     gui = window.gui
     style = gui.style
     button = pixel_rect(window, rect)
+    if !enabled
+        # A button that takes no drops, but keeps them from what it covers. Its
+        # dialog is not drawn, so it closes at the end of the frame.
+        _disabled!(window, id, button)
+        save || drop_target!(window, id, rect)
+        _draw_box!(window, button, style.widget)
+        _draw_label!(window, label, button, style.dim_text; align = :center)
+        edit_done = _edit_done!(gui, id; value_changed = false, in_edit = false)
+        return WidgetResult(paths, edit_done, false)
+    end
     use = _take_use!(gui, id, :file_picker)
     was_open = gui.file_picker == id
     hovered, held, clicked = _interact!(window, id, button)
