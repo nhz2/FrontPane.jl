@@ -150,7 +150,8 @@ mutable struct App
     const state::State
     const texture::PixelRect                # where the checkerboard is in the window's atlas
     const plasma::Matrix{RGBA{N0f8}}        # an image that is made anew every frame
-    const view::RenderTexture               # the cube, for the panel on the drawing page
+    const view::GPUTexture                  # the cube, for the panel on the drawing page
+    const view_depth::GPUTexture            # the depths of the pass that draws it
     const device_name::String
     other::Union{Nothing,Window}            # the second window, while it is open
 end
@@ -165,9 +166,10 @@ function App(window::Window)
     # A texture to draw the cube to. It is drawn in the interface smaller than
     # it is, which smooths the cube's edges, and it keeps its size when the
     # panel changes size: it is only stretched.
-    view = RenderTexture(window, 512, 512)
+    view = GPUTexture(window, 512, 512)
+    view_depth = GPUTexture(window, 512, 512; format = window.depth_format)
     return App(window, Scene(window), State(), texture,
-               fill(RGBA{N0f8}(0, 0, 0, 1), 96, 96), view, name, nothing)
+               fill(RGBA{N0f8}(0, 0, 0, 1), 96, 96), view, view_depth, name, nothing)
 end
 
 """
@@ -798,7 +800,7 @@ function step!(app::App)
     shown = commands !== nothing           # dropped: the window is hidden, or was just resized
     if commands !== nothing
         if page === :drawing
-            begin_pass!(commands, app.view; background = RGB(0.1, 0.1, 0.16))
+            begin_pass!(commands, app.view; depth = app.view_depth, background = RGB(0.1, 0.1, 0.16))
             draw_scene(app.scene, app.view.width, app.view.height, commands.command_buffer, state.angle)
             end_pass!(commands)
         end

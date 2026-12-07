@@ -23,8 +23,8 @@ Vulkan** and put a **2D user interface** over it. It gives you:
 [🔁 How a frame works](#-how-a-frame-works) · [🎛️ Building the interface](#️-building-the-interface) ·
 [✏️ Drawing shapes, images and text](#️-drawing-shapes-images-and-text) ·
 [🧊 Adding a 3D scene](#-adding-a-3d-scene) · [🖼️ Textures](#️-textures) ·
-[🎮 Controlling the 3D view](#-controlling-the-3d-view) · [🎚️ Render passes](#️-render-passes) ·
-[🔧 Vulkan from Julia](#-vulkan-from-julia) · [📨 Events](#-events) ·
+[🎚️ Render passes](#️-render-passes) · [🔧 Vulkan from Julia](#-vulkan-from-julia) ·
+[🎮 Controlling the 3D view](#-controlling-the-3d-view) · [📨 Events](#-events) ·
 [🧪 Testing and precompiling](#-testing-and-precompiling) · [💻 Platforms and threads](#-platforms-and-threads)
 
 Two complete applications are in [`examples`](examples):
@@ -50,14 +50,19 @@ function main()
             begin_drawing!(window)               # start a frame: take in the input
             pressed(window, Buttons.key_escape) && should_close!(window, true)
 
-            area = Rect(0.02, 0.02, 0.4, 0.2)    # x, y, w, h in fractions of the window size
+            area = Rect(0.02, 0.02, 0.4, 0.13)    # x, y, w, h in fractions of the window size
             background!(window, area)
             rows = Rows(inset(area, 0.01), 0.05; gap = 0.01)
             speed = slider!(window, ID(1), row!(rows), speed, 0:0.25:4; name = "Speed")[]
-            paused = checkbox!(window, ID(2), row!(rows), "Paused", paused)[]
-            button!(window, ID(3), row!(rows), "Reset") && (speed = 1.0)
+            button!(window, ID(2), row!(rows), "Reset") && (speed = 1.0)
 
-            draw_text!(window, "Speed: $speed", 20, window.size[2] - 40; size = 18window.scale)
+            label_text = "Speed: $speed"
+            old_size = window.gui.style.font_size
+            window.gui.style.font_size = old_size*3
+            text_size = text_box(window, label_text; window.gui.style.padding)
+            text_rect = Rect(0.02, 1.0 - text_size.height, text_size.width, text_size.height)
+            selectable_label!(window, ID(3), text_rect, label_text)
+            window.gui.style.font_size = old_size
             end_drawing!(window)                 # draw the frame and show it
         end
     end
@@ -70,6 +75,7 @@ main()
 
 1. `begin_drawing!(window)` takes in the input that has arrived and updates
    `window.size`, `window.scale`, `window.time` and `window.dt`.
+   This also aborts any previous partial frames.
 2. Your code calls widgets and drawing functions, which react to this
    frame's input as they are called.
 3. `end_drawing!(window)` draws the frame and waits for it to be shown, which
@@ -156,7 +162,7 @@ it: `max(0.05, text_box(window, ""; padding = window.gui.style.padding).height)`
 | `choice!(window, id, rect, value, options; name)` | One of a few options, all visible: `options` is a tuple or vector such as `(:pan, :zoom)`, and the result is one of them. |
 | `text_field!(window, id, rect, text; name)` | One line of editable text. |
 | `text_area!(window, id, rect, area; line_numbers, wrap, indent_with_tab, name)` | An editor for text of many lines; see below. |
-| `selectable_text!(window, id, rect, area; line_numbers, wrap)` | The same, read-only: a log or a file to read and copy. |
+| `selectable_text!(window, id, rect, area; line_numbers, wrap)` | The same, read-only. |
 | `color_picker!(window, id, rect, color; name)` | A swatch that opens a popup with a color wheel and a hex field. |
 | `file_picker!(window, id, rect, label, paths; save, folders, multiple, filters)` | A button that asks for files; see below. |
 | `scroll!(window, id, area, offset) do rows ... end` | Content of any height, in rows, with a scroll bar; returns the new offset. Or `begin_scroll!` / `end_scroll!`. |
@@ -373,8 +379,8 @@ draw_pipeline!(commands.command_buffer, pipeline, Constants(transform, corners.a
 ## 🖼️ Textures
 
 Every shader sees a window's **array of images**, its textures, and its
-**array of samplers**, which say how to look one up. A texture is known by
-its **`index`**, passed with the draw call as a buffer's address; a shader
+**array of samplers**. A texture is known by
+its **`index`**, passed with the draw call; a shader
 pairs it with a sampler. There is nothing to bind: both arrays are bound once
 for the frame, whichever pipelines draw in it:
 
@@ -408,16 +414,20 @@ draws any texture with `draw_texture!(window, texture, rect; sampler = SAMPLER_L
 | `SAMPLER_ANISOTROPIC` (2) | The same, kept sharp where a surface is seen at a slant: for 3D scenes |
 | `SAMPLER_NEAREST_REPEAT` (3), `SAMPLER_LINEAR_REPEAT` (4), `SAMPLER_ANISOTROPIC_REPEAT` (5) | The same three, repeating outside 0 to 1; the others clamp |
 | `SAMPLER_SHADOW` (6) | Depths compared (`LESS_OR_EQUAL`), for `sampler2DShadow` |
-| `CustomSampler(window, my_vk_sampler).index` | Your own `VkSampler`: a border color, mirroring, ... |
+| `SamplerSlot(window, my_vk_sampler).index` | Your own `VkSampler`: a border color, mirroring, ... |
 
-**Which texture do I want?**
+There are two kinds of thing in the array. A **`GPUTexture`** is an image
+that the window makes and destroys, with a view of the whole of it in the
+array. A **`TextureSlot`** is a place in the array for an image view that you
+made with Vulkan; a `SamplerSlot` is the same for a sampler.
 
 | You have... | Use |
 |---|---|
 | A picture (a PNG, a `Matrix{<:Colorant}`) | `GPUTexture(window, image)` |
 | Numbers: heights, lookup tables, simulation data | `GPUTexture(window, data)` with `Float16`, `Float32`, `UInt8`, ... elements |
-| Something the GPU should draw | `RenderTexture(window, width, height; format)` |
-| An image you made with Vulkan | `ViewTexture(window, view, width, height)` |
+| Data a shader reads by index, unmixed: tables, grids, structs | [`GPUBuffer(window, data)`](#which-formats-to-count-on) |
+| Something the GPU should draw | `GPUTexture(window, width, height; format)` |
+| An image view you made with Vulkan | `TextureSlot(window, view, width, height)` |
 
 The `VK_FORMAT_...` constants come from `using FrontPane.LibVulkan`.
 
@@ -430,7 +440,7 @@ maps; `premultiplied = true` for images with alpha multiplied in (Cairo's).
 `format` can also be `VK_FORMAT_R16G16B16A16_SFLOAT` or `_R32G32B32A32_SFLOAT`,
 floats in linear light, not clamped to 1. `write_texture!(texture, image)`
 replaces the contents; it waits for the GPU, so for a picture that changes
-every frame use `draw_image!` or a `RenderTexture`.
+every frame use `draw_image!` or a texture that is drawn to.
 
 ### Numbers, and Float16 textures
 
@@ -463,23 +473,65 @@ uint id = texelFetch(usampler2D(uimages[constants.ids], samplers[0]), ivec2(x, y
 ```
 
 `format` may name another format with texels of the elements' size, such as
-`VK_FORMAT_B10G11R11_UFLOAT_PACK32` for `UInt32`s. If the device cannot use
-a format as asked (some cannot mix 32-bit floats), an `ArgumentError` says so.
+`VK_FORMAT_B10G11R11_UFLOAT_PACK32` for `UInt32`s.
+
+### Which formats to count on
+
+Vulkan promises only some formats on every device, and not every use of
+each. A window opens only on a device with Vulkan 1.3, so this much is sure:
+
+| Format | Elements | On every device | Depends on the device |
+|---|---|---|---|
+| `R8G8B8A8_SRGB`, `R8G8B8A8_UNORM`, `R8_UNORM`, `R8G8_UNORM`, `window.color_format` | Colors, `N0f8` | Everything: looked up, mixed, mipmaps, drawn to, blended | |
+| `R16_SFLOAT`, `R16G16_SFLOAT`, `R16G16B16A16_SFLOAT` | `Float16` | Everything | |
+| `R8_UINT`, ..., `R32G32B32A32_SINT` | `UInt8` to `Int32` | Looked up, drawn to (integers are never mixed or blended) | |
+| `R32_SFLOAT`, `R32G32_SFLOAT`, `R32G32B32A32_SFLOAT` | `Float32` | Looked up unmixed, drawn to | Mixing, mipmaps, blending |
+| `window.depth_format` | | The depths of a pass; looked up unmixed, or compared with `SAMPLER_SHADOW` | Mixing |
+| `R16_UNORM`, `R16G16_UNORM`, `R16G16B16A16_UNORM` | `N0f16` | Nothing | Everything |
+
+"Mixed" is `SAMPLER_LINEAR` and `SAMPLER_ANISOTROPIC`; "unmixed" is
+`SAMPLER_NEAREST` and `texelFetch`. Current desktop GPUs offer most of the
+right-hand column, so relying on it does not show on the machine the code is
+written on; some Apple chips do not mix 32-bit floats. To stay on the left:
+
+- **Numbers that are mixed** (heights, fields, lookup tables read between
+  texels): `Float16`, or `N0f8` where 256 steps do.
+- **`Float32`**: make the texture with `mipmaps = false`, read it with
+  `SAMPLER_NEAREST` or `texelFetch`, and draw to it with `blend = false`.
+- **16 bits from 0 to 1**: `UInt16` texels divided by 65535 in the shader,
+  or `Float16`, in place of `N0f16`.
+- **Depths**: `window.depth_format`, not a format by name (24-bit depths are
+  missing on AMD and Apple GPUs).
+
+A format or use that the device lacks is an `ArgumentError` when the texture
+is made. Mixing a texture that cannot be mixed, or blending into one that
+cannot be blended, is not checked: `open_window(validation = true)` reports it.
+
+**Data that a shader reads by index needs no texture.** A
+[`GPUBuffer`](#-adding-a-3d-scene) holds an array of any plain numbers or
+structs, the same on every device, with no format to choose and nothing
+mixed. `write_buffer!` is fine every frame, where `write_texture!` waits for
+the GPU:
+
+Keep textures for what only they do: mixing between texels, mipmaps,
+repeating or clamping at the edges, being drawn to, and `draw_texture!`.
 
 ### Drawing to a texture: a 3D view in a panel
 
-`begin_pass!(commands, texture)` begins a render pass to a `RenderTexture`;
+`GPUTexture(window, width, height)` makes a texture with nothing in it, and
+`begin_pass!(commands, texture)` begins a render pass that draws to it;
 after `end_pass!`, shaders and the interface can look it up. That puts a 3D
 view in a panel:
 
 ```julia
-view = RenderTexture(window, 512, 512)                       # once
+view = GPUTexture(window, 512, 512)                                   # once
+depth = GPUTexture(window, 512, 512; format = window.depth_format)   # the depths of its passes
 
 begin_drawing!(window)
 draw_texture!(window, view, PixelRect(20, 20, 512, 512))     # where it goes in the interface
 commands = begin_commands!(window)
 if commands !== nothing
-    begin_pass!(commands, view)                     # the scene, to the texture
+    begin_pass!(commands, view; depth)              # the scene, to the texture
     draw_pipeline!(commands.command_buffer, pipeline, constants; vertices = 36)
     end_pass!(commands)
     begin_pass!(commands)                           # the window, with the interface
@@ -488,28 +540,39 @@ if commands !== nothing
 end
 ```
 
-`RenderTexture(window, width, height; format = window.color_format, depth = true)`
-has a depth image and the window's color format by default, so pipelines
-made for the window draw to it too. `begin_pass!(commands, texture; background)`
-clears to a color, by default `window.background`, or with `nothing` keeps
-what is there. Outside its passes the image (`texture.handle`) is in
-`VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`. For HDR, post-processing or data,
-give another format and make its pipelines with `GPUPipeline(...;
-color_format = texture.format)`: say, the scene to a `R16G16B16A16_SFLOAT`
-texture, then a pass to the window that reads `images[hdr.index]` and
-tone-maps it. A pass must not read the texture it draws to. To resize,
-`close` it and make another.
+`GPUTexture(window, width, height; format = window.color_format, usage)`
+has the window's color format by default, so pipelines made for the window
+draw to it too. The depth image of a pass is a texture as well, of the same
+size and a depth format, given as `depth`; without one, the pass has none,
+and its pipelines are made with `depth_format = VK_FORMAT_UNDEFINED`.
+`begin_pass!(commands, texture; depth, background)` clears to a color, by
+default `window.background`, or with `nothing` keeps what is there; the
+depths start at 1. Outside its passes a texture's image (`texture.handle`)
+is in `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`. A pass must not read a
+texture it draws to. To resize, `close` it and make another.
+
+- **HDR, post-processing, data.** Give another format and make its pipelines
+  with `GPUPipeline(...; color_format = texture.format)`: say, the scene to
+  a `R16G16B16A16_SFLOAT` texture, then a pass to the window that reads
+  `images[hdr.index]` and tone-maps it.
+- **Depths.** After the pass, the depth texture is looked up like any other,
+  in its red channel, or compared with
+  `sampler2DShadow(images[depth.index], samplers[6])`.
+- **Other uses.** `usage` takes Vulkan's `VK_IMAGE_USAGE_...` flags for
+  commands of your own, such as `VK_IMAGE_USAGE_STORAGE_BIT` for an image a
+  compute shader writes; move it back to the layout above afterwards.
 
 ### Your own Vulkan images
 
-For anything else (a texture a compute shader writes, a shadow map, a format
-of your choosing) make the image with Vulkan ([example](#-vulkan-from-julia))
-and give its view an index with `ViewTexture(window, view, width, height)`.
-A shadow map is then read with `sampler2DShadow(images[i], samplers[6])`.
-The image needs `VK_IMAGE_USAGE_SAMPLED_BIT` and must be in
+For anything else (many samples per pixel, layers, a format with a stencil)
+make the image with Vulkan ([example](#-vulkan-from-julia)) and give its view
+an index with `TextureSlot(window, view, width, height)`. The same goes for
+another view of a `GPUTexture`'s image (`texture.handle`), such as one of its
+smaller copies. The image needs `VK_IMAGE_USAGE_SAMPLED_BIT` and must be in
 `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL` (or the `layout` you give) whenever
 a shader reads it: you record the barriers. The view stays yours, as does a
-`CustomSampler`'s `VkSampler`: `close` frees only the index, so close first.
+`SamplerSlot`'s `VkSampler`: `close` frees only the index, so close the slot
+first.
 
 ## 🎨 Colors
 
@@ -530,104 +593,15 @@ everywhere except in your own shaders:
 | `color_picker!`'s color | `RGB{Float32}`, sRGB |
 | `GPUTexture(window, image)` of colors | Stored as sRGB; a shader reads linear light, alpha multiplied in |
 | `GPUTexture(window, data)` of numbers, or colors with `srgb = false` | The numbers as they are |
-| What a fragment shader writes; a `RenderTexture`; `FrontPane.clear_value(r, g, b, a)` | Linear light, alpha multiplied in |
+| What a fragment shader writes; a texture that is drawn to; `FrontPane.clear_value(r, g, b, a)` | Linear light, alpha multiplied in |
 | Numbers you pass in push constants or buffers | Whatever you send: convert them |
 
-The window's image has an sRGB format, so the GPU encodes what shaders
-write, and interface colors are blended over the scene in linear light.
-
-**A color for a shader**, from a `Colors.jl` color, as a `vec4`:
-
-```julia
-using Colors
-linear(x) = x <= 0.04045f0 ? x / 12.92f0 : ((x + 0.055f0) / 1.055f0)^2.4f0
-function shader_color(color::Colorant)          # -> NTuple{4,Float32}, a vec4
-    c = convert(RGBA{Float32}, color)
-    return (linear(c.r) * c.alpha, linear(c.g) * c.alpha, linear(c.b) * c.alpha, c.alpha)
-end
-
-struct Constants
-    transform::NTuple{16,Float32}               # mat4
-    tint::NTuple{4,Float32}                     # vec4
-end
-draw_pipeline!(commands.command_buffer, pipeline,
-               Constants(transform, shader_color(state.tint)); vertices = 36)
-```
-
-Light in the shader, then write the result as it is. With `blend = true`,
-write the color with its alpha multiplied in:
-
-```glsl
-vec3 lit = constants.tint.rgb * max(dot(normal, light), 0.0) + 0.05;
-out_color = vec4(lit * opacity, opacity);
-```
-
-Pictures in shaders need no converting: `texture(...)` of a color
-`GPUTexture` gives linear light. A normal map or other picture of numbers is
-made with `srgb = false` and read as it was stored.
-
-**A color map**, for heights, temperatures or any number: a row of colors
-in a texture, looked up with `SAMPLER_LINEAR`, which mixes neighbors in
-linear light:
-
-```julia
-colormap = GPUTexture(window, permutedims(range(colorant"navy", colorant"gold"; length = 256));
-                      mipmaps = false)
-```
-
-```glsl
-float t = clamp((height - constants.low) / (constants.high - constants.low), 0.0, 1.0);
-vec4 color = texture(sampler2D(images[constants.colormap], samplers[1]), vec2(t, 0.5));
-```
-
-**Brighter than white.** The window holds colors from 0 to 1; anything
-brighter is clipped. For HDR, draw the scene to a `RenderTexture` with
-`format = VK_FORMAT_R16G16B16A16_SFLOAT`, then in the window's pass draw a
-full-screen triangle that reads it and maps it into range:
-
-```glsl
-vec3 hdr = texture(sampler2D(images[constants.scene], samplers[0]), in_uv).rgb * constants.exposure;
-out_color = vec4(hdr / (1.0 + hdr), 1.0);                    // Reinhard's tone mapping
-```
+The window's `screenshot` image is sRGB-encoded with straight alpha.
 
 **The interface's look** is a `Style` of `Colors.jl` colors, assignable at
 any time: `window.gui.style.accent = colorant"orange"`. Its fields are
 `panel`, `widget`, `hover`, `accent`, `selection`, `field`, `border`, `text`
 and `dim_text`.
-
-## 🎮 Controlling the 3D view
-
-During a frame, these give the application the input that the interface did
-not take, so a click on a button does not also turn the camera:
-
-```julia
-pressed(window, Buttons.key_space) && (paused = !paused)   # keys and mouse buttons; not while typing
-shortcut_pressed(window, Buttons.key_s; command = true) && save(scene)   # Ctrl+S, Cmd+S on macOS
-_, dy = scrolled(window)                                   # not over a scroll area or text area
-dx, _ = dragged(window)                                    # from a press not on the interface
-distance *= 0.9^dy
-yaw += 0.01dx
-```
-
-`shortcut_pressed` wants exactly the modifiers given: `command` (Ctrl, or
-Cmd on macOS), `shift`, `alt`, `control`, `super`. The interface is the
-widgets, `background!` panels, scroll areas and the rectangles given to
-`block_mouse!(window, rect)`: mark a panel you draw yourself with it so that
-clicks on it do not reach the scene. `wants_mouse(window)`,
-`wants_keyboard(window)` and `over_gui(window, (x, y))` say whether the
-interface is using the input.
-
-**Mouse look.** A first-person camera needs how far the mouse moved, not
-where the pointer is. `lock_mouse!(window, true)` hides and holds the
-pointer, and `locked_motion(window)` adds up the frame's motion:
-
-```julia
-pressed(window, Buttons.key_e) && lock_mouse!(window, !window.mouse_locked)
-dx, dy = locked_motion(window)
-yaw += 0.003dx
-```
-
-While the mouse is locked the widgets take no input.
 
 ## 🎚️ Render passes
 
@@ -640,7 +614,7 @@ are no render pass or framebuffer objects.
 | | |
 |---|---|
 | `begin_pass!(commands)` | The window's pass: its image and depth image, cleared to `window.background`. |
-| `begin_pass!(commands, texture::RenderTexture; background)` | A pass to a `RenderTexture`. |
+| `begin_pass!(commands, texture::GPUTexture; depth, background)` | A pass to a texture, with another for its depths. |
 | `begin_pass!(commands, info)` | A pass of your own, from a `VkRenderingInfo` made with `@vkstruct`. |
 | `end_pass!(commands)` | Needed between passes, and before commands that cannot be in one. `submit_commands!` ends the last. |
 | `draw_gui!(commands; color_format, depth_format, samples)` | The interface, in the pass in progress, whatever its formats. |
@@ -731,7 +705,7 @@ memory = @vkout VkDeviceMemory vkAllocateMemory(window, window.device, @vkstruct
 view = @vkout VkImageView vkCreateImageView(window, window.device, @vkstruct(VkImageViewCreateInfo(
     image = image, viewType = VK_IMAGE_VIEW_TYPE_2D, format = VK_FORMAT_R16G16B16A16_SFLOAT,
     subresourceRange = VkImageSubresourceRange(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1))), C_NULL)
-field = ViewTexture(window, view, w, h; layout = VK_IMAGE_LAYOUT_GENERAL)
+field = TextureSlot(window, view, w, h; layout = VK_IMAGE_LAYOUT_GENERAL)
 # In the first frame, move it to VK_IMAGE_LAYOUT_GENERAL with a barrier.
 # When done: close(field), then vkDestroyImageView, vkDestroyImage and vkFreeMemory.
 ```
@@ -775,6 +749,40 @@ open_window(; device_features = (@vkstruct(VkPhysicalDeviceVulkan12Features(shad
         (extensions = ["VK_EXT_mesh_shader"],
          features = @vkstruct(VkPhysicalDeviceMeshShaderFeaturesEXT(meshShader = true))) : nothing)
 ```
+
+## 🎮 Controlling the 3D view
+
+During a frame, these give the application the input that the interface did
+not take, so a click on a button does not also turn the camera:
+
+```julia
+pressed(window, Buttons.key_space) && (paused = !paused)   # keys and mouse buttons; not while typing
+shortcut_pressed(window, Buttons.key_s; command = true) && save(scene)   # Ctrl+S, Cmd+S on macOS
+_, dy = scrolled(window)                                   # not over a scroll area or text area
+dx, _ = dragged(window)                                    # from a press not on the interface
+distance *= 0.9^dy
+yaw += 0.01dx
+```
+
+`shortcut_pressed` wants exactly the modifiers given: `command` (Ctrl, or
+Cmd on macOS), `shift`, `alt`, `control`, `super`. The interface is the
+widgets, `background!` panels, scroll areas and the rectangles given to
+`block_mouse!(window, rect)`: mark a panel you draw yourself with it so that
+clicks on it do not reach the scene. `wants_mouse(window)`,
+`wants_keyboard(window)` and `over_gui(window, (x, y))` say whether the
+interface is using the input.
+
+**Mouse look.** A first-person camera needs how far the mouse moved, not
+where the pointer is. `lock_mouse!(window, true)` hides and holds the
+pointer, and `locked_motion(window)` adds up the frame's motion:
+
+```julia
+pressed(window, Buttons.key_e) && lock_mouse!(window, !window.mouse_locked)
+dx, dy = locked_motion(window)
+yaw += 0.003dx
+```
+
+While the mouse is locked the widgets take no input.
 
 ## 📨 Events
 
@@ -884,16 +892,16 @@ using Base.ScopedValues: @with
 
 Without it, the first frame waits a second or more for the compiler. Make
 the application a package, and if `main` is type-stable end the module with
-`precompile(main, ())` (or `(Vector{String},)` for `main(args)`), which
+`precompile(main, (Vector{String},))` which
 compiles every call it can reach. Otherwise run it in a PrecompileTools `@compile_workload`, under the
-scoped values above or with a headless, software window, using every control.
+scoped values above, using every control.
 
 ## 💻 Platforms and threads
 
 | System | |
 |---|---|
-| 🐧 Linux | Wayland where the compositor draws title bars (KDE Plasma), X11 elsewhere (GNOME); `FRONTPANE_BACKEND=wayland` or `x11` chooses. Input methods through text-input v3 on Wayland, XIM on X11. File dialogs through the XDG desktop portal. |
-| 🪟 Windows | Win32, with the system's input method and file dialog. |
+| 🐧 Linux | Wayland where the compositor draws title bars (KDE Plasma), X11 elsewhere (GNOME); `FRONTPANE_BACKEND=wayland` or `x11` chooses. |
+| 🪟 Windows | Win32. |
 | 🍎 macOS 11+ | AppKit. The GPU is used on Apple silicon with macOS 26+, or with the Vulkan SDK installed; otherwise the software renderer. |
 
 All of FrontPane can be called from any task on any thread. The one rule:

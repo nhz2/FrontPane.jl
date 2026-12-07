@@ -14,12 +14,12 @@ custom Vulkan 3D scene with a 2D user interface drawn on top of it.
   `end_drawing!` in an application that records Vulkan commands of its own:
   a 3D scene under the interface, or any render passes it likes.
 - [`GPUBuffer`](@ref), [`GPUPipeline`](@ref) and [`draw_pipeline!`](@ref)
-  draw that scene. Its textures, [`GPUTexture`](@ref) (from colors or
-  numbers, such as `Float16`s), [`RenderTexture`](@ref) (drawn to) and
-  [`ViewTexture`](@ref) (an image view of your own), are found by shaders
-  by their index in one array, and the samplers that say how to look them
-  up ([`SAMPLER_LINEAR`](@ref) and the rest, and [`CustomSampler`](@ref)) in
-  another. Both are bound once for a frame, and
+  draw that scene. Its textures, each a [`GPUTexture`](@ref) (made from
+  colors or numbers, such as `Float16`s, or drawn to) or an image view of
+  your own in a [`TextureSlot`](@ref), are found by shaders by their index
+  in one array, and the samplers that say how to look them up
+  ([`SAMPLER_LINEAR`](@ref) and the rest, and yours in a
+  [`SamplerSlot`](@ref)) in another. Both are bound once for a frame, and
   [`FrontPane.pipeline_layout`](@ref) also gives them to pipelines made with
   Vulkan itself.
 - [`draw_text!`](@ref) draws text with a [`Font`](@ref), and
@@ -64,7 +64,7 @@ export open_window, begin_drawing!, end_drawing!, Commands, begin_commands!, beg
        get_clipboard_paths, set_clipboard_paths!,
        Cursor, Cursors, Gui,
        Window, Event, EventTag, EventTags, Button, Buttons, ButtonSet, Vertex, Rect, PixelRect,
-       GPUBuffer, GPUPipeline, AbstractGPUTexture, GPUTexture, RenderTexture, ViewTexture, CustomSampler,
+       GPUBuffer, GPUPipeline, GPUTexture, TextureSlot, SamplerSlot,
        SAMPLER_NEAREST, SAMPLER_LINEAR, SAMPLER_ANISOTROPIC, SAMPLER_NEAREST_REPEAT, SAMPLER_LINEAR_REPEAT,
        SAMPLER_ANISOTROPIC_REPEAT, SAMPLER_SHADOW, write_buffer!, write_texture!, is_srgb, draw_pipeline!, @glsl_file, compile_glsl, GLSLError,
        Font, JULIAMONO, DEJAVU_SANS, font_metrics, draw_text!, measure_text, measure_ink, clear_atlas!, draw_rect!,

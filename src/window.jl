@@ -73,8 +73,8 @@ They are valid until the window is closed.
   submits to. Use it only from the task that owns the window; FrontPane
   submits to it only in its own functions, such as `end_drawing!`.
 - `color_format::VkFormat`: the format of the image a frame is drawn to and
-  the display shows, and of a [`RenderTexture`](@ref) unless it is made with
-  another: `VK_FORMAT_B8G8R8A8_SRGB`, or `VK_FORMAT_R8G8B8A8_SRGB` where the
+  the display shows, and of a [`GPUTexture`](@ref) that is drawn to unless
+  it is made with another: `VK_FORMAT_B8G8R8A8_SRGB`, or `VK_FORMAT_R8G8B8A8_SRGB` where the
   window system offers only that. It is an sRGB format, so shaders write
   linear light.
 - `depth_format::VkFormat`: the format of the depth image of the window's own
@@ -116,8 +116,8 @@ mutable struct Window
 
     # Vulkan objects that are replaced as needed.
     target::Union{Nothing,Target}
-    texture::Union{Nothing,Texture}
-    image_texture::Union{Nothing,Texture}         # holds the color images of a frame
+    texture::Union{Nothing,GPUTexture}            # the atlas
+    image_texture::Union{Nothing,GPUTexture}      # holds the color images of a frame
 
     # The atlas as last copied for upload (row after row).
     texture_pixels::Vector{UInt8}
@@ -146,7 +146,8 @@ mutable struct Window
     pending::Int        # the `serial` of the frame that was begun and not ended; 0: none
     frame_serial::Int   # of the last frame that was begun
     in_pass::Bool       # a render pass that `begin_pass!` began is in progress
-    pass_target::Union{Nothing,RenderTexture}      # the texture it draws to, if it does
+    pass_target::Union{Nothing,GPUTexture}         # the texture it draws to, if it does
+    pass_depth::Union{Nothing,GPUTexture}          # ... and the texture of its depths
 end
 
 # Windows stay reachable until they are closed, so an on-screen window never
@@ -475,7 +476,7 @@ function _open_window(title::String, width::Int, height::Int, maximized::Bool, h
             nothing, nothing, nothing,
             UInt8[0xff], (1, 1), true, 0,
             false, Vertex[], Batch[], FrameImage[], UInt8[], Tuple{Int,Int}[], (0, 0),
-            NTuple{4,Int32}[], frames_left, (NaN, NaN), headless, false, 0, 0, false, nothing)
+            NTuple{4,Int32}[], frames_left, (NaN, NaN), headless, false, 0, 0, false, nothing, nothing)
     finally
         if window === nothing
             # Opening failed part-way: undo what was done.
@@ -543,9 +544,9 @@ function Base.close(window::Window)
         isnull(graphics.device) || vkDeviceWaitIdle(graphics, graphics.device)
         window.target === nothing || _destroy(graphics, window.target)
         window.target = nothing
-        window.texture === nothing || _destroy(graphics, window.texture)
+        window.texture === nothing || _destroy(window.texture)
         window.texture = nothing
-        window.image_texture === nothing || _destroy(graphics, window.image_texture)
+        window.image_texture === nothing || _destroy(window.image_texture)
         window.image_texture = nothing
         _release!(graphics)
     finally
@@ -1613,13 +1614,14 @@ function draw_image!(window::Window, image::AbstractMatrix{<:Colorant}, x::Real,
 end
 
 """
-    draw_texture!(window, texture::AbstractGPUTexture, rect::PixelRect;
+    draw_texture!(window, texture::Union{GPUTexture,TextureSlot}, rect::PixelRect;
                   crop, opacity = 1, sampler = SAMPLER_LINEAR)
 
-Draw a [`GPUTexture`](@ref), [`RenderTexture`](@ref) or [`ViewTexture`](@ref) stretched over
-`rect`, which is in pixels. `opacity` scales the alpha of the whole texture.
+Draw a [`GPUTexture`](@ref), or the view in a [`TextureSlot`](@ref), stretched over
+`rect`, which is in pixels. Its colors are taken to have their alpha
+multiplied in. `opacity` scales the alpha of the whole texture.
 `sampler` says how it is looked up: [`SAMPLER_LINEAR`](@ref) mixes texels,
-`SAMPLER_NEAREST` shows them, and a [`CustomSampler`](@ref) does as it does.
+`SAMPLER_NEAREST` shows them, and a [`SamplerSlot`](@ref) does as its sampler does.
 The interface is drawn flat, so `SAMPLER_ANISOTROPIC` adds nothing to it.
 
 `crop` is the part of the texture to draw, a [`PixelRect`](@ref) in texels;
@@ -1631,16 +1633,16 @@ Beyond the texture's edges, the `..._REPEAT` samplers repeat it, and the
 others its edge texels.
 
 Nothing is copied: the texture is looked up when the frame is drawn, with
-what it holds then. A `RenderTexture` that was drawn to earlier in the same
+what it holds then. A texture that was drawn to earlier in the same
 frame shows that, which puts a 3D view in a panel of the interface. The texture
 must stay open until the frame has been handed over.
 
 Like images, triangles and text, textures are drawn in the order of the
 calls, are clipped by [`push_clip!`](@ref), and appear on top of the 3D scene.
 """
-function draw_texture!(window::Window, texture::AbstractGPUTexture, rect::PixelRect;
+function draw_texture!(window::Window, texture::Union{GPUTexture,TextureSlot}, rect::PixelRect;
                        crop::PixelRect = PixelRect(0, 0, texture.width, texture.height),
-                       opacity::Real = 1, sampler::Union{Integer,CustomSampler} = SAMPLER_LINEAR)
+                       opacity::Real = 1, sampler::Union{Integer,SamplerSlot} = SAMPLER_LINEAR)
     _check_drawing(window)
     texture.open || throw(ArgumentError("the texture is closed"))
     texture.graphics === window.graphics || throw(ArgumentError("the texture belongs to another window"))
@@ -1661,15 +1663,15 @@ function draw_texture!(window::Window, texture::AbstractGPUTexture, rect::PixelR
 end
 
 # The index of a sampler in the window's array of samplers.
-function _sampler_index(window::Window, sampler::CustomSampler)
-    sampler.open || throw(ArgumentError("the sampler is closed"))
-    sampler.graphics === window.graphics || throw(ArgumentError("the sampler belongs to another window"))
-    return Int32(sampler.index)
+function _sampler_index(window::Window, slot::SamplerSlot)
+    slot.open || throw(ArgumentError("the sampler's slot is closed"))
+    slot.graphics === window.graphics || throw(ArgumentError("the sampler's slot belongs to another window"))
+    return Int32(slot.index)
 end
 function _sampler_index(window::Window, index::Integer)
     0 <= index <= SAMPLER_SHADOW || throw(ArgumentError(
         "the window's own samplers are 0 to $(Int(SAMPLER_SHADOW)), such as `SAMPLER_LINEAR`; " *
-        "give a sampler of yours as the `CustomSampler`"))
+        "give a sampler of yours as its `SamplerSlot`"))
     return Int32(index)
 end
 
@@ -1874,7 +1876,7 @@ function begin_commands!(window::Window)
     end
     target = window.target::Target
     window.in_pass = false
-    window.pass_target = nothing
+    window.pass_target = window.pass_depth = nothing
     window.pending = window.frame_serial += 1
     return Commands(window, window.frames[window.frame_index].command_buffer,
                  target.color_images[index + 1], target.color_views[index + 1],
@@ -1884,7 +1886,7 @@ end
 
 """
     begin_pass!(commands)
-    begin_pass!(commands, texture::RenderTexture; background = window.background)
+    begin_pass!(commands, texture::GPUTexture; depth = nothing, background = window.background)
     begin_pass!(commands, info::VkChain{VkRenderingInfo})
 
 Begin a render pass on the frame's command buffer. [`end_pass!`](@ref) ends
@@ -1896,22 +1898,26 @@ the frame's depth image, and starts with the color cleared to
 to the whole window. A [`GPUPipeline`](@ref) draws in this pass unless it was
 made for other formats.
 
-The second form begins a render pass that draws to a [`RenderTexture`](@ref)
-instead: with the texture's depth
-image if it has one, and the viewport and the scissor set to the whole
-texture. It starts with the color cleared to `background`, or with what was
-drawn to the texture before if that is `nothing`. When the pass ends, shaders
-can look up what was drawn, and [`draw_texture!`](@ref) can show it in the
-interface:
+The second form begins a render pass that draws to a [`GPUTexture`](@ref)
+instead, one that was made with nothing in it, to be drawn to. The viewport
+and the scissor are set to the whole texture. It starts with the color
+cleared to `background`, or with what was drawn to the texture before if
+that is `nothing`. `depth` is the depth image of the pass: another texture
+of the same size, made with a format of depths, which starts cleared to 1.0.
+Without one the pass has no depth image, and the pipelines that draw in it
+are made with `depth_format = VK_FORMAT_UNDEFINED`. When the pass ends,
+shaders can look up what was drawn, the depths too, and
+[`draw_texture!`](@ref) can show it in the interface:
 
 ```julia
-view = RenderTexture(window, 512, 512)              # once
+view = GPUTexture(window, 512, 512)                 # once
+depth = GPUTexture(window, 512, 512; format = window.depth_format)
 
 begin_drawing!(window)
 draw_texture!(window, view, PixelRect(20, 20, 512, 512))   # where it goes in the interface
 commands = begin_commands!(window)
 if commands !== nothing
-    begin_pass!(commands, view)                     # the scene, to the texture
+    begin_pass!(commands, view; depth)              # the scene, to the texture
     draw_pipeline!(commands.command_buffer, pipeline, constants; vertices = 36)
     end_pass!(commands)
     begin_pass!(commands)                           # the window, with the interface
@@ -1953,57 +1959,83 @@ function begin_pass!(commands::Commands, info::VkChain{VkRenderingInfo})
     return nothing
 end
 
-function begin_pass!(commands::Commands, texture::RenderTexture;
+function begin_pass!(commands::Commands, texture::GPUTexture; depth::Union{Nothing,GPUTexture} = nothing,
                      background::Union{Nothing,Colorant} = commands.window.background)
     _check_no_pass(commands)
     window = commands.window
-    texture.open || throw(ArgumentError("the texture is closed"))
-    texture.graphics === window.graphics || throw(ArgumentError("the texture belongs to another window"))
+    _check_pass_texture(window, texture, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
+    if depth !== nothing
+        _check_pass_texture(window, depth, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)
+        (depth.width, depth.height) == (texture.width, texture.height) || throw(ArgumentError(
+            "the texture of depths is $(depth.width)×$(depth.height) but the texture drawn to is " *
+            "$(texture.width)×$(texture.height)"))
+    end
     cmd = commands.command_buffer
     keep = background === nothing
-    color_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+    # Whatever looked the textures up before is done with them first.
     _transition!(window, cmd, texture.handle, VK_ACCESS_SHADER_READ_BIT,
         VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
         keep ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
-        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, color_stage)
-    has_depth = !isnull(texture.depth_view)
-    if has_depth
-        depth_stages = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
-        _transition!(window, cmd, texture.depth_handle, 0,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
+    if depth !== nothing
+        _transition!(window, cmd, depth.handle, VK_ACCESS_SHADER_READ_BIT,
             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-            depth_stages, depth_stages; aspect = VK_IMAGE_ASPECT_DEPTH_BIT)
+            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, _DEPTH_STAGES; aspect = VK_IMAGE_ASPECT_DEPTH_BIT)
     end
     clear = keep ? (0.0f0, 0.0f0, 0.0f0, 0.0f0) : _linear_premultiplied(convert(RGBA{Float32}, background))
     area = VkRect2D(VkOffset2D(0, 0), VkExtent2D(texture.width, texture.height))
-    depth = @vkstruct VkRenderingAttachmentInfo(imageView = texture.depth_view,
+    # Kept when the pass ends, for shaders to look up.
+    depth_attachment = @vkstruct VkRenderingAttachmentInfo(
+        imageView = depth === nothing ? VkImageView(C_NULL) : depth.view,
         imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-        storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE, clearValue = _vk_clear_depth(1.0f0))
+        storeOp = VK_ATTACHMENT_STORE_OP_STORE, clearValue = _vk_clear_depth(1.0f0))
     info = @vkstruct VkRenderingInfo(renderArea = area, layerCount = 1,
         pColorAttachments = VkRenderingAttachmentInfo(imageView = texture.view,
             imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             loadOp = keep ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR,
             clearValue = _vk_clear_color(clear)),
-        pDepthAttachment = has_depth ? depth : nothing)
+        pDepthAttachment = depth === nothing ? nothing : depth_attachment)
     vkCmdBeginRendering(window, cmd, info)
     vkCmdSetViewport(window, cmd, 0, 1, Ref(VkViewport(0, 0, texture.width, texture.height, 0, 1)))
     vkCmdSetScissor(window, cmd, 0, 1, Ref(area))
     window.pass_target = texture
+    window.pass_depth = depth
     window.in_pass = true
     return nothing
 end
 
-# End the render pass in progress. A texture that it drew to is a texture for
-# shaders again.
+const _DEPTH_STAGES = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
+
+# A texture that a pass is to draw to must have been made for that.
+function _check_pass_texture(window::Window, texture::GPUTexture, needed)
+    texture.open || throw(ArgumentError("the texture is closed"))
+    texture.graphics === window.graphics || throw(ArgumentError("the texture belongs to another window"))
+    texture.usage & _flags(needed) != 0 || throw(ArgumentError(
+        needed == VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT ?
+        "the texture was not made to be drawn to; make one with `GPUTexture(window, width, height)`" :
+        "the texture was not made to hold the depths of a pass; make one with " *
+        "`GPUTexture(window, width, height; format = window.depth_format)`"))
+    return
+end
+
+# End the render pass in progress. The textures that it drew to are textures
+# for shaders again.
 function _end_pass!(window::Window, cmd::VkCommandBuffer)
     vkCmdEndRendering(window, cmd)
-    target = window.pass_target
+    target, depth = window.pass_target, window.pass_depth
     if target !== nothing
         _transition!(window, cmd, target.handle, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT)
-        window.pass_target = nothing
     end
+    if depth !== nothing
+        _transition!(window, cmd, depth.handle, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            _DEPTH_STAGES, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT; aspect = VK_IMAGE_ASPECT_DEPTH_BIT)
+    end
+    window.pass_target = window.pass_depth = nothing
     window.in_pass = false
     return
 end

@@ -121,7 +121,7 @@ shaders combine with a texture of its array of textures (see
   `sampler2DShadow` gives 1 where the reference depth is less than or equal
   to the stored one, mixed between texels, and clamps at the edges.
 
-A sampler of your own gets an index with [`CustomSampler`](@ref).
+A sampler of your own gets an index with [`SamplerSlot`](@ref).
 """
 const SAMPLER_NEAREST = UInt32(0)
 const SAMPLER_LINEAR = UInt32(1)
@@ -185,18 +185,10 @@ end
 # the two types has to be named before it exists.
 abstract type AbstractGraphics end
 
-"""
-    AbstractGPUTexture
-
-A picture on the GPU that shaders look up by its `index`, in the window's
-one array of textures: a [`GPUTexture`](@ref), filled from the CPU, a
-[`RenderTexture`](@ref), drawn to on the GPU, or a [`ViewTexture`](@ref),
-an image of your own. [`draw_texture!`](@ref) draws any of them in the
-interface, which takes their colors to have alpha multiplied in.
-"""
-abstract type AbstractGPUTexture end
-
-mutable struct GPUTexture <: AbstractGPUTexture
+# An image that FrontPane made and destroys, its view of the whole of it, and
+# the view's place in the array of textures. The interface's own two textures
+# are these too, at the two indices that are kept for them.
+mutable struct GPUTexture
     const handle::VkImage
     const memory::VkDeviceMemory
     const view::VkImageView
@@ -205,29 +197,15 @@ mutable struct GPUTexture <: AbstractGPUTexture
     const height::Int
     const levels::Int                   # 1 without mipmaps
     const format::VkFormat
+    const usage::UInt32                 # what the image was made for (`VkImageUsageFlags`)
     const srgb::Bool                    # made from sRGB-encoded colors; see `is_srgb`
     const graphics::AbstractGraphics
     open::Bool
 end
 
-mutable struct RenderTexture <: AbstractGPUTexture
-    const handle::VkImage
-    const memory::VkDeviceMemory
-    const view::VkImageView
-    const index::UInt32
-    const width::Int
-    const height::Int
-    const format::VkFormat
-    const depth_handle::VkImage         # the depth image to draw to it with; null if none
-    const depth_memory::VkDeviceMemory
-    const depth_view::VkImageView
-    const depth_format::VkFormat
-    const graphics::AbstractGraphics
-    open::Bool
-end
-
-# An image view of the application's, which it keeps and destroys.
-mutable struct ViewTexture <: AbstractGPUTexture
+# A place in the array of textures for an image view of the application's,
+# which it keeps and destroys.
+mutable struct TextureSlot
     const view::VkImageView
     const index::UInt32
     const width::Int
@@ -236,10 +214,11 @@ mutable struct ViewTexture <: AbstractGPUTexture
     open::Bool
 end
 
-# A sampler of the application's, which it keeps and destroys.
-mutable struct CustomSampler
-    const handle::VkSampler
-    const index::UInt32                 # in the array of samplers that shaders see
+# A place in the array of samplers for a sampler of the application's, which
+# it keeps and destroys.
+mutable struct SamplerSlot
+    const sampler::VkSampler
+    const index::UInt32
     const graphics::AbstractGraphics
     open::Bool
 end
@@ -277,14 +256,6 @@ mutable struct Target
     readback::Union{Nothing,HostBuffer}
 end
 
-mutable struct Texture
-    const width::Int
-    const height::Int
-    const image::VkImage
-    const memory::VkDeviceMemory
-    const view::VkImageView
-end
-
 # The Vulkan objects that live as long as the window. They are filled in one
 # by one as the window opens, so that `_release!` can undo however much was
 # done, whether opening failed part-way or the window is being closed.
@@ -313,10 +284,11 @@ Base.@kwdef mutable struct Graphics <: AbstractGraphics
     buffers::Vector{GPUBuffer} = GPUBuffer[]
     pipelines::Vector{GPUPipeline} = GPUPipeline[]
     # One array of textures that every shader sees, in which a texture is
-    # known by its index: the interface's own two, then the application's.
-    textures::Vector{GPUTexture} = GPUTexture[]                   # the application's
-    render_textures::Vector{RenderTexture} = RenderTexture[]      # the application's
-    view_textures::Vector{ViewTexture} = ViewTexture[]            # the application's
+    # known by its index: the interface's own two, then the application's,
+    # which are images made here (`textures`) or views of its own in a place
+    # it was given (`texture_slots`).
+    textures::Vector{GPUTexture} = GPUTexture[]
+    texture_slots::Vector{TextureSlot} = TextureSlot[]
     texture_capacity::Int = 0                   # the length of the array
     texture_used::Int = RESERVED_TEXTURES       # indices below this have been handed out
     texture_free::Vector{UInt32} = UInt32[]     # those that were given back
@@ -326,7 +298,7 @@ Base.@kwdef mutable struct Graphics <: AbstractGraphics
     # Beside it in the set, an array of samplers: the window's own, then the
     # application's.
     samplers::Vector{VkSampler} = VkSampler[]                     # the window's own
-    custom_samplers::Vector{CustomSampler} = CustomSampler[]      # the application's
+    sampler_slots::Vector{SamplerSlot} = SamplerSlot[]            # the application's
     sampler_used::Int = RESERVED_SAMPLERS       # indices below this have been handed out
     sampler_free::Vector{UInt32} = UInt32[]     # those that were given back
     max_anisotropy::Float32 = 1
@@ -412,13 +384,6 @@ end
 function _destroy(g::Graphics, buffer::HostBuffer)
     vkDestroyBuffer(g, g.device, buffer.buffer, C_NULL)
     vkFreeMemory(g, g.device, buffer.memory, C_NULL)   # freeing the memory also unmaps it
-    return nothing
-end
-
-function _destroy(g::Graphics, texture::Texture)
-    vkDestroyImageView(g, g.device, texture.view, C_NULL)
-    vkDestroyImage(g, g.device, texture.image, C_NULL)
-    vkFreeMemory(g, g.device, texture.memory, C_NULL)
     return nothing
 end
 
@@ -723,12 +688,14 @@ function _pick_surface_format(vk, physical_device::VkPhysicalDevice, surface::Vk
     error("the window system offers no 8-bit sRGB surface format")
 end
 
+# The window's depth format: the most precise that a pass can draw depths to
+# and that shaders can look up (a `GPUTexture` of it is the `depth` of a pass).
+# Vulkan promises both of `VK_FORMAT_D16_UNORM`, so one is always found.
 function _pick_depth_format(vk, physical_device::VkPhysicalDevice)
+    needed = _flags(VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) | _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)
     for format in (VK_FORMAT_D32_SFLOAT, VK_FORMAT_X8_D24_UNORM_PACK32, VK_FORMAT_D16_UNORM)
         properties = @vkout VkFormatProperties vkGetPhysicalDeviceFormatProperties(vk, physical_device, format)
-        if properties.optimalTilingFeatures & _flags(VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0
-            return format
-        end
+        properties.optimalTilingFeatures & needed == needed && return format
     end
     error("the graphics device supports no depth format")
 end
@@ -1075,19 +1042,26 @@ function _fill_texture!(g::Graphics, image::VkImage, width::Int, height::Int, le
     return
 end
 
-# Fill the image with transparent black, which leaves it ready for shaders.
-function _clear_texture!(g::Graphics, image::VkImage)
+# Fill the image with transparent black, or with the farthest depth, which
+# leaves it ready for shaders.
+function _clear_texture!(g::Graphics, image::VkImage, depth::Bool)
+    aspect = depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT
     _run_commands(g) do cmd
         transfer = VK_PIPELINE_STAGE_TRANSFER_BIT
         _transition!(g, cmd, image, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, transfer)
-        color = Ref(VkClearColorValue(ZEROS_16))
-        range = Ref(VkImageSubresourceRange(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1))
-        vkCmdClearColorImage(g, cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, color, 1, range)
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, transfer; aspect)
+        range = Ref(VkImageSubresourceRange(aspect, 0, 1, 0, 1))
+        if depth
+            vkCmdClearDepthStencilImage(g, cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                        Ref(VkClearDepthStencilValue(1.0f0, 0)), 1, range)
+        else
+            vkCmdClearColorImage(g, cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                 Ref(VkClearColorValue(ZEROS_16)), 1, range)
+        end
         _transition!(g, cmd, image, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            transfer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT)
+            transfer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT; aspect)
     end
     return
 end
@@ -1116,34 +1090,31 @@ function _check_texture_room(g::Graphics)
     return
 end
 
-function _destroy(texture::AbstractGPUTexture)
+function _destroy(texture::GPUTexture)
     texture.open || return nothing
     texture.open = false
     g = texture.graphics::Graphics
     vkDestroyImageView(g, g.device, texture.view, C_NULL)
     vkDestroyImage(g, g.device, texture.handle, C_NULL)
     vkFreeMemory(g, g.device, texture.memory, C_NULL)
-    if texture isa RenderTexture
-        vkDestroyImageView(g, g.device, texture.depth_view, C_NULL)
-        vkDestroyImage(g, g.device, texture.depth_handle, C_NULL)
-        vkFreeMemory(g, g.device, texture.depth_memory, C_NULL)
-    end
-    push!(g.texture_free, texture.index)        # for the next texture
+    # For the next texture; the interface's own two keep their indices.
+    texture.index >= RESERVED_TEXTURES && push!(g.texture_free, texture.index)
     return nothing
 end
 
-function _destroy(sampler::CustomSampler)
-    sampler.open || return nothing
-    sampler.open = false
-    push!((sampler.graphics::Graphics).sampler_free, sampler.index)
+# The view and the sampler are the application's to destroy; only the index
+# is given back.
+function _destroy(slot::TextureSlot)
+    slot.open || return nothing
+    slot.open = false
+    push!((slot.graphics::Graphics).texture_free, slot.index)
     return nothing
 end
 
-# Its view is the application's to destroy; only its index is given back.
-function _destroy(texture::ViewTexture)
-    texture.open || return nothing
-    texture.open = false
-    push!((texture.graphics::Graphics).texture_free, texture.index)
+function _destroy(slot::SamplerSlot)
+    slot.open || return nothing
+    slot.open = false
+    push!((slot.graphics::Graphics).sampler_free, slot.index)
     return nothing
 end
 
@@ -1157,15 +1128,13 @@ function _release!(g::Graphics)
         foreach(_destroy, g.buffers)
         foreach(_destroy, g.pipelines)
         foreach(_destroy, g.textures)
-        foreach(_destroy, g.render_textures)
-        foreach(_destroy, g.view_textures)
+        foreach(_destroy, g.texture_slots)
+        foreach(_destroy, g.sampler_slots)
         empty!(g.buffers)
         empty!(g.pipelines)
         empty!(g.textures)
-        empty!(g.render_textures)
-        empty!(g.view_textures)
-        foreach(_destroy, g.custom_samplers)
-        empty!(g.custom_samplers)
+        empty!(g.texture_slots)
+        empty!(g.sampler_slots)
         for sampler in g.samplers
             vkDestroySampler(g, device, sampler, C_NULL)
         end
@@ -1338,18 +1307,17 @@ function _ensure_target!(w)
 end
 
 # ---------------------------------------------------------------------------
-# Texture.
+# The interface's own textures.
 
 # Create one of the interface's own two textures, and give it its place in
 # the array of textures.
 function _create_texture(w, width::Int, height::Int, index::Int32)
     g = w.graphics
-    atlas = index == ATLAS_TEXTURE
-    image, memory, view = _create_image(g, atlas ? VK_FORMAT_R8_UNORM : VK_FORMAT_R8G8B8A8_SRGB,
-        width, height, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-        VK_IMAGE_ASPECT_COLOR_BIT)
+    format = index == ATLAS_TEXTURE ? VK_FORMAT_R8_UNORM : VK_FORMAT_R8G8B8A8_SRGB
+    usage = _flags(VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+    image, memory, view = _create_image(g, format, width, height, usage, VK_IMAGE_ASPECT_COLOR_BIT)
     _write_texture!(g, index, view)
-    return Texture(width, height, image, memory, view)
+    return GPUTexture(image, memory, view, UInt32(index), width, height, 1, format, usage, false, g, true)
 end
 
 function _transition!(vk, cmd::VkCommandBuffer, image::VkImage, from_access, to_access,
@@ -1369,13 +1337,13 @@ _whole_image(width::Integer, height::Integer) = VkBufferImageCopy(0, 0, 0,
 
 # Record the copy of `width` x `height` texels from the start of `buffer` into
 # the top-left corner of `texture`, leaving it ready to be sampled.
-function _record_upload!(vk, cmd::VkCommandBuffer, buffer::HostBuffer, texture::Texture, width::Int, height::Int)
-    _transition!(vk, cmd, texture.image, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+function _record_upload!(vk, cmd::VkCommandBuffer, buffer::HostBuffer, texture::GPUTexture, width::Int, height::Int)
+    _transition!(vk, cmd, texture.handle, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT)
-    vkCmdCopyBufferToImage(vk, cmd, buffer.buffer, texture.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    vkCmdCopyBufferToImage(vk, cmd, buffer.buffer, texture.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                            1, Ref(_whole_image(width, height)))
-    _transition!(vk, cmd, texture.image, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+    _transition!(vk, cmd, texture.handle, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT)
     return
@@ -1397,7 +1365,7 @@ function _upload_images!(w, slot::FrameSlot)
         # Grow by more than is needed, so that this does not happen often.
         new_width = max(width, texture.width)
         new_height = min(max(nextpow(2, height), texture.height), w.max_texture_size)
-        _destroy(g, texture)
+        _destroy(texture)
         w.image_texture = nothing
         texture = w.image_texture = _create_texture(w, new_width, new_height, IMAGES_TEXTURE)
     end
@@ -1432,7 +1400,7 @@ function _upload_texture!(w, slot::FrameSlot)
         if texture !== nothing
             # Pending frames still draw with the old image.
             @vkcheck vkDeviceWaitIdle(g, g.device)
-            _destroy(g, texture)
+            _destroy(texture)
             w.texture = nothing
         end
         texture = w.texture = _create_texture(w, width, height, ATLAS_TEXTURE)
@@ -1499,7 +1467,7 @@ function _acquire!(w, slot::FrameSlot)
     return index
 end
 
-_texels(texture::Texture) = (Float32(texture.width), Float32(texture.height))
+_texels(texture::GPUTexture) = (Float32(texture.width), Float32(texture.height))
 
 function _record_gui!(w, slot::FrameSlot, pipeline::VkPipeline)
     isempty(w.batches) && return
@@ -1515,8 +1483,8 @@ function _record_gui!(w, slot::FrameSlot, pipeline::VkPipeline)
             current = (batch.texture, batch.sampler, batch.mode)
             # Texture coordinates are texels of the interface's own textures,
             # and run from 0 to 1 over one of the application's.
-            texels = batch.texture == ATLAS_TEXTURE ? _texels(w.texture::Texture) :
-                     batch.texture == IMAGES_TEXTURE ? _texels(w.image_texture::Texture) : (1.0f0, 1.0f0)
+            texels = batch.texture == ATLAS_TEXTURE ? _texels(w.texture::GPUTexture) :
+                     batch.texture == IMAGES_TEXTURE ? _texels(w.image_texture::GPUTexture) : (1.0f0, 1.0f0)
             constants = Ref((2.0f0 / width, 2.0f0 / height, 1.0f0 / texels[1], 1.0f0 / texels[2],
                              batch.mode, batch.texture, batch.sampler))
             vkCmdPushConstants(g, cmd, g.pipeline_layout, PUSH_CONSTANT_STAGES, 0, sizeof(constants), constants)
@@ -1780,7 +1748,7 @@ end
 function _abandon_frame!(w)
     w.pending = 0
     w.in_pass = false
-    w.pass_target = nothing
+    w.pass_target = w.pass_depth = nothing
     # The atlas upload may have been recorded in the dropped command buffer,
     # which never runs: upload it again with the next frame.
     w.texture_dirty = true

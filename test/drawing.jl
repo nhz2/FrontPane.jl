@@ -640,7 +640,7 @@ PictureConstants(picture, level, scale) = PictureConstants(picture, level, scale
     plain = GPUTexture(window, quarters; mipmaps = false)
     @test plain.index == 2 && (plain.width, plain.height) == (2, 2) && isopen(plain)
     @test !isnull(plain.handle) && !isnull(plain.view) && plain.format == VK_FORMAT_R8G8B8A8_SRGB
-    @test plain isa GPUTexture && plain isa AbstractGPUTexture && is_srgb(plain)
+    @test plain isa GPUTexture && is_srgb(plain)
     @test quartered(shot(plain), red, green, blue, white)
 
     # A second one, of other colors, of another type, converted, and of
@@ -817,11 +817,20 @@ end
           VK_FORMAT_R32G32B32A32_SFLOAT
     @test_throws ArgumentError GPUTexture(window, fill(RGB(1, 0, 0), 2, 2); format = VK_FORMAT_R16_SFLOAT)
 
+    # A texture made with nothing in it, for a use of one's own, holds what is written to it.
+    stored = GPUTexture(window, 2, 2; format = VK_FORMAT_R16_SFLOAT, usage = VK_IMAGE_USAGE_STORAGE_BIT)
+    @test stored.format == VK_FORMAT_R16_SFLOAT && stored.usage & VK_IMAGE_USAGE_STORAGE_BIT != 0
+    @test stored.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT == 0
+    @test all(==(black), shot(stored))                                  # nothing there: zeros
+    write_texture!(stored, Float16[0 1; 1 1])
+    @test quartered(shot(stored), black, red, red, red)
+
     # An image view of one's own, given an index; closing it frees the index
     # and leaves the view alone. Here the view is a texture's.
     mine = GPUTexture(window, Float16[0 1; 1 1]; mipmaps = false)
-    view = ViewTexture(window, mine.view, 2, 2)
-    @test view isa AbstractGPUTexture && view.index != mine.index && view.view == mine.view
+    view = TextureSlot(window, mine.view, 2, 2)
+    @test view isa TextureSlot && view.index != mine.index && view.view == mine.view
+    @test (view.width, view.height) == (2, 2) && isopen(view)
     @test quartered(shot(view), black, red, red, red)
     # In the interface too.
     begin_drawing!(window)
@@ -834,8 +843,8 @@ end
         magFilter = VK_FILTER_NEAREST, minFilter = VK_FILTER_NEAREST,
         addressModeU = VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT, addressModeV = VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT,
         addressModeW = VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT)), C_NULL)
-    mirrored = CustomSampler(window, handle)
-    @test mirrored.index == 7 && mirrored.handle == handle && isopen(mirrored)
+    mirrored = SamplerSlot(window, handle)
+    @test mirrored.index == 7 && mirrored.sampler == handle && isopen(mirrored)
     begin_drawing!(window)
     commands = begin_commands!(window)
     begin_pass!(commands)
@@ -852,12 +861,12 @@ end
     image = screenshot(window)
     @test image[1, 1] == black && image[1, 4] == red && image[1, 7] == red && image[1, 10] == black &&
           image[1, 13] == black && image[1, 16] == red
-    @test_throws ArgumentError CustomSampler(window, VkSampler(C_NULL))
+    @test_throws ArgumentError SamplerSlot(window, VkSampler(C_NULL))
     index = view.index
     close(view)
     @test !isopen(view) && isopen(mine)
-    @test ViewTexture(window, mine.view, 2, 2).index == index
-    @test_throws ArgumentError ViewTexture(window, VkImageView(C_NULL), 2, 2)
+    @test TextureSlot(window, mine.view, 2, 2).index == index
+    @test_throws ArgumentError TextureSlot(window, VkImageView(C_NULL), 2, 2)
 
     # The arrays themselves, and the one layout of every pipeline, for
     # pipelines made with Vulkan.
@@ -870,7 +879,7 @@ end
     begin_drawing!(window)
     @test_throws ArgumentError draw_texture!(window, mine, PixelRect(0, 0, 2, 2); sampler = mirrored)
     end_drawing!(window)
-    again = CustomSampler(window, handle)
+    again = SamplerSlot(window, handle)
     @test again.index == 7                 # the index is given out again
     close(again)
     vkDestroySampler(window, window.device, handle, C_NULL)
@@ -992,6 +1001,34 @@ end
     close(window)
 end
 
+# Shows, over the whole window, whether `reference` is nearer than the depths
+# in texture `picture`: white where it is, black where it is not.
+const SHADOW_FRAGMENT = compile_glsl("""
+    #version 450
+    #extension GL_EXT_nonuniform_qualifier : require
+    layout(set = 0, binding = 0) uniform texture2D images[];
+    layout(set = 0, binding = 1) uniform sampler samplers[];
+    layout(push_constant) uniform Constants { uint picture; float reference; uint sampler_index; } constants;
+    layout(location = 0) in vec2 in_uv;
+    layout(location = 0) out vec4 out_color;
+
+    void main() {
+        float lit = texture(sampler2DShadow(images[constants.picture], samplers[constants.sampler_index]),
+                            vec3(in_uv, constants.reference));
+        out_color = vec4(vec3(lit), 1.0);
+    }
+    """, :frag)
+function shot_shadow(window, texture, reference)
+    pipeline = GPUPipeline(window, PICTURE_VERTEX, SHADOW_FRAGMENT; depth = false)
+    begin_drawing!(window)
+    commands = begin_commands!(window)
+    begin_pass!(commands)
+    draw_pipeline!(commands.command_buffer, pipeline, (texture.index, Float32(reference), SAMPLER_SHADOW); vertices = 3)
+    submit_commands!(commands)
+    close(pipeline)
+    return screenshot(window)
+end
+
 @testset "drawing to a texture" begin
     window = headless(size = (20, 10))
     picture = GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; depth = false)
@@ -1014,17 +1051,23 @@ end
         return screenshot(window)
     end
 
-    target = RenderTexture(window, 8, 4)
+    # A texture with nothing in it, to draw to, and another for the depths
+    # of the passes that do. Both are textures like any other.
+    target = GPUTexture(window, 8, 4)
+    depths = GPUTexture(window, 8, 4; format = window.depth_format)
+    @test target isa GPUTexture && depths isa GPUTexture
     @test target.index == 3 && (target.width, target.height) == (8, 4) && isopen(target)
-    @test target.format == window.color_format && !isnull(target.depth_view)
-    @test target isa AbstractGPUTexture
-    @test target.depth_format == window.depth_format
-    @test !hasproperty(quarters, :depth_view)                         # only drawn-to textures have one
+    @test target.format == window.color_format && target.levels == 1 && !is_srgb(target)
+    @test target.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT != 0
+    @test quarters.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT == 0     # made from an image
+    @test depths.index == 4 && depths.format == window.depth_format
+    @test depths.usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT != 0
     @test all(==(nothing_there), shot(Returns(nothing), target))        # transparent until drawn to
+    @test all(==(red), shot(Returns(nothing), depths))                  # the farthest depth, in the red channel
 
     # Drawn to and shown in the same frame.
     image = shot(target) do commands
-        begin_pass!(commands, target)
+        begin_pass!(commands, target; depth = depths)
         @test_throws ArgumentError begin_pass!(commands)                # one is in progress
         show!(commands, quarters)
         end_pass!(commands)
@@ -1037,7 +1080,7 @@ end
     # from what was there.
     window.background = RGBA(0, 0, 1, 1)
     just_cleared(; kwargs...) = shot(target) do commands
-        begin_pass!(commands, target; kwargs...)
+        begin_pass!(commands, target; depth = depths, kwargs...)
         end_pass!(commands)
     end
     @test all(==(blue), just_cleared())
@@ -1045,11 +1088,33 @@ end
     @test all(==(green), just_cleared(; background = nothing))
     window.background = RGBA(0, 0, 0, 1)
 
+    # The depths that a pass leaves are looked up as colors are: here those
+    # of a triangle at 0.5 that covers the texture, and then, in the same
+    # frame, of a pass that only cleared them.
+    deep = GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT)
+    image = shot(depths) do commands
+        begin_pass!(commands, target; depth = depths)
+        show!(commands, quarters)                       # without depth: writes none
+        draw_pipeline!(commands.command_buffer, deep, PictureConstants(quarters.index, 0, 1); vertices = 3)
+        end_pass!(commands)
+    end
+    @test all(pixel -> close_to(pixel, RGBA(0.735, 0, 0, 1); tolerance = 3 / 255), image)
+    # Compared, with the sampler that does that: 0.25 is nearer than what is there, 0.75 is not.
+    @test all(==(white), shot_shadow(window, depths, 0.25)) && all(==(black), shot_shadow(window, depths, 0.75))
+    image = shot(depths) do commands
+        begin_pass!(commands, target; depth = depths)
+        draw_pipeline!(commands.command_buffer, deep, PictureConstants(quarters.index, 0, 1); vertices = 3)
+        end_pass!(commands)
+        begin_pass!(commands, target; depth = depths)
+        end_pass!(commands)
+    end
+    @test all(==(red), image)
+
     # The pass that is left open at the end of a frame is ended with it, and
     # the texture is then one to look colors up in.
     begin_drawing!(window)
     commands = begin_commands!(window)
-    begin_pass!(commands, target; background = RGB(1, 0, 0))
+    begin_pass!(commands, target; depth = depths, background = RGB(1, 0, 0))
     submit_commands!(commands)
     @test all(==(red), shot(Returns(nothing), target))
 
@@ -1094,7 +1159,7 @@ end
     begin_drawing!(window)
     draw_texture!(window, target, PixelRect(0, 0, 20, 10); sampler = SAMPLER_NEAREST)
     commands = begin_commands!(window)
-    begin_pass!(commands, target)
+    begin_pass!(commands, target; depth = depths)
     show!(commands, quarters)
     end_pass!(commands)
     begin_pass!(commands)
@@ -1103,8 +1168,7 @@ end
     @test quartered(screenshot(window), red, green, blue, white)
 
     # Without a depth image, and of another format: the pipelines say so.
-    bright = RenderTexture(window, 4, 4; format = VK_FORMAT_R16G16B16A16_SFLOAT, depth = false)
-    @test isnull(bright.depth_view) && bright.depth_format == VK_FORMAT_UNDEFINED
+    bright = GPUTexture(window, 4, 4; format = VK_FORMAT_R16G16B16A16_SFLOAT)
     to_bright = GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; depth = false,
                             color_format = bright.format, depth_format = VK_FORMAT_UNDEFINED)
     image = shot(bright) do commands
@@ -1116,15 +1180,24 @@ end
 
     # What cannot be done.
     begin_drawing!(window)
-    @test_throws ArgumentError draw_texture!(window, RenderTexture(headless(size = (4, 4)), 2, 2), PixelRect(0, 0, 1, 1))
+    @test_throws ArgumentError draw_texture!(window, GPUTexture(headless(size = (4, 4)), 2, 2), PixelRect(0, 0, 1, 1))
     commands = begin_commands!(window)
-    @test_throws MethodError begin_pass!(commands, quarters)            # made from an image
+    @test_throws ArgumentError begin_pass!(commands, quarters)          # made from an image, not to be drawn to
+    @test_throws ArgumentError begin_pass!(commands, depths)            # depths, not colors
+    @test_throws ArgumentError begin_pass!(commands, target; depth = target)       # colors, not depths
+    @test_throws ArgumentError begin_pass!(commands, bright; depth = depths)       # of another size
     close(bright)
     @test_throws ArgumentError begin_pass!(commands, bright)
+    begin_pass!(commands, target; depth = depths)                       # after all that, one that can
     submit_commands!(commands)
-    @test_throws MethodError write_texture!(target, fill(red, 4, 8))     # it is drawn to
-    @test_throws ArgumentError RenderTexture(window, 0, 4)
-    @test_throws ArgumentError RenderTexture(window, 4, 4; format = window.depth_format)   # not a color
+    @test_throws ArgumentError write_texture!(target, fill(red, 4, 8))  # not a format that colors are written in
+    @test_throws ArgumentError GPUTexture(window, 0, 4)
+    @test_throws ArgumentError GPUTexture(window, 4, 4; format = VK_FORMAT_D32_SFLOAT_S8_UINT)   # with a stencil
+    @test_throws ArgumentError GPUTexture(window, 4, 4; format = window.depth_format,
+                                          usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)             # not a color
+    close(depths)
+    @test !isopen(depths) && isopen(target)
+    @test GPUTexture(window, 1, 1).index == 4                           # the index is given out again
     close(window)
     @test !isopen(target)
 end
