@@ -581,7 +581,7 @@ function Base.unsafe_convert(::Type{P}, c::_VkConvertedChain) where {P<:Ptr}
     data = c.data
     base = Base.unsafe_convert(Ptr{UInt64}, data)
     for i in c.size ÷ 8 + 1:length(data)
-        patch = @inbounds data[i]
+        patch = data[i]
         where, target = Int(patch >> 32), Int(patch & 0xffffffff)
         (where + _VK_POINTER <= c.size && target <= c.size) || error("VkChain: a patch outside the chain")
         # Atomic, though plain on x86-64 and AArch64: two threads passing the
@@ -629,7 +629,7 @@ end
 function _vk_target(v::Union{VkView,_VkBytes}, slot::Int)
     data, size = getfield(v, :data), getfield(v, :size)
     for i in size ÷ 8 + 1:length(data)
-        patch = @inbounds data[i]
+        patch = data[i]
         Int(patch >> 32) == slot && return Int(patch & 0xffffffff)
     end
     return nothing

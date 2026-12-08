@@ -43,7 +43,7 @@ end
 # `size_key`.
 function _advance_units(face::FontFace, glyph::UInt32)
     advances = face.advances
-    return Int(@inbounds advances[min(Int(glyph) + 1, length(advances))])
+    return Int(advances[min(Int(glyph) + 1, length(advances))])
 end
 
 _advance(face::FontFace, glyph::UInt32, size_key::Int64) =

@@ -471,7 +471,7 @@ end
 function _data_rows(data::AbstractMatrix{T}) where {T}
     rows = Matrix{T}(undef, size(data, 2), size(data, 1))
     for (r, row) in enumerate(axes(data, 1)), (c, column) in enumerate(axes(data, 2))
-        @inbounds rows[c, r] = data[row, column]
+        rows[c, r] = data[row, column]
     end
     return rows
 end

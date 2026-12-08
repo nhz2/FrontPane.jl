@@ -221,7 +221,7 @@ end
 _vk_table(vk::VulkanFunctions) = vk
 
 @inline function _vk_pointer(x, i::Int, name::Symbol)
-    p = @inbounds _vk_table(x).pointers[i]
+    p = _vk_table(x).pointers[i]
     p == C_NULL && _vk_missing_function(name)
     return p
 end

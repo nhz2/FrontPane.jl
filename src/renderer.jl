@@ -1212,7 +1212,7 @@ end
 function _texture_rows(image::AbstractMatrix{<:Colorant}, srgb::Bool, premultiplied::Bool, srgb_out::Bool)
     rows = Matrix{RGBA{N0f8}}(undef, size(image, 2), size(image, 1))
     for (r, row) in enumerate(axes(image, 1)), (c, column) in enumerate(axes(image, 2))
-        @inbounds rows[c, r] = _texel_rgba(image[row, column], srgb, premultiplied, srgb_out)
+        rows[c, r] = _texel_rgba(image[row, column], srgb, premultiplied, srgb_out)
     end
     return rows
 end
@@ -1223,13 +1223,13 @@ end
 function _float_rows(::Type{F}, image::AbstractMatrix{<:Colorant}, srgb::Bool, premultiplied::Bool) where {F}
     rows = Matrix{NTuple{4,F}}(undef, size(image, 2), size(image, 1))
     for (r, row) in enumerate(axes(image, 1)), (c, column) in enumerate(axes(image, 2))
-        color = convert(RGBA{Float32}, @inbounds image[row, column])
+        color = convert(RGBA{Float32}, image[row, column])
         a = isnan(color.alpha) ? 0.0f0 : clamp(color.alpha, 0.0f0, 1.0f0)
         unmultiplied(x) = premultiplied ? (a == 0 ? 0.0f0 : x / a) : x
         # sRGB's curve goes on past 1, for colors brighter than white.
         linear(x) = srgb ? _srgb_to_linear(max(x, 0.0f0)) : x
         channel(x) = F(linear(unmultiplied(x)) * a)
-        @inbounds rows[c, r] = (channel(color.r), channel(color.g), channel(color.b), F(a))
+        rows[c, r] = (channel(color.r), channel(color.g), channel(color.b), F(a))
     end
     return rows
 end

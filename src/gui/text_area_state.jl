@@ -224,7 +224,7 @@ _wrapping_font(area::TextArea) = area.font::Font
 function _next_piece(bytes::Vector{UInt8}, start::Int, to::Int)
     space = 0                   # the index after the last space or tab
     i = start
-    @inbounds while i <= to
+    while i <= to
         byte = bytes[i]
         if byte <= 0x20
             if 0x0a <= byte <= 0x0d
@@ -350,7 +350,7 @@ function _sum_groups!(area::TextArea, first::Int, last::Int)
     first = _piece_group(_line_first_piece(area, min(count, (first - 1) * PIECE_GROUP + 1)))
     for group in first:min(last, groups)
         row_sum = line_sum = longest = 0
-        @inbounds for piece in (group - 1) * PIECE_GROUP + 1:min(group * PIECE_GROUP, count)
+        for piece in (group - 1) * PIECE_GROUP + 1:min(group * PIECE_GROUP, count)
             row_sum += rows[piece]
             continues[piece] && continue
             line_sum += 1
@@ -460,10 +460,10 @@ end
 function _rows_before(area::TextArea, piece::Int)
     group = _piece_group(piece)
     total = 0
-    @inbounds for g in 1:group - 1
+    for g in 1:group - 1
         total += area.group_rows[g]
     end
-    @inbounds for p in (group - 1) * PIECE_GROUP + 1:piece - 1
+    for p in (group - 1) * PIECE_GROUP + 1:piece - 1
         total += area.rows[p]
     end
     return total
@@ -476,12 +476,12 @@ function _piece_at_row(area::TextArea, row::Float64)
     row = clamp(row, 0.0, Float64(area.total_rows))
     before = 0
     group = 1
-    @inbounds while group < length(area.group_rows) && before + area.group_rows[group] <= row
+    while group < length(area.group_rows) && before + area.group_rows[group] <= row
         before += area.group_rows[group]
         group += 1
     end
     piece = (group - 1) * PIECE_GROUP + 1
-    @inbounds while piece < count && before + area.rows[piece] <= row
+    while piece < count && before + area.rows[piece] <= row
         before += area.rows[piece]
         piece += 1
     end
@@ -492,10 +492,10 @@ end
 function _line_number(area::TextArea, piece::Int)
     group = _piece_group(piece)
     number = 0
-    @inbounds for g in 1:group - 1
+    for g in 1:group - 1
         number += area.group_lines[g]
     end
-    @inbounds for p in (group - 1) * PIECE_GROUP + 1:piece
+    for p in (group - 1) * PIECE_GROUP + 1:piece
         number += !area.continues[p]
     end
     return number

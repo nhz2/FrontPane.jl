@@ -45,18 +45,18 @@ end
 # The coverage index of `glyph`, or -1 if it is not covered.
 function _coverage_index(coverage::Coverage, glyph::UInt32)
     i = searchsortedlast(coverage.starts, glyph)
-    (i == 0 || glyph > @inbounds coverage.stops[i]) && return -1
-    return Int(@inbounds coverage.indices[i]) + Int(glyph - @inbounds coverage.starts[i])
+    (i == 0 || glyph > coverage.stops[i]) && return -1
+    return Int(coverage.indices[i]) + Int(glyph - coverage.starts[i])
 end
 
 function _glyph_class(classes::ClassDef, glyph::UInt32)
     i = searchsortedlast(classes.starts, glyph)
-    (i == 0 || glyph > @inbounds classes.stops[i]) && return 0
-    return Int(@inbounds classes.classes[i])
+    (i == 0 || glyph > classes.stops[i]) && return 0
+    return Int(classes.classes[i])
 end
 
 # The same, from classes by glyph, as `FontFace` keeps those of 'GDEF'.
-_glyph_class(classes::Vector{<:Unsigned}, glyph::UInt32) = glyph < length(classes) ? Int(@inbounds classes[glyph + 1]) : 0
+_glyph_class(classes::Vector{<:Unsigned}, glyph::UInt32) = glyph < length(classes) ? Int(classes[glyph + 1]) : 0
 
 _is_mark(face::FontFace, glyph::UInt32) = _glyph_class(face.glyph_classes, glyph) == MARK_CLASS
 
@@ -136,13 +136,13 @@ function _pair_value(lookup::PositioningLookup, first::UInt32, second::UInt32)
         end
         firsts, seconds = subtable.first_classes, subtable.second_classes
         first < length(firsts) || continue
-        first_class = Int(@inbounds firsts[first + 1]) - 1
+        first_class = Int(firsts[first + 1]) - 1
         first_class < 0 && continue                     # not covered
-        class = second < length(seconds) ? Int(@inbounds seconds[second + 1]) : 0
+        class = second < length(seconds) ? Int(seconds[second + 1]) : 0
         count = Int(subtable.second_class_count)
         index = first_class * count + class + 1
         (class < count && index <= length(subtable.by_class)) || continue
-        return Int(@inbounds subtable.by_class[index])
+        return Int(subtable.by_class[index])
     end
     return 0
 end

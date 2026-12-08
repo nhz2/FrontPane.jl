@@ -71,14 +71,14 @@ _low_glyphs(map::CharMap) = [_glyph_index(map, code) for code in UInt32(0):UInt3
 # The glyph of the character `code` in `face`, or 0 if it has none.
 function _glyph_of(face::FontFace, code::UInt32)
     low = face.low_glyphs
-    code < length(low) && return @inbounds low[code + 1]
+    code < length(low) && return low[code + 1]
     return _glyph_index(face.charmap, code)
 end
 
 function _glyph_index(map::CharMap, code::UInt32)
     i = searchsortedlast(map.starts, code)
-    (i == 0 || code > @inbounds map.stops[i]) && return UInt32(0)
-    return @inbounds map.glyphs[i] + (code - map.starts[i])
+    (i == 0 || code > map.stops[i]) && return UInt32(0)
+    return map.glyphs[i] + (code - map.starts[i])
 end
 
 CharMapBuilder(glyph_count::Int) = CharMapBuilder(UInt32[], UInt32[], UInt32[], glyph_count)
