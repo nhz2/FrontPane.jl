@@ -581,6 +581,13 @@ function _view_mouse_moved(self::id, selector::id, event::id)::Cvoid
         if w.locked
             _cocoa_motion_amount!(w, event, warp_dx, warp_dy)
         else
+            # The tracking area assumes the mouse starts inside, so a window
+            # that opens away from the mouse is not told when it comes in: a
+            # move over the view is taken as entering. (`NSTrackingAssumeInside`)
+            if !w.inside && _cocoa_mouse_inside(w)
+                w.inside = true
+                _cocoa_show_cursor(w)
+            end
             held = any(@view w.pressed[_FIRST_MOUSE_BUTTON:end])
             (w.inside || held) && _cocoa_motion!(w, event)
         end
