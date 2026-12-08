@@ -55,3 +55,9 @@ end
 @testset "no warnings or errors were logged" begin
     @test isempty(logger.problems)
 end
+# A window left open keeps its device, and the driver's threads, to the end of
+# the process, which on Windows under the validation layer was seen to hang
+# there instead of exiting.
+@testset "every window was closed" begin
+    @test isempty(FrontPane.OPEN_WINDOWS)
+end
