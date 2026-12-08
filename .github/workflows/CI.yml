@@ -34,6 +34,10 @@ jobs:
           # The oldest Julia that Project.toml allows.
           - version: '1.12'
             os: ubuntu-latest
+    env:
+      # Every window is drawn with Lavapipe under the Vulkan validation layer,
+      # and the tests fail on anything it reports.
+      FRONTPANE_TEST_VALIDATION: 'true'
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
@@ -46,3 +50,7 @@ jobs:
         with:
           coverage: false
           check_bounds: 'yes'
+      # The example apps, with the FrontPane of this checkout: they are in its
+      # workspace, which takes the place of their [sources].
+      - name: Test the example apps
+        run: julia --color=yes --check-bounds=yes --project=examples -e 'using Pkg; Pkg.test(["Gallery", "TriangleDemo"])'

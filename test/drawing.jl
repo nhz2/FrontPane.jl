@@ -1363,7 +1363,9 @@ end
 
     # What cannot be done.
     begin_drawing!(window)
-    @test_throws ArgumentError draw_texture!(window, GPUTexture(headless(size = (4, 4)), 2, 2), PixelRect(0, 0, 1, 1))
+    other = headless(size = (4, 4))
+    @test_throws ArgumentError draw_texture!(window, GPUTexture(other, 2, 2), PixelRect(0, 0, 1, 1))
+    close(other)
     commands = begin_commands!(window)
     @test_throws ArgumentError begin_pass!(commands, quarters)          # made from an image, not to be drawn to
     @test_throws ArgumentError begin_pass!(commands, depths)            # depths, not colors

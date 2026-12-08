@@ -12,8 +12,11 @@ using FrontPane: @vkout, @vkstruct, @vkcheck, @vklist, VkChain, VkView, VkCView,
 # Set FRONTPANE_TEST_VALIDATION=true to run everything under the Vulkan
 # validation layer, which comes with FrontPane, and fail on anything it reports.
 # Set FRONTPANE_TEST_DISPLAY=true to also open real windows.
+# Set FRONTPANE_TEST_GPU=true to draw the headless windows with the GPU driver
+# (KosmicKrisp on macOS, the system's on Linux and Windows) instead of Lavapipe.
 get(ENV, "FRONTPANE_TEST_MAIN_THREAD_DRIVER", "false") == "true" && (FrontPane.MAIN_THREAD_DRIVER[] = true)
 const VALIDATION = get(ENV, "FRONTPANE_TEST_VALIDATION", "false") == "true"
+const GPU = get(ENV, "FRONTPANE_TEST_GPU", "false") == "true"
 
 struct CountingLogger <: AbstractLogger
     parent::AbstractLogger
@@ -51,4 +54,10 @@ with_logger(logger) do
 end
 @testset "no warnings or errors were logged" begin
     @test isempty(logger.problems)
+end
+# A window left open keeps its device, and the driver's threads, to the end of
+# the process, which on Windows under the validation layer was seen to hang
+# there instead of exiting.
+@testset "every window was closed" begin
+    @test isempty(FrontPane.OPEN_WINDOWS)
 end
