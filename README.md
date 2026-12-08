@@ -8,15 +8,15 @@
 FrontPane is for Julia desktop applications that draw a **3D scene with
 Vulkan** and put a **2D user interface** over it. It gives you:
 
-- 🪟 **A window with Vulkan ready to use** on Linux (Wayland and X11), Windows
+- **A window with Vulkan ready to use** on Linux (Wayland and X11), Windows
   and macOS, or a headless, software-rendered one for tests.
-- 🎛️ **Immediate-mode widgets**: buttons, sliders, and more.
+- **Immediate-mode widgets**: buttons, sliders, and more.
   Each is a function you call every frame.
-- ✏️ **2D drawing and text**: rectangles, triangles, images, and text in any
+- **2D drawing and text**: rectangles, triangles, images, and text in any
   TrueType or OpenType font, over whatever the application renders.
-- 🧊 **A small 3D layer**: GPU buffers, pipelines from GLSL, textures, render
+- **A small 3D layer**: GPU buffers, pipelines from GLSL, textures, render
   passes to textures, and Vulkan's whole C API beneath them.
-- 🖱️ **Input** from any thread: keyboard, mouse, input methods, clipboard,
+- **Input** from any thread: keyboard, mouse, input methods, clipboard,
   drag and drop, file dialogs.
 
 **Contents:** [📦 Install](#-install) · [🚀 Your first window](#-your-first-window) ·
