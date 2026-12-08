@@ -161,7 +161,9 @@ picture is stored so.
   - `VK_FORMAT_R16G16B16A16_SFLOAT` or `VK_FORMAT_R32G32B32A32_SFLOAT`:
     half or single precision floats in linear light, not clamped to 1, for
     colors brighter than white, such as an environment map. Half floats
-    take half the memory.
+    take half the memory, and can be mixed in every window; single floats
+    are made with `mipmaps = false` and looked up with `SAMPLER_NEAREST`,
+    unless the window was opened for mixing them (see below).
 - `srgb = true`: `image` holds sRGB-encoded colors, as `Colors.jl` colors are,
   and they are decoded to linear light. With `false` the numbers in it are
   taken as they are, for pictures that hold something else, such as
@@ -206,7 +208,8 @@ uint id = texelFetch(usampler2D(uimages[constants.ids], samplers[0]), ivec2(x, y
 texels uses where the picture is drawn small, so that it does not flicker
 there. A picture has them unless told otherwise. Numbers have none unless
 asked for, and then the format must be one that can be mixed and drawn to:
-not integers.
+not integers and, unless the window was opened for mixing them, not `N0f16`
+or `Float32`.
 
 # Formats on every device
 
@@ -216,13 +219,25 @@ a format only for what every device can do with it, listed under "What every
 window has" in [`open_window`](@ref), and any other use is an
 `ArgumentError`, on every device. In short:
 
-- 8-bit colors, `N0f8`, `N0f16`, `Float16` and `Float32`: everything.
-- Integers: looked up, never mixed.
+- 8-bit colors, `N0f8` and `Float16`: everything.
+- `N0f16`: looked up, drawn to and blended into, not mixed.
+- `Float32`: looked up and drawn to, not mixed or blended into.
+- Integers: looked up and drawn to, never mixed or blended into.
 - Depths: looked up, not mixed.
 - Other formats, such as `VK_FORMAT_R16_SNORM`: not at all.
 
-For more, open the window with `device_formats`: only a device that can do it
-is then used. Data that a shader reads by index, with nothing mixed, can be
+"Mixed" is a lookup with a sampler such as `SAMPLER_LINEAR`, and mipmaps;
+what is not mixed is looked up with `SAMPLER_NEAREST` or `texelFetch`. For
+more, open the window with `device_formats`: only a device that can do it is
+then used. Desktop GPUs mix `N0f16` and `Float32` and blend into `Float32`,
+and many phones do not:
+
+```julia
+open_window(; device_formats = (
+    VK_FORMAT_R32_SFLOAT => VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT,))
+```
+
+Data that a shader reads by index, with nothing mixed, can be
 in a [`GPUBuffer`](@ref) instead, which holds any plain data.
 
 # Drawn to
@@ -293,7 +308,8 @@ function _gpu_texture(window::Window, rows::Matrix, format::VkFormat, srgb::Bool
     g = window.graphics
     levels = mipmaps ? ndigits(max(width, height); base = 2) : 1
     if levels > 1
-        _check_format(g, format, FORMAT_MIPMAPS, "a texture with smaller copies of itself (`mipmaps = true`)")
+        _check_format(g, format, FORMAT_MIPMAPS, "a texture with smaller copies of itself (`mipmaps`, which " *
+                      "a picture has unless it is given `mipmaps = false`)")
     else
         _check_format(g, format, _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT), "a texture")
     end
@@ -342,11 +358,12 @@ function GPUTexture(window::Window, width::Integer, height::Integer;
     window.open || throw(ArgumentError("the window is closed"))
     _check_texture_size(window, width, height)
     format in _STENCIL_FORMATS && throw(ArgumentError(
-        "a texture cannot have format $(Int(format)), which has a stencil; make the image with Vulkan, " *
+        "a texture cannot be of `$(_format_name(format))`, which has a stencil; make the image with Vulkan, " *
         "and give a view of its depths to `TextureSlot`"))
     g = window.graphics
     usage = _flags(usage) | _ALWAYS_USAGE
-    _check_format(g, format, _usage_needs(usage), "a texture with this `usage`")
+    _check_texture_usage(usage)
+    _check_format(g, format, _usage_format_uses(usage), "a texture with this `usage`")
     properties = Ref{VkImageFormatProperties}()
     vkGetPhysicalDeviceImageFormatProperties(g, g.physical_device, format, VK_IMAGE_TYPE_2D,
         VK_IMAGE_TILING_OPTIMAL, usage, 0, properties) == VK_SUCCESS || throw(ArgumentError(
@@ -366,22 +383,19 @@ function GPUTexture(window::Window, width::Integer, height::Integer;
     end
 end
 
-# What a format must be usable for, for an image of it to be made for `usage`.
-function _usage_needs(usage::UInt32)
-    needed = _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)
-    known = _ALWAYS_USAGE | _flags(VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)
-    for (bit, feature) in ((VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, FORMAT_COLOR),
-                           (VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, FORMAT_DEPTH),
-                           (VK_IMAGE_USAGE_STORAGE_BIT, FORMAT_STORE))
-        usage & _flags(bit) == 0 || (needed |= feature)
-        known |= _flags(bit)
-    end
-    usage & ~known == 0 || throw(ArgumentError(
+# The usages a texture can be made for. What each needs of the texture's
+# format is in `_usage_format_uses`.
+const _TEXTURE_USAGE = _ALWAYS_USAGE | _flags(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) |
+                       _flags(VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) |
+                       _flags(VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT) | _flags(VK_IMAGE_USAGE_STORAGE_BIT)
+
+function _check_texture_usage(usage::UInt32)
+    usage & ~_TEXTURE_USAGE == 0 || throw(ArgumentError(
         "a texture is made to be looked up, copied, drawn to (`VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT`, " *
         "`VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT`, `VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT`) or written by a " *
-        "compute shader (`VK_IMAGE_USAGE_STORAGE_BIT`), not for `usage` $(repr(usage & ~known)); make the " *
-        "image with Vulkan, and give a view of it to `TextureSlot`"))
-    return needed
+        "compute shader (`VK_IMAGE_USAGE_STORAGE_BIT`), not for `usage` $(repr(usage & ~_TEXTURE_USAGE)); make " *
+        "the image with Vulkan, and give a view of it to `TextureSlot`"))
+    return
 end
 
 # The formats a texture of colors can have, and the type of their texels.
@@ -389,7 +403,7 @@ const _COLOR_FORMATS = (VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM,
                         VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT)
 _check_color_format(format::VkFormat) = format in _COLOR_FORMATS || throw(ArgumentError(
     "a texture of colors is `VK_FORMAT_R8G8B8A8_SRGB`, `VK_FORMAT_R8G8B8A8_UNORM`, " *
-    "`VK_FORMAT_R16G16B16A16_SFLOAT` or `VK_FORMAT_R32G32B32A32_SFLOAT`, not format $(Int(format)); " *
+    "`VK_FORMAT_R16G16B16A16_SFLOAT` or `VK_FORMAT_R32G32B32A32_SFLOAT`, not `$(_format_name(format))`; " *
     "for other formats, give numbers rather than colors"))
 
 function _color_rows(image::AbstractMatrix{<:Colorant}, srgb::Bool, premultiplied::Bool, format::VkFormat)
@@ -446,10 +460,10 @@ function _check_data(::Type{T}, format::VkFormat) where {T}
     isbitstype(T) || throw(ArgumentError("only plain data can be copied to the GPU, not $T"))
     bytes = _texel_bytes(format)
     bytes == 0 && throw(ArgumentError(
-        "FrontPane does not know the size of a texel of format $(Int(format)); " *
+        "FrontPane does not know the size of a texel of `$(_format_name(format))`; " *
         "make the image with Vulkan and give its view to `TextureSlot`"))
     bytes == sizeof(T) || throw(ArgumentError(
-        "a texel of format $(Int(format)) is $bytes bytes, but a $T is $(sizeof(T))"))
+        "a texel of `$(_format_name(format))` is $bytes bytes, but a $T is $(sizeof(T))"))
     return
 end
 
@@ -502,7 +516,7 @@ function write_texture!(texture::GPUTexture, image::AbstractMatrix{<:Colorant};
                         srgb::Bool = is_srgb(texture), premultiplied::Bool = false)
     _check_write(texture, image)
     texture.format in _COLOR_FORMATS || throw(ArgumentError(
-        "the texture holds numbers of format $(Int(texture.format)), not colors; write numbers to it"))
+        "the texture holds numbers, of `$(_format_name(texture.format))`, not colors; write numbers to it"))
     _fill_texture!(texture.graphics::Graphics, texture.handle, texture.width, texture.height,
                    texture.levels, _color_rows(image, srgb, premultiplied, texture.format))
     return texture

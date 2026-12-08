@@ -25,11 +25,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - A window now uses a format only for what every graphics device can do with it, on every device alike,
   so that what works on the software renderer, in a test, works on a user's GPU. The formats and their uses
-  are those Vulkan requires of every device, and a few more that every desktop GPU has (such as `N0f16`,
-  and mixing the texels of `Float32` and blending into it), listed in `open_window`'s documentation; a
-  device without them is not used. `GPUTexture`, `GPUPipeline`, `draw_gui!` and `draw_texture!` throw an
+  are those Vulkan requires of every device, and a few more that desktop GPUs and nearly all phones have
+  (`N0f16` looked up, drawn to and blended into, and depths of `VK_FORMAT_D32_SFLOAT`), listed in
+  `open_window`'s documentation; a device without them is not used. `GPUTexture`, `GPUPipeline`, `draw_gui!` and `draw_texture!` throw an
   `ArgumentError` for any other use, which says what to open the window with (`device_formats`) to use it.
   What this changes:
+  - Mixing the texels of `Float32` and `N0f16` textures, which is `SAMPLER_LINEAR`, mipmaps, and
+    `draw_texture!` without `sampler = SAMPLER_NEAREST`, and blending into `Float32`, need `device_formats`:
+    desktop GPUs can do both, many phones cannot. A picture of `VK_FORMAT_R32G32B32A32_SFLOAT` is made with
+    `mipmaps = false`.
   - Textures of formats such as `VK_FORMAT_R16_SNORM`, `VK_FORMAT_X8_D24_UNORM_PACK32` depths, and storage
     images of formats other than those Vulkan requires, need `device_formats`.
   - A texture of depths is drawn by `draw_texture!` with `SAMPLER_NEAREST`.

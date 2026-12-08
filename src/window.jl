@@ -290,6 +290,8 @@ closes it for you.
 
   ```julia
   open_window(; device_formats = (
+      VK_FORMAT_R32G32B32A32_SFLOAT => VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
+                                       VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT,  # single floats, mixed and blended into
       VK_FORMAT_D32_SFLOAT => VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT,    # depths, mixed
       VK_FORMAT_R16_SNORM => VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
                              VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
@@ -341,8 +343,10 @@ works in a test works on a user's GPU. FrontPane's functions throw an
 
 | Formats (`VK_FORMAT_...`) | Looked up | Mixed, mipmaps | Drawn to | Blended | Storage |
 |---|---|---|---|---|---|
-| `R8_UNORM`, `R8G8_UNORM`, `R8G8B8A8_SRGB`, `B8G8R8A8_UNORM`, `B8G8R8A8_SRGB`, `A2B10G10R10_UNORM_PACK32`, `R16_UNORM`, `R16G16_UNORM`, `R16G16B16A16_UNORM`, `R16_SFLOAT`, `R16G16_SFLOAT` | yes | yes | yes | yes | |
-| `R8G8B8A8_UNORM`, `R16G16B16A16_SFLOAT`, `R32_SFLOAT`, `R32G32_SFLOAT`, `R32G32B32A32_SFLOAT` | yes | yes | yes | yes | yes |
+| `R8_UNORM`, `R8G8_UNORM`, `R8G8B8A8_SRGB`, `B8G8R8A8_UNORM`, `B8G8R8A8_SRGB`, `A2B10G10R10_UNORM_PACK32`, `R16_SFLOAT`, `R16G16_SFLOAT` | yes | yes | yes | yes | |
+| `R8G8B8A8_UNORM`, `R16G16B16A16_SFLOAT` | yes | yes | yes | yes | yes |
+| `R16_UNORM`, `R16G16_UNORM`, `R16G16B16A16_UNORM` | yes | | yes | yes | |
+| `R32_SFLOAT`, `R32G32_SFLOAT`, `R32G32B32A32_SFLOAT` | yes | | yes | | yes |
 | `R8_SNORM`, `R8G8_SNORM`, `B10G11R11_UFLOAT_PACK32`, `E5B9G9R9_UFLOAT_PACK32` | yes | yes (no mipmaps) | | | |
 | `R8G8B8A8_SNORM` | yes | yes (no mipmaps) | | | yes |
 | `R8_UINT`, `R8G8_UINT`, `R16_UINT`, `R16G16_UINT`, and their `_SINT` | yes | | yes | | |
@@ -354,10 +358,12 @@ works in a test works on a user's GPU. FrontPane's functions throw an
 `SAMPLER_LINEAR`; a format that is not can be looked up with
 `SAMPLER_NEAREST` or `texelFetch`, and depths compared with `SAMPLER_SHADOW`.
 These are what Vulkan requires of every device, and a few things more that
-the drivers of desktop GPUs have: the depths of a pass in `D32_SFLOAT` and in
-`D32_SFLOAT_S8_UINT`; mixing the texels of, and blending into, `R32_SFLOAT`,
-`R32G32_SFLOAT` and `R32G32B32A32_SFLOAT`; and all that is listed of
-`R16_UNORM`, `R16G16_UNORM` and `R16G16B16A16_UNORM`.
+desktop GPUs and nearly all phones have: the depths of a pass in `D32_SFLOAT`
+and in `D32_SFLOAT_S8_UINT`, and all that is listed of `R16_UNORM`,
+`R16G16_UNORM` and `R16G16B16A16_UNORM`. Not among them, because many phones
+cannot, though desktop GPUs can: mixing the texels of the `_UNORM` formats of
+16 bits and of the `_SFLOAT` formats of 32, and blending into the latter. A
+window that needs that is opened with `device_formats`.
 
 What is made with Vulkan itself is held to the same with `validation = true`:
 the validation layer is told that the device can do no more with a format
@@ -366,8 +372,9 @@ descriptor set of your own that goes beyond it, on every device. So is
 whoever asks the device through the window (`vkGetPhysicalDeviceFormatProperties`
 and the like) once it is open; `configure_device` still sees the device as
 it is. One thing nobody checks: a shader of your own that looks a texture up
-in the window's array with a sampler that mixes texels. Keep to the table
-there.
+in the window's array with a sampler that mixes texels. The shader picks both
+by an index as it runs, so which sampler meets which texture is known neither
+when the pipeline is made nor when it draws. Keep to the table there.
 
 The defaults of `headless`, `software`, `validation` and `frame_limit` can be
 changed for a scope, with [`FrontPane.HEADLESS`](@ref),

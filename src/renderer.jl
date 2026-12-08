@@ -595,6 +595,23 @@ const FORMAT_DEPTH = _flags(VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)
 # The smaller copies of a texture are made by blitting, mixing texels.
 const FORMAT_MIPMAPS = FORMAT_LOOKUP | FORMAT_MIX | _flags(VK_FORMAT_FEATURE_BLIT_DST_BIT)
 
+# What a format must be usable for, for an image of it to be made for `usage`
+# (`VkImageUsageFlags`): asked of a texture as it is made, and by the
+# validation layer of every image (layers.jl).
+const USAGE_FORMAT_USES = (
+    _flags(VK_IMAGE_USAGE_SAMPLED_BIT) => _flags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT),
+    _flags(VK_IMAGE_USAGE_STORAGE_BIT) => FORMAT_STORE,
+    _flags(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) => FORMAT_COLOR,
+    _flags(VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) => FORMAT_DEPTH)
+
+function _usage_format_uses(usage::UInt32)
+    needed = UInt32(0)
+    for (bit, uses) in USAGE_FORMAT_USES
+        usage & bit == 0 || (needed |= uses)
+    end
+    return needed
+end
+
 # (format, its name, uses) for each `VK_FORMAT_<name>`.
 function _format_rows(uses::UInt32, names::Symbol...)
     return Tuple{VkFormat,String,UInt32}[
@@ -605,7 +622,11 @@ end
 # The rows are those of "Required Format Support" in the Vulkan specification
 # that an application is likely to use, with the uses required there of every
 # device. A few uses are added to them, marked below: nothing in the
-# specification promises them, but the drivers of every desktop GPU have them.
+# specification promises them, but the GPUs of desktops and laptops (AMD,
+# Intel, NVIDIA, Apple) have them, and so have more than 99% of the phones
+# with Vulkan 1.3 that vulkan.gpuinfo.org heard from in the year to December
+# 2026. A use that fewer devices have stays out, however common it is on a
+# desk: an application asks for it with `device_formats`.
 const BASELINE_FORMAT_ROWS = vcat(
     # Colors and numbers from 0 to 1, and half floats: everything but storage.
     _format_rows(FORMAT_LOOKUP | FORMAT_MIX | FORMAT_DRAW | FORMAT_BLEND,
@@ -614,9 +635,11 @@ const BASELINE_FORMAT_ROWS = vcat(
     _format_rows(FORMAT_LOOKUP | FORMAT_MIX | FORMAT_DRAW | FORMAT_BLEND | FORMAT_STORE,
         :R8G8B8A8_UNORM, :R16G16B16A16_SFLOAT),
     # 16 bits from 0 to 1. Vulkan promises nothing of them; all of this is
-    # added. The GPUs of AMD, Intel, NVIDIA and Apple have it. (Storage is
-    # not: Intel's have it only from the 11th generation.)
-    _format_rows(FORMAT_LOOKUP | FORMAT_MIX | FORMAT_DRAW | FORMAT_BLEND,
+    # added. Mixing their texels is not: desktops can, but of the phones only
+    # 56% can mix `R16G16_UNORM` and `R16G16B16A16_UNORM` (96% `R16_UNORM`,
+    # which is kept like the other two). Nor is storage: Intel's GPUs have it
+    # only from the 11th generation.
+    _format_rows(FORMAT_LOOKUP | FORMAT_DRAW | FORMAT_BLEND,
         :R16_UNORM, :R16G16_UNORM, :R16G16B16A16_UNORM),
     # Looked up and mixed, not drawn to.
     _format_rows(FORMAT_LOOKUP | FORMAT_MIX,
@@ -628,12 +651,9 @@ const BASELINE_FORMAT_ROWS = vcat(
     _format_rows(FORMAT_LOOKUP | FORMAT_DRAW | FORMAT_STORE,
         :R8G8B8A8_UINT, :R8G8B8A8_SINT, :R16G16B16A16_UINT, :R16G16B16A16_SINT,
         :R32_UINT, :R32_SINT, :R32G32_UINT, :R32G32_SINT, :R32G32B32A32_UINT, :R32G32B32A32_SINT),
-    # Single floats. Vulkan promises neither mixing nor blending of them;
-    # both are added. The GPUs of AMD, Intel and NVIDIA have both, and so
-    # have Apple's from the M3 on. The M1 and M2 blend; whether they mix is
-    # not known here (Metal has a device say so itself,
-    # `supports32BitFloatFiltering`).
-    _format_rows(FORMAT_LOOKUP | FORMAT_MIX | FORMAT_DRAW | FORMAT_BLEND | FORMAT_STORE,
+    # Single floats, as Vulkan promises them: neither mixed nor blended into.
+    # Desktops can do both, but of the phones 86% mix them and 60% blend.
+    _format_rows(FORMAT_LOOKUP | FORMAT_DRAW | FORMAT_STORE,
         :R32_SFLOAT, :R32G32_SFLOAT, :R32G32B32A32_SFLOAT),
     # Depths. Vulkan promises a pass depths of `D16_UNORM`, and of one of
     # `D32_SFLOAT` and `X8_D24_UNORM_PACK32`; here it is always `D32_SFLOAT`
@@ -661,7 +681,7 @@ const INTEGER_FORMATS = VkFormat[format for (format, _, _) in INTEGER_FORMAT_ROW
 # application may ask for.
 const FORMAT_NAMES = Pair{VkFormat,String}[format => name for (format, name, _) in vcat(
     BASELINE_FORMAT_ROWS, INTEGER_FORMAT_ROWS, _format_rows(UInt32(0),
-        :R8G8B8_UNORM, :R8G8B8_SRGB, :B8G8R8_UNORM, :B8G8R8_SRGB, :R8G8B8_SNORM,
+        :R8_SRGB, :R8G8_SRGB, :R8G8B8_UNORM, :R8G8B8_SRGB, :B8G8R8_UNORM, :B8G8R8_SRGB, :R8G8B8_SNORM,
         :R16G16B16_UNORM,
         :R16_SNORM, :R16G16_SNORM, :R16G16B16A16_SNORM, :R16G16B16_SFLOAT, :R32G32B32_SFLOAT,
         :R5G6B5_UNORM_PACK16, :A8B8G8R8_UNORM_PACK32, :A8B8G8R8_SRGB_PACK32, :A2R10G10B10_UNORM_PACK32,

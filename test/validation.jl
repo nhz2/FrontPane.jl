@@ -143,17 +143,18 @@ const INDEXED_COMPUTE = compile_glsl("""
     device, g = window.device, window.graphics
 
     # Afterwards the layer, and whoever asks through it, is told what the window has.
+    # Single floats are neither mixed nor blended into, which the device at hand can do.
     floats = features(window, VK_FORMAT_R32_SFLOAT)
-    @test floats.optimalTilingFeatures & (mixed | blended) == mixed | blended
+    @test floats.optimalTilingFeatures & (mixed | blended) == 0
     @test floats.optimalTilingFeatures & FrontPane.FORMAT_LOOKUP == FrontPane.FORMAT_LOOKUP
     @test floats.bufferFeatures != 0                                    # buffers of it: as the driver says
     @test floats.linearTilingFeatures & FrontPane._governed_format_uses() == 0
-    @test features3(window, VK_FORMAT_R32_SFLOAT).optimalTilingFeatures & (mixed | blended) == mixed | blended
+    @test features3(window, VK_FORMAT_R32_SFLOAT).optimalTilingFeatures & (mixed | blended) == 0
     @test features3(window, VK_FORMAT_D32_SFLOAT).optimalTilingFeatures & (mixed | sampled) == sampled
     @test features(window, VK_FORMAT_R16_SFLOAT).optimalTilingFeatures & (mixed | blended) == mixed | blended
     @test features(window, VK_FORMAT_D32_SFLOAT).optimalTilingFeatures & (mixed | sampled) == sampled
     @test features(window, VK_FORMAT_R16_UNORM).optimalTilingFeatures & FrontPane._governed_format_uses() ==
-          FrontPane.FORMAT_LOOKUP | FrontPane.FORMAT_MIX | FrontPane.FORMAT_DRAW | FrontPane.FORMAT_BLEND     # no storage
+          FrontPane.FORMAT_LOOKUP | FrontPane.FORMAT_DRAW | FrontPane.FORMAT_BLEND     # not mixed, no storage
     @test features(window, VK_FORMAT_R16_SNORM).optimalTilingFeatures & FrontPane._governed_format_uses() == 0
     # Comparing depths is among the features that Vulkan 1.3 added, which are left alone.
     @test features3(window, VK_FORMAT_D32_SFLOAT).optimalTilingFeatures &
@@ -183,12 +184,18 @@ const INDEXED_COMPUTE = compile_glsl("""
     @test length(messages) == 1 && occursin("VK_FORMAT_R16_SNORM", messages[1][3])
 
     # A pipeline made with Vulkan that draws to a format the window does not
-    # draw to: FrontPane's own refuses. Single floats are drawn to, and blended into.
+    # draw to: FrontPane's own refuses. Half floats are drawn to and blended into; single floats are
+    # drawn to, and blending into them is reported.
     vertex, fragment = FrontPane._load_shader(g, device, PICTURE_VERTEX), FrontPane._load_shader(g, device, PICTURE_FRAGMENT)
-    pipeline(format) = FrontPane._create_scene_pipeline(g, device, g.pipeline_layout, vertex, fragment, false, true,
-        format, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT)
+    pipeline(format; blend = true) = FrontPane._create_scene_pipeline(g, device, g.pipeline_layout, vertex, fragment,
+        false, blend, format, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT)
     @test isempty(validation_messages(
-        () -> vkDestroyPipeline(window, device, pipeline(VK_FORMAT_R32G32B32A32_SFLOAT), C_NULL)))
+        () -> vkDestroyPipeline(window, device, pipeline(VK_FORMAT_R16G16B16A16_SFLOAT), C_NULL)))
+    @test isempty(validation_messages(
+        () -> vkDestroyPipeline(window, device, pipeline(VK_FORMAT_R32G32B32A32_SFLOAT; blend = false), C_NULL)))
+    messages = validation_messages(
+        () -> vkDestroyPipeline(window, device, pipeline(VK_FORMAT_R32G32B32A32_SFLOAT), C_NULL))
+    @test length(messages) == 1 && occursin("COLOR_ATTACHMENT_BLEND", messages[1][3])
     messages = validation_messages(
         () -> vkDestroyPipeline(window, device, pipeline(VK_FORMAT_B10G11R11_UFLOAT_PACK32), C_NULL))
     @test length(messages) == 2         # not drawn to, and so not blended into
@@ -225,10 +232,11 @@ const INDEXED_COMPUTE = compile_glsl("""
     combined = compute(COMBINED_COMPUTE, layout)
     indexed = compute(INDEXED_COMPUTE, FrontPane.pipeline_layout(window))
     result = GPUBuffer(window, 16)
-    # Single floats are mixed in every window, and so are their mipmaps made; depths are not.
-    singles = Ref{GPUTexture}()
-    @test isempty(validation_messages(() -> singles[] = GPUTexture(window, Float32[1 1; 1 1]; mipmaps = true)))
-    @test singles[].levels == 2
+    # Half floats are mixed in every window, and so are their mipmaps made; single floats and depths are not.
+    halves = Ref{GPUTexture}()
+    @test isempty(validation_messages(() -> halves[] = GPUTexture(window, Float16[1 1; 1 1]; mipmaps = true)))
+    @test halves[].levels == 2
+    singles = GPUTexture(window, Float32[1 1; 1 1])
     depths = GPUTexture(window, 2, 2; format = window.depth_format)
     in_a_set(texture, sampler) = validation_messages() do
         vkUpdateDescriptorSets(window, device, 2, [
@@ -248,7 +256,10 @@ const INDEXED_COMPUTE = compile_glsl("""
         begin_pass!(commands)
         submit_commands!(commands)
     end
-    @test isempty(in_a_set(singles[], SAMPLER_LINEAR))
+    @test isempty(in_a_set(halves[], SAMPLER_LINEAR))
+    @test isempty(in_a_set(singles, SAMPLER_NEAREST))
+    messages = in_a_set(singles, SAMPLER_LINEAR)
+    @test length(messages) == 1 && occursin("VK_FORMAT_R32_SFLOAT", messages[1][3])
     @test isempty(in_a_set(depths, SAMPLER_NEAREST))
     messages = in_a_set(depths, SAMPLER_LINEAR)
     @test length(messages) == 1 && occursin("VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT", messages[1][3])
@@ -279,7 +290,8 @@ const INDEXED_COMPUTE = compile_glsl("""
 
     # A window opened for more: the layer is told that too.
     window = open_window(; headless = true, software = true, size = (16, 8), validation = true,
-                         device_formats = (VK_FORMAT_D32_SFLOAT => mixed, VK_FORMAT_R16_SNORM => sampled))
+                         device_formats = (VK_FORMAT_D32_SFLOAT => mixed, VK_FORMAT_R16_SNORM => sampled,
+                                           VK_FORMAT_R32G32B32A32_SFLOAT => mixed | blended))
     @test features(window, VK_FORMAT_D32_SFLOAT).optimalTilingFeatures & (mixed | sampled) == mixed | sampled
     @test features(window, VK_FORMAT_R16_SNORM).optimalTilingFeatures & (mixed | sampled) == sampled
     @test images(window, VK_FORMAT_R16_SNORM, VK_IMAGE_USAGE_SAMPLED_BIT) == VK_SUCCESS

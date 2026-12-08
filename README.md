@@ -437,7 +437,7 @@ The `VK_FORMAT_...` constants come from `using FrontPane.LibVulkan`.
 stores colors as 8-bit sRGB, and shaders get them in linear light with alpha
 multiplied in. `srgb = false` is for pictures of numbers, such as normal
 maps; `premultiplied = true` for images with alpha multiplied in (Cairo's).
-`format` can also be `VK_FORMAT_R16G16B16A16_SFLOAT` or `_R32G32B32A32_SFLOAT`,
+`format` can also be `VK_FORMAT_R16G16B16A16_SFLOAT`
 floats in linear light, not clamped to 1. `write_texture!(texture, image)`
 replaces the contents; it waits for the GPU, so for a picture that changes
 every frame use `draw_image!` or a texture that is drawn to.
@@ -487,29 +487,33 @@ alike: what works in a test works on a user's GPU. Any other use is an
 | Format | Elements | In every window |
 |---|---|---|
 | `R8G8B8A8_SRGB`, `R8G8B8A8_UNORM`, `R8_UNORM`, `R8G8_UNORM`, `window.color_format` | Colors, `N0f8` | Everything: looked up, mixed, mipmaps, drawn to, blended |
-| `R16_UNORM`, `R16G16_UNORM`, `R16G16B16A16_UNORM` | `N0f16` | Everything |
 | `R16_SFLOAT`, `R16G16_SFLOAT`, `R16G16B16A16_SFLOAT` | `Float16` | Everything |
-| `R32_SFLOAT`, `R32G32_SFLOAT`, `R32G32B32A32_SFLOAT` | `Float32` | Everything |
+| `R16_UNORM`, `R16G16_UNORM`, `R16G16B16A16_UNORM` | `N0f16` | Looked up unmixed, drawn to, blended |
+| `R32_SFLOAT`, `R32G32_SFLOAT`, `R32G32B32A32_SFLOAT` | `Float32` | Looked up unmixed, drawn to |
 | `R8_UINT`, ..., `R32G32B32A32_SINT` | `UInt8` to `Int32` | Looked up, drawn to (integers are never mixed or blended) |
 | `window.depth_format` (`D32_SFLOAT`), `D16_UNORM` | | The depths of a pass; looked up unmixed, or compared with `SAMPLER_SHADOW` |
 | Others, such as `R16_SNORM` or the three-channel `R8G8B8_UNORM` | | Nothing |
 
 "Mixed" is `SAMPLER_LINEAR` and `SAMPLER_ANISOTROPIC`; "unmixed" is
 `SAMPLER_NEAREST` and `texelFetch`. This is what Vulkan requires of every
-device, and a little more that every desktop GPU has, such as `N0f16`, and
-mixing and blending `Float32`; `?open_window` has the whole list. In
-practice:
+device, and a little more that desktop GPUs and nearly all phones have, such
+as `N0f16`; `?open_window` has the whole list. In practice:
 
 - **Numbers that are mixed** (heights, fields, lookup tables read between
-  texels): `Float16`, `Float32`, `N0f16`, or `N0f8` where 256 steps do.
+  texels): `Float16`, or `N0f8` where 256 steps do.
+- **`Float32`**: make the texture with `mipmaps = false`, read it with
+  `SAMPLER_NEAREST` or `texelFetch`, and draw to it with `blend = false`.
+- **`N0f16`**: the same, but it can be blended into.
 - **Depths**: `window.depth_format`, the same on every device.
 
-A window that needs more is opened for it, and then only a graphics device
+Desktop GPUs mix `Float32` and `N0f16` and blend into `Float32`, so it works
+on the machine the code is written on; many phones cannot. A window that
+needs more than the table is opened for it, and then only a graphics device
 that has it is used:
 
 ```julia
 window = open_window(; device_formats = (
-    VK_FORMAT_D32_SFLOAT => VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT,))   # depths, mixed
+    VK_FORMAT_R32_SFLOAT => VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT,))   # single floats, mixed
 ```
 
 What you make with Vulkan itself is held to the same under
@@ -517,8 +521,7 @@ What you make with Vulkan itself is held to the same under
 more than the window's formats, so it reports an image, a pipeline or a
 descriptor set of your own that goes beyond them, on the software renderer
 too. One thing nobody checks: a shader of your own that looks a texture up
-in the window's array with a sampler that mixes texels. Keep to the table
-there.
+in the window's array with a sampler that mixes texels. Keep to the table there.
 
 **Data that a shader reads by index needs no texture.** A
 [`GPUBuffer`](#-adding-a-3d-scene) holds an array of any plain numbers or

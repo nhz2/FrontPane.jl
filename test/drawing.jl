@@ -773,23 +773,35 @@ end
         window, window.physical_device, VK_FORMAT_D32_SFLOAT)
     @test (properties.optimalTilingFeatures & mixed != 0) == !VALIDATION
     @test FrontPane._format_uses(g, VK_FORMAT_D32_SFLOAT) & mixed == 0
-    @test FrontPane._format_uses(g, VK_FORMAT_R32_SFLOAT) & (mixed | blended) == mixed | blended
+    # Desktop GPUs mix single floats and 16 bits from 0 to 1 and blend into single floats, and many
+    # phones do not: so no window does unless it was opened for it.
+    @test FrontPane._format_uses(g, VK_FORMAT_R32_SFLOAT) & (mixed | blended) == 0
+    @test FrontPane._format_uses(g, VK_FORMAT_R16_UNORM) & (mixed | blended) == blended
+    @test FrontPane._format_uses(g, VK_FORMAT_R16_SFLOAT) & (mixed | blended) == mixed | blended
 
     # A picture has mipmaps unless told otherwise; numbers have none unless asked for,
-    # whatever their format. Floats, half and single, are mixed, and can have them; integers cannot.
-    floats = GPUTexture(window, Float32[1 2; 3 4]; mipmaps = true)
-    @test floats.format == VK_FORMAT_R32_SFLOAT && floats.levels == 2
-    @test GPUTexture(window, Float32[1 2; 3 4]).levels == 1
+    # whatever their format. Half floats are mixed, and can have them; integers and single floats cannot.
+    floats = GPUTexture(window, Float32[1 2; 3 4])
+    @test floats.format == VK_FORMAT_R32_SFLOAT && floats.levels == 1
+    @test_throws "VK_FORMAT_R32_SFLOAT => VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT" GPUTexture(
+        window, Float32[1 2; 3 4]; mipmaps = true)
     @test GPUTexture(window, Float16[1 2; 3 4]).levels == 1
     @test GPUTexture(window, Float16[1 2; 3 4]; mipmaps = true).levels == 2
-    @test GPUTexture(window, fill(RGB{Float32}(1, 0, 0), 2, 2); format = VK_FORMAT_R32G32B32A32_SFLOAT).levels == 2
+    # A picture of single floats is told to have none.
+    @test_throws "mipmaps = false" GPUTexture(window, fill(RGB{Float32}(1, 0, 0), 2, 2);
+                                              format = VK_FORMAT_R32G32B32A32_SFLOAT)
+    @test GPUTexture(window, fill(RGB{Float32}(1, 0, 0), 2, 2); format = VK_FORMAT_R32G32B32A32_SFLOAT,
+                     mipmaps = false).levels == 1
+    @test GPUTexture(window, fill(RGB{Float32}(1, 0, 0), 2, 2); format = VK_FORMAT_R16G16B16A16_SFLOAT).levels == 2
     @test GPUTexture(window, fill(UInt32(0), 4, 4); format = VK_FORMAT_A2B10G10R10_UNORM_PACK32).levels == 1
     @test GPUTexture(window, UInt8[1 2; 3 4]).levels == 1
     @test_throws "VK_FORMAT_R8_UINT" GPUTexture(window, UInt8[1 2; 3 4]; mipmaps = true)
-    # 16 bits from 0 to 1, which Vulkan does not promise, and every desktop GPU has.
-    sixteens = GPUTexture(window, Colors.N0f16[0 1; 1 0]; mipmaps = true)
-    @test sixteens.format == VK_FORMAT_R16_UNORM && sixteens.levels == 2
-    @test GPUTexture(window, 4, 4; format = VK_FORMAT_R16G16B16A16_UNORM) isa GPUTexture
+    # 16 bits from 0 to 1, which Vulkan does not promise, and nearly every device has: but not mixed.
+    sixteens = GPUTexture(window, Colors.N0f16[0 1; 1 0])
+    @test sixteens.format == VK_FORMAT_R16_UNORM && sixteens.levels == 1
+    @test_throws "VK_FORMAT_R16_UNORM => VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT" GPUTexture(
+        window, Colors.N0f16[0 1; 1 0]; mipmaps = true)
+    wide = GPUTexture(window, 4, 4; format = VK_FORMAT_R16G16B16A16_UNORM)
     @test_throws "VK_FORMAT_R16_SNORM" GPUTexture(window, 4, 4; format = VK_FORMAT_R16_SNORM)
     @test_throws "VK_FORMAT_R16_SNORM => VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT" GPUTexture(
         window, Int16[0 1; 1 0]; format = VK_FORMAT_R16_SNORM)
@@ -812,10 +824,15 @@ end
                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) isa GPUTexture
     @test_throws "make the image with Vulkan" GPUTexture(window, 4, 4; usage = VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT)
 
-    # Pipelines: single floats are drawn to and blended into; integers are drawn to.
+    # Pipelines: 16 bits from 0 to 1 are drawn to and blended into; single floats and integers are drawn to.
     target = GPUTexture(window, 4, 4; format = VK_FORMAT_R32G32B32A32_SFLOAT)
-    @test GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; blend = true, color_format = target.format,
+    @test GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; blend = true, color_format = wide.format,
                       depth_format = VK_FORMAT_UNDEFINED) isa GPUPipeline
+    @test GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; color_format = target.format,
+                      depth_format = VK_FORMAT_UNDEFINED) isa GPUPipeline
+    @test_throws "VK_FORMAT_R32G32B32A32_SFLOAT => VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT" GPUPipeline(
+        window, PICTURE_VERTEX, PICTURE_FRAGMENT; blend = true, color_format = target.format,
+        depth_format = VK_FORMAT_UNDEFINED)
     @test GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; depth = false,
                       color_format = VK_FORMAT_R8G8B8A8_UINT, depth_format = VK_FORMAT_UNDEFINED) isa GPUPipeline
     @test_throws "VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT" GPUPipeline(
@@ -836,7 +853,10 @@ end
         window, depths, rect; sampler = SAMPLER_ANISOTROPIC_REPEAT)
     @test_throws "VK_FORMAT_R8_UINT" draw_texture!(window, ids, rect; sampler = SAMPLER_NEAREST)
     @test_throws "sampler2DShadow" draw_texture!(window, depths, rect; sampler = SAMPLER_SHADOW)
-    draw_texture!(window, floats, rect)
+    @test_throws "VK_FORMAT_R32_SFLOAT => VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT" draw_texture!(
+        window, floats, rect)
+    @test_throws "VK_FORMAT_R16_UNORM" draw_texture!(window, sixteens, rect)
+    draw_texture!(window, floats, rect; sampler = SAMPLER_NEAREST)
     draw_texture!(window, depths, PixelRect(4, 0, 4, 4); sampler = SAMPLER_NEAREST_REPEAT)
     commands = begin_commands!(window)
     whole = GPUTexture(window, 4, 4; format = VK_FORMAT_R8G8B8A8_UINT)
@@ -844,7 +864,10 @@ end
     @test_throws "VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT" draw_gui!(commands)      # nothing blends into integers
     end_pass!(commands)
     begin_pass!(commands, target)
-    draw_gui!(commands)                             # into single floats
+    @test_throws "VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT" draw_gui!(commands)      # nor into single floats
+    end_pass!(commands)
+    begin_pass!(commands, wide)
+    draw_gui!(commands)                             # into 16 bits from 0 to 1
     end_pass!(commands)
     begin_pass!(commands)
     draw_gui!(commands)
@@ -856,6 +879,9 @@ end
     # A window opened for more takes it, on a device that has it.
     window = headless(size = (20, 10), device_formats = (
         VK_FORMAT_D32_SFLOAT => VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT,
+        VK_FORMAT_R32_SFLOAT => VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT,
+        VK_FORMAT_R32G32B32A32_SFLOAT => VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
+                                         VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT,
         VK_FORMAT_R16_SNORM => VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
                                VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT,
         VK_FORMAT_B10G11R11_UFLOAT_PACK32 => VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
@@ -864,6 +890,12 @@ end
     depths = GPUTexture(window, 4, 4; format = window.depth_format)
     signed = GPUTexture(window, Int16[0 1; 1 0]; format = VK_FORMAT_R16_SNORM, mipmaps = true)
     @test signed.format == VK_FORMAT_R16_SNORM && signed.levels == 2
+    # Single floats, mixed: with mipmaps, which a picture of them then has like any other, and blended into.
+    @test GPUTexture(window, Float32[1 2; 3 4]; mipmaps = true).levels == 2
+    @test GPUTexture(window, fill(RGB{Float32}(1, 0, 0), 2, 2); format = VK_FORMAT_R32G32B32A32_SFLOAT).levels == 2
+    @test_throws "VK_FORMAT_R32G32_SFLOAT" GPUTexture(window, fill((1.0f0, 0.0f0), 2, 2); mipmaps = true)   # not asked for
+    @test GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; blend = true,
+                      color_format = VK_FORMAT_R32G32B32A32_SFLOAT, depth_format = VK_FORMAT_UNDEFINED) isa GPUPipeline
     @test_throws ArgumentError GPUTexture(window, fill((Int16(1), Int16(0)), 2, 2); format = VK_FORMAT_R16G16_SNORM)    # not asked for
     @test GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; blend = true,
                       color_format = VK_FORMAT_B10G11R11_UFLOAT_PACK32, depth_format = VK_FORMAT_UNDEFINED) isa GPUPipeline
@@ -964,8 +996,8 @@ end
     # Numbers in linear light, with alpha multiplied in.
     write_texture!(bright, fill(RGBA{Float32}(2, 0, 0, 0.5), 2, 2); srgb = false)
     @test close_to(shot(bright; scale = 0.5)[1, 1], RGBA(0.735, 0, 0, 1); tolerance = 2 / 255)
-    @test GPUTexture(window, fill(RGB(1, 0, 0), 2, 2); format = VK_FORMAT_R32G32B32A32_SFLOAT).format ==
-          VK_FORMAT_R32G32B32A32_SFLOAT
+    @test GPUTexture(window, fill(RGB(1, 0, 0), 2, 2); format = VK_FORMAT_R32G32B32A32_SFLOAT,
+                     mipmaps = false).format == VK_FORMAT_R32G32B32A32_SFLOAT
     @test_throws ArgumentError GPUTexture(window, fill(RGB(1, 0, 0), 2, 2); format = VK_FORMAT_R16_SFLOAT)
 
     # A texture made with nothing in it, for a use of one's own, holds what is written to it.

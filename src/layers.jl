@@ -679,18 +679,9 @@ function _limit_features!(record::LayeredInstance, format::UInt32, linear::Ptr{T
     return
 end
 
-# What a format must be usable for, for an image of it to be made for `usage`.
-function _usage_format_uses(usage::UInt32)
-    needed = UInt32(0)
-    usage & UInt32(VK_IMAGE_USAGE_SAMPLED_BIT) == 0 || (needed |= UInt32(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))
-    usage & UInt32(VK_IMAGE_USAGE_STORAGE_BIT) == 0 || (needed |= FORMAT_STORE)
-    usage & UInt32(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) == 0 || (needed |= FORMAT_COLOR)
-    usage & UInt32(VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) == 0 || (needed |= FORMAT_DEPTH)
-    return needed
-end
-
 # Whether the layer is to be told that there are no images of `format` for
-# `usage`: the window does not have the format for that.
+# `usage`: the window does not have the format for that (`_usage_format_uses`,
+# with the window's formats in renderer.jl).
 function _image_refused(record::LayeredInstance, format::UInt32, tiling::UInt32, usage::UInt32)
     formats = record.formats
     formats === nothing && return false
