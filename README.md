@@ -161,8 +161,8 @@ it: `max(0.05, text_box(window, ""; padding = window.gui.style.padding).height)`
 | `slider!(window, id, rect, value, range; name)` | `range` is a range (the result is one of its elements) or `(low, high)`. |
 | `choice!(window, id, rect, value, options; name)` | One of a few options, all visible: `options` is a tuple or vector such as `(:pan, :zoom)`, and the result is one of them. |
 | `text_field!(window, id, rect, text; name)` | One line of editable text. |
-| `text_area!(window, id, rect, area; line_numbers, wrap, indent_with_tab, name)` | An editor for text of many lines; see below. |
-| `selectable_text!(window, id, rect, area; line_numbers, wrap)` | The same, read-only. |
+| `text_area!(window, id, rect, area; line_numbers, wrap, scrollbar, overscroll, indent_with_tab, name)` | An editor for text of many lines; see below. |
+| `selectable_text!(window, id, rect, area; line_numbers, wrap, scrollbar, overscroll)` | The same, read-only. |
 | `color_picker!(window, id, rect, color; name, alpha)` | A swatch that opens a popup with a color wheel, a bar for alpha and a hex field. The result is an `RGBA{N0f8}` (see [Colors](#-colors)); `alpha = false` drops the bar and keeps the alpha it is given. |
 | `file_picker!(window, id, rect, label, paths; save, folders, multiple, filters)` | A button that asks for files; see below. |
 | `scroll!(window, id, rect, offset) do rows ... end` | Content of any height, in rows, with a scroll bar; returns the new offset. Or `begin_scroll!` / `end_scroll!`. |
@@ -224,6 +224,17 @@ append_text!(console, "Loaded $path\n")         # a log, shown with selectable_t
 
 `area.bytes` is the text as UTF-8; `set_text!(area, text)` replaces it. Only
 the rows in view are laid out, so huge texts are cheap.
+
+A scroll bar is there while there is something to scroll (`scrollbar = :auto`;
+or `:always`, or `:never`). With `overscroll = true` the text scrolls past its
+ends, until one row is left in view, so that any row can be read at the same
+place on the screen. For a box as high as its text, which then has no bar,
+`text_area_height` says how high that is:
+
+```julia
+height = text_area_height(window, message, box; max_rows = 10)   # as wide as `box`
+selectable_text!(window, ID(MESSAGE), Rect(box.x, box.y, box.width, height), message)
+```
 
 ### 📂 Choosing files
 

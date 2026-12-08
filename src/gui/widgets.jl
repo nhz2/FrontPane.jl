@@ -1467,7 +1467,7 @@ end
 
 How far the mouse wheel or touchpad scrolled in this frame's input, leaving out
 what was scrolled over a scroll area (see [`scroll!`](@ref)) or a text area
-(see [`text_area!`](@ref)); `(0, 0)` if nothing was. One notch of a wheel is
+that has something to scroll (see [`text_area!`](@ref)); `(0, 0)` if nothing was. One notch of a wheel is
 1, and positive `dy` is the wheel turning away from the user (see `scroll`
 under [`Event`](@ref)). Other widgets do not use the wheel, so scrolling
 over them is included, but not while a widget is

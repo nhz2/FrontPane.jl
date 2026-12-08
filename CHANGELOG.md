@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- `scrollbar` keyword of `text_area!` and `selectable_text!`: `:auto` (the default) for scroll bars only
+  while there is something to scroll, `:always`, or `:never`.
+- `overscroll` keyword of `text_area!` and `selectable_text!`: with `overscroll = true` the wheel and the
+  scroll bar scroll past the ends of the text, until one row of it is left in view, so that any row can be
+  read at the same place on the screen.
+- `text_area_height(window, area, rect; line_numbers, wrap, scrollbar, min_rows, max_rows)`: how high a
+  text area as wide as `rect` has to be to show all of its text, for a box of text that is as high as its
+  rows, or an editor that grows with what is typed.
 - `enabled` keyword on every widget the user can change. A disabled widget is grayed out (with the new
   `Style` color `disabled` in place of `accent`), ignores the mouse and keyboard, and returns its value
   unchanged, but still blocks clicks to what is behind it. The text of a disabled `text_field!` or
@@ -26,6 +34,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- `text_area!` and `selectable_text!` have their scroll bars only while there is something to scroll, and
+  wrapped text then has the width of the bar too; `scrollbar = :always` is what they did before. While
+  everything fits, the wheel over one is no longer its own: it scrolls the scroll area it is in, or is
+  reported by `scrolled`.
 - A window now uses a format only for what every graphics device can do with it, on every device alike,
   so that what works on the software renderer, in a test, works on a user's GPU. The formats and their uses
   are those Vulkan requires of every device, and a few more that desktop GPUs and nearly all phones have

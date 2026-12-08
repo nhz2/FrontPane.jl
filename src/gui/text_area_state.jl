@@ -143,6 +143,15 @@ Base.@kwdef mutable struct TextArea
     # The row starts (see `_wrap_rows!`) of the pieces wrapped so far, by the
     # hash and length of their text: a piece that has changed is another piece.
     const wrapped::Dict{Tuple{UInt,Int},Vector{Int}} = Dict{Tuple{UInt,Int},Vector{Int}}()
+    # How many rows the whole text has at a width that it is not laid out
+    # for, as last counted (see `_rows_within!`): what was counted, which is
+    # the text, as `revision` numbers it, in a font at a size, wrapped to a
+    # width, with the most rows that were counted; and how many there were.
+    revision::Int = 0                   # goes up whenever the text changes
+    counted_font::Union{Nothing,Font} = nothing
+    counted_for::Tuple{Int,Int32,Float64,Int} = (-1, Int32(0), 0.0, 0)
+    counted_rows::Int = 0
+    const counted::Vector{Int} = Int[]  # scratch: the row starts of a piece
 
     # The caret and the other end of the selection, as offsets; equal if
     # nothing is selected.
@@ -180,6 +189,7 @@ Base.@kwdef mutable struct TextArea
     scroll_x::Float64 = 0.0
     widest_seen::Float64 = 0.0
     at_end::Bool = true                 # the end of the text is in view
+    follows_end::Bool = false           # text was added while it was: keep it in view, in the next frame
     const shown::Vector{TextRow} = TextRow[]
     const digits::Vector{UInt8} = UInt8[]   # scratch: a line number
     const pens::Vector{Float64} = Float64[] # scratch: pen positions, for wrapping
@@ -361,6 +371,7 @@ end
 function _find_all_pieces!(area::TextArea)
     bytes = area.bytes
     area.length = length(bytes)
+    area.revision += 1
     starts, continues = area.starts, area.continues
     push!(empty!(starts), 1)
     push!(empty!(continues), false)
@@ -396,6 +407,7 @@ function _pieces_replaced!(area::TextArea, at::Int, removed::Int, inserted::Int)
     delta = inserted - removed
     first = max(1, _piece_at(area, at) - 2)
     area.length = length(bytes)
+    area.revision += 1
     if starts[first] > area.length + 1
         _find_all_pieces!(area)             # they were not those of this text
         return
@@ -540,18 +552,26 @@ end
 # How much text a row holds is not known until it is laid out, so a stretch
 # that should be enough is, and a longer one if the row turns out to hold it all.
 function _wrap_rows!(rows::Vector{Int}, area::TextArea, bytes::Vector{UInt8}, from::Int, to::Int)
+    # Until it is first drawn there is no font, and no width, to wrap it for.
+    (area.wraps && area.view_width > 0) || return push!(empty!(rows), 1)
+    return _wrap_rows!(rows, area.pens, _wrapping_font(area), area.size_key, area.view_width, area.byte_width,
+                       bytes, from, to)
+end
+
+# The same for a row `width` pixels wide of text in `font` at `size_key`, a
+# byte of which is taken to be `byte_width` wide. `pens` is scratch space.
+function _wrap_rows!(rows::Vector{Int}, pens::Vector{Float64}, font::Font, size_key::Int32, width::Float64,
+                     byte_width::Float64, bytes::Vector{UInt8}, from::Int, to::Int)
     push!(empty!(rows), 1)
-    width = area.view_width
-    (area.wraps && width > 0) || return rows
+    width > 0 || return rows
     whole = _text_between(bytes, 0, length(bytes))
-    pens = area.pens
-    enough = 2 * ceil(Int, width / area.byte_width) + 16    # bytes, most likely more than a row's
+    enough = 2 * ceil(Int, width / byte_width) + 16         # bytes, most likely more than a row's
     row = from                                              # the offset where the row being filled starts
     stretch = enough
     while row < to
         stop = row + stretch >= to ? to : max(row + 1, thisind(whole, row + stretch + 1) - 1)
         text = _text_between(bytes, row, stop)
-        text_pens!(pens, _wrapping_font(area), text, area.size_key)
+        text_pens!(pens, font, text, size_key)
         next = 0                    # the index in `text` that the next row starts at; 0: not found
         opening = 0                 # the last index a row may start at, so far
         before = ' '
@@ -576,6 +596,12 @@ function _wrap_rows!(rows::Vector{Int}, area::TextArea, bytes::Vector{UInt8}, fr
     return rows
 end
 
+# What a byte of text in `font` at `size_key` is taken to be wide, in pixels,
+# where it has not been laid out: as wide as a digit, which is right for
+# plain text in a font whose characters are all one width, and near enough
+# otherwise.
+_byte_width(font::Font, size_key::Int32) = max(1.0, layout_text(Returns(nothing), font, "0", size_key))
+
 # Lay out for `font` at `size_key` and a view `view_width` wide from now on,
 # with rows that are wrapped to that width if `wraps`, and that go on past it
 # otherwise. If what the rows depend on has changed, which the width is not
@@ -586,9 +612,7 @@ function _set_wrapping!(area::TextArea, font::Font, size_key::Int32, view_width:
     area.view_width = view_width
     holds && return
     area.font, area.size_key, area.wraps = font, size_key, wraps
-    # A byte is taken to be as wide as a digit: right for plain text in a
-    # font whose characters are all one width, and near enough otherwise.
-    area.byte_width = max(1.0, layout_text(Returns(nothing), font, "0", size_key))
+    area.byte_width = _byte_width(font, size_key)
     area.widest_seen = 0.0
     empty!(area.wrapped)
     fill!(area.widths, -1)
@@ -616,6 +640,38 @@ function _piece_rows!(area::TextArea, piece::Int)
 end
 
 const _ONE_ROW = [1]
+
+# How many rows the whole text has when it is wrapped to `width` pixels in
+# `font` at `size_key`, counted and not estimated; or `most + 1`, if it has
+# more than `most`, which is as far as they are counted. So it costs no more
+# than wrapping `most` rows and a piece, however long the text.
+#
+# That need not be how `area` is laid out: whether a text area has a scroll
+# bar is decided by whether its text fits without one, and with one, it is
+# laid out for a narrower row. Wrapping for another width is kept nowhere
+# but in the count, which holds until the text changes.
+function _rows_within!(area::TextArea, font::Font, size_key::Int32, width::Float64, most::Int)
+    count = length(area.starts)
+    count > most && return most + 1         # a piece has a row at least
+    rows = 0
+    if area.wraps && font === area.font && size_key == area.size_key && width == area.view_width
+        for piece in 1:count
+            rows += length(_piece_rows!(area, piece))
+            rows > most && return most + 1
+        end
+        return rows
+    end
+    key = (area.revision, size_key, width, most)
+    font === area.counted_font && key == area.counted_for && return area.counted_rows
+    byte_width = _byte_width(font, size_key)
+    for piece in 1:count
+        rows += length(_wrap_rows!(area.counted, area.pens, font, size_key, width, byte_width, area.bytes,
+                                   _piece_start(area, piece), _piece_text_stop(area, piece)))
+        rows > most && break
+    end
+    area.counted_font, area.counted_for, area.counted_rows = font, key, min(rows, most + 1)
+    return area.counted_rows
+end
 
 function _set_row_count!(area::TextArea, piece::Int, count::Int)
     delta = count - area.rows[piece]
@@ -787,9 +843,10 @@ end
 # Scrolling, and the rows in view.
 
 # Scroll so that row `row` of the text, counting from 0 and going by the
-# estimates, is at the top of the view.
+# estimates, is at the top of the view. A row before the first is as many
+# rows of nothing above the text.
 function _scroll_to_row!(area::TextArea, row::Float64)
-    area.top_piece, area.top_row = _piece_at_row(area, isnan(row) ? 0.0 : row)
+    area.top_piece, area.top_row = row < 0 ? (1, row) : _piece_at_row(area, isnan(row) ? 0.0 : row)
     return
 end
 
@@ -853,7 +910,12 @@ _rows_from!(area::TextArea, piece::Int) = area.wraps ? length(_shown_piece!(area
 # the top of the view, and its end never above the bottom, unless it all fits.
 # `area.top_row` may be anything before: scrolling is adding to it. What an
 # input method is `composing` is shown with the text, if it is to be.
-function _lay_out_view!(area::TextArea, view_rows::Float64; composing::Bool)
+#
+# A text area that scrolls past the ends of its text gives the room there may
+# be: the top of the text as many as `top_room` rows below the top of the
+# view, and its end `end_room` rows above the bottom.
+function _lay_out_view!(area::TextArea, view_rows::Float64; composing::Bool, top_room::Float64 = 0.0,
+                        end_room::Float64 = 0.0)
     _compose!(area, composing ? area.composing : "")
     shown = empty!(area.shown)
     count = length(area.starts)
@@ -880,7 +942,8 @@ function _lay_out_view!(area::TextArea, view_rows::Float64; composing::Bool)
                 area.top_piece = wraps ? area.top_piece - 1 : _line_first_piece(area, area.top_piece - 1)
                 area.top_row += _rows_from!(area, area.top_piece)
             else
-                area.top_row = clamp(area.top_row, 0.0, Float64(rows))
+                # At an end of the text: the first piece, if it is negative.
+                area.top_row = clamp(area.top_row, 0.0 - top_room, Float64(rows))
                 break
             end
         end
@@ -904,10 +967,12 @@ function _lay_out_view!(area::TextArea, view_rows::Float64; composing::Bool)
             piece += 1
         end
         area.at_end = piece > count && y <= view_rows + 1.0e-6
-        # Room left under the end of the text: scroll back up to fill it.
-        spare = view_rows - y
+        # More room left under the end of the text than there may be: scroll
+        # back up to fill it, as far as the top of the text is above the view.
+        spare = view_rows - y - end_room
         (piece > count && spare > 1.0e-6 && (area.top_piece > 1 || area.top_row > 0)) || break
         area.top_row -= spare
+        top_room = 0.0
     end
     return
 end
@@ -1254,6 +1319,6 @@ function append_text!(area::TextArea, text::Union{String,AbstractVector{UInt8}})
     old = area.length
     append!(area.bytes, added)
     _pieces_replaced!(area, old, 0, length(added))
-    area.at_end && _scroll_to_row!(area, Inf)
+    area.at_end && (area.follows_end = true)        # when it is next drawn, and its height is known
     return area
 end

@@ -170,6 +170,17 @@ using Base.ScopedValues: @with
         use_slider!(window, ID(7, 5), 2.0); step!(app); step!(app)
         @test window.gui.style.line_spacing == 2.0 && length(shown.shown) < 0.75 * rows
         use_slider!(window, ID(7, 5), 1.2); step!(app)
+        # Scrolled past its ends, until one row of it is left in view.
+        use_checkbox!(window, ID(7, 8), true); step!(app)
+        feed_click!(window, ID(7, 4)); step!(app)
+        feed_scroll!(window, 0, 1.0e6); step!(app)
+        @test state.overscroll && shown.top_piece == 1 && shown.top_row < -2 && length(shown.shown) == 1
+        feed_key!(window, Buttons.key_escape); step!(app)
+        use_checkbox!(window, ID(7, 8), false); step!(app)
+        @test shown.top_piece == 1 && shown.top_row == 0
+        # The note is as high as its text: all of it is in view.
+        about = state.about
+        @test about.at_end && about.top_row == 0 && length(about.shown) == about.total_rows > 0
     end
 
     @testset "input is reported" begin

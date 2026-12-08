@@ -188,7 +188,7 @@ end
     draw() = gui_frame(() -> text_area!(window, ID(1), relative_rect(window, rect), area; enabled = enabled[]),
                        window)
     draw()
-    parts = FrontPane._text_area_parts(window, rect, area, false, true)
+    parts = FrontPane._text_area_parts(window, rect, area, false; down = true, across = false)
     inside = (parts.view.x + 20, parts.view.y + 20)
     command = Sys.isapple() ? Buttons.key_left_super : Buttons.key_left_control
     # Being edited, then disabled: the edit is done.

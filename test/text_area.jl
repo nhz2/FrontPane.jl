@@ -204,13 +204,17 @@ mutable struct AreaTest
     line_numbers::Bool
     indent_with_tab::Bool
     wrap::Bool
+    scrollbar::Symbol
+    overscroll::Bool
 end
 
 function area_test(text; size = (320, 240), rect = PixelRect(20, 20, 280, 200), editable = true,
-                   line_numbers = false, indent_with_tab = false, wrap = true)
+                   line_numbers = false, indent_with_tab = false, wrap = true, scrollbar = :auto,
+                   overscroll = false)
     window = headless(; size)
     window.gui.double_click_time = 0            # no double clicks unless a test asks for them
-    t = AreaTest(window, TextArea(text), rect, editable, line_numbers, indent_with_tab, wrap)
+    t = AreaTest(window, TextArea(text), rect, editable, line_numbers, indent_with_tab, wrap, scrollbar,
+                 overscroll)
     draw!(t)                                    # the mouse finds what the last frame drew
     return t
 end
@@ -219,12 +223,15 @@ function draw!(t::AreaTest)
     window = t.window
     return gui_frame(window) do
         rect = relative_rect(window, t.rect)
-        t.editable ? text_area!(window, ID(1), rect, t.area; t.line_numbers, t.wrap, t.indent_with_tab) :
-                     selectable_text!(window, ID(1), rect, t.area; t.line_numbers, t.wrap)
+        t.editable ? text_area!(window, ID(1), rect, t.area; t.line_numbers, t.wrap, t.scrollbar, t.overscroll,
+                                t.indent_with_tab) :
+                     selectable_text!(window, ID(1), rect, t.area; t.line_numbers, t.wrap, t.scrollbar,
+                                      t.overscroll)
     end
 end
 
-parts_of(t::AreaTest) = FrontPane._text_area_parts(t.window, t.rect, t.area, t.line_numbers, t.wrap)
+parts_of(t::AreaTest) = FrontPane._text_area_layout!(t.window, t.rect, t.area; t.line_numbers, t.wrap,
+                                                      t.scrollbar, t.overscroll)
 
 # How many characters of the test font fit in a row.
 columns_of(t::AreaTest) = (parts = parts_of(t); floor(Int, parts.view.width / parts.digit))
@@ -792,6 +799,382 @@ end
     close(window)
 end
 
+@testset "text area: scroll bars" begin
+    # While the text fits there is no bar, and the rows are as wide as that leaves them.
+    t = area_test("one\ntwo")
+    area, window = t.area, t.window
+    parts = parts_of(t)
+    with_bar = FrontPane._text_area_parts(window, t.rect, area, false; down = true, across = false)
+    rows = floor(Int, parts.view.height / parts.line)
+    @test parts.bar.width == 0 && with_bar.bar.width > 0
+    @test parts.view.width == with_bar.view.width + with_bar.bar.width == area.view_width
+    @test parts.column.x + parts.column.width == with_bar.bar.x + with_bar.bar.width
+    # The wheel is not its own then: it is the application's.
+    scroll = (0.0, 0.0)
+    wheel!(notches) = (feed_scroll!(window, 0, notches); gui_frame(window) do
+        scroll = scrolled(window)
+        text_area!(window, ID(1), relative_rect(window, t.rect), area; t.scrollbar)
+    end)
+    feed_mouse_position!(window, point_at(t, 1, 1)...)
+    wheel!(-2)
+    @test scroll == (0.0, -2.0) && top_of(area) == 0
+    # As many rows as fit, and it has none; one more, and it has the bar; one fewer again, and it has not.
+    set_text!(area, join(("line $i" for i in 1:rows), "\n"))
+    draw!(t)
+    @test parts_of(t).bar.width == 0 && area.at_end && top_of(area) == 0 && length(area.shown) == rows
+    click_at!(t, 0, 0)
+    keys!(t, Buttons.key_end; holding = COMMAND)
+    keys!(t, Buttons.key_enter)
+    draw!(t)
+    @test area.view_width == with_bar.view.width && parts_of(t).bar.width > 0 && area.at_end
+    wheel!(-2)
+    @test scroll == (0.0, 0.0)                  # its own again
+    keys!(t, Buttons.key_backspace)
+    draw!(t)
+    @test area.view_width == parts.view.width && parts_of(t).bar.width == 0 && top_of(area) == 0
+
+    # Whether it has the bar goes by the rows of the whole width, not by whether it had the bar: text
+    # that fits without the bar, and would not beside it, has none, whatever was there before.
+    wide = floor(Int, parts.view.width / parts.digit)
+    @test floor(Int, with_bar.view.width / parts.digit) < wide
+    fitting = join(fill("x"^wide, rows), "\n")
+    set_text!(area, fitting)
+    draw!(t)
+    @test parts_of(t).bar.width == 0 && length(area.shown) == area.total_rows == rows
+    set_text!(area, fitting * "\nmore")
+    draw!(t)
+    @test parts_of(t).bar.width > 0 && area.total_rows == 2 * rows + 1
+    set_text!(area, fitting)
+    draw!(t)
+    @test parts_of(t).bar.width == 0 && length(area.shown) == area.total_rows == rows
+    # With the bar, the rows of the whole width are counted once, not in every frame.
+    set_text!(area, "x"^(2 * wide) * "\n" * join(fill("x"^wide, rows - 1), "\n"))
+    draw!(t)
+    @test parts_of(t).bar.width > 0 && area.counted_rows == rows + 1 && area.total_rows > rows
+    @test area.counted_for == (area.revision, area.size_key, parts.view.width, rows)
+    draw!(t)
+    begin_drawing!(window)
+    rect = relative_rect(window, t.rect)
+    allocated = @allocated text_area!(window, ID(1), rect, area)
+    end_drawing!(window)
+    @test allocated == 0
+
+    # Always, and never: the wheel and the keys scroll without one.
+    t.scrollbar = :always
+    set_text!(area, "one\ntwo")
+    draw!(t)
+    @test parts_of(t).bar == with_bar.bar && area.view_width == with_bar.view.width
+    t.scrollbar = :never
+    set_text!(area, join(("line $i" for i in 1:200), "\n"))
+    draw!(t)
+    @test parts_of(t).bar.width == 0 && area.view_width == parts.view.width && !area.at_end
+    wheel!(-2)
+    @test top_of(area) == 6 && scroll == (0.0, 0.0)
+    keys!(t, Buttons.key_end; holding = COMMAND)
+    @test area.at_end && last(rows_of(area)) == "line 200"
+    close(window)
+
+    # Rows that are not wrapped have each bar when they go past the view that way.
+    t = area_test("short\nlines"; wrap = false)
+    area, window = t.area, t.window
+    parts = parts_of(t)
+    rows = floor(Int, parts.view.height / parts.line)
+    @test parts.bar.width == 0 && parts.bottom_bar.height == 0
+    set_text!(area, "x"^200 * "\nshort")
+    draw!(t)
+    across = parts_of(t)
+    @test across.bar.width == 0 && across.bottom_bar.height > 0 && across.bottom_bar.width == parts.column.width
+    set_text!(area, join(("line $i" for i in 1:200), "\n"))
+    draw!(t)
+    @test parts_of(t).bar.width > 0 && parts_of(t).bottom_bar.height == 0
+    # The bar at the bottom takes a row from the lines, which then need the one on the right.
+    t.rect = PixelRect(20, 20, 280, t.rect.height - parts.view.height + rows * parts.line + 3)
+    set_text!(area, join(("line $i" for i in 1:rows), "\n"))
+    draw!(t)
+    @test parts_of(t).bar.width == 0 && parts_of(t).bottom_bar.height == 0 && area.at_end
+    set_text!(area, "x"^200 * "\n" * join(("line $i" for i in 2:rows), "\n"))
+    draw!(t)
+    @test parts_of(t).bar.width > 0 && parts_of(t).bottom_bar.height > 0 && !area.at_end
+    t.scrollbar = :never
+    draw!(t)
+    @test parts_of(t).bar.width == 0 && parts_of(t).bottom_bar.height == 0 && area.at_end
+    t.scrollbar = :always
+    set_text!(area, "short")
+    draw!(t)
+    @test parts_of(t).bar.width > 0 && parts_of(t).bottom_bar.height > 0
+    close(window)
+
+    # In a scroll area, the wheel over text that fits scrolls the area.
+    window = headless(size = (320, 240))
+    area = TextArea("one\ntwo")
+    offset = 0.0
+    frame!() = gui_frame(window) do
+        offset = scroll!(window, ID(2), Rect(0, 0, 1, 1), offset) do rows
+            selectable_text!(window, ID(1), row!(rows, 0.5), area)
+            label!(window, row!(rows, 2.0), "below")
+        end
+    end
+    frame!()
+    feed_mouse_position!(window, 100, 60)
+    frame!()
+    feed_scroll!(window, 0, -1)
+    frame!()
+    @test offset > 0 && top_of(area) == 0
+    set_text!(area, join(("line $i" for i in 1:200), "\n"))
+    offset = 0.0
+    frame!()
+    frame!()
+    feed_scroll!(window, 0, -1)
+    frame!()
+    @test offset == 0 && top_of(area) == 3
+    @test_throws ArgumentError selectable_text!(window, ID(3), Rect(0, 0, 1, 1), area; scrollbar = :sometimes)
+    close(window)
+end
+
+@testset "text area: scrolling past the ends" begin
+    t = area_test(join(("line $i" for i in 1:200), "\n"); overscroll = true)
+    area, window = t.area, t.window
+    parts = parts_of(t)
+    rows = parts.view.height / parts.line
+    room = rows - 1
+    wheel!(notches) = (feed_scroll!(window, 0, notches); draw!(t))
+    # It starts at the top, as any text area does.
+    @test top_of(area) == 0 && rows_of(area)[1:2] == ["line 1", "line 2"] && parts.bar.width > 0
+    # Down, until the first row is at the bottom of the view; and up, until the last is at the top.
+    feed_mouse_position!(window, point_at(t, 2, 2)...)
+    wheel!(1)
+    @test top_of(area) == -3 && area.shown[1].y == 3 && rows_of(area)[1] == "line 1" && !area.at_end
+    wheel!(1000)
+    @test top_of(area) ≈ -room && rows_of(area) == ["line 1"] && area.shown[1].y ≈ room
+    wheel!(-1)
+    @test top_of(area) ≈ 3 - room && rows_of(area)[1] == "line 1"
+    wheel!(-1000)
+    @test top_of(area) == 199 && rows_of(area) == ["line 200"] && area.shown[1].y == 0 && area.at_end
+    wheel!(0.5)
+    @test top_of(area) == 197.5 && area.at_end
+
+    # The bar goes all the way: its thumb at the bottom is the last row at the top.
+    wheel!(-1000)
+    bar = parts.bar
+    x = bar.x + bar.width / 2
+    press!(window, x, bar.y + bar.height - 3)
+    draw!(t)
+    @test top_of(area) == 199
+    feed_mouse_position!(window, x, bar.y - 50)
+    draw!(t)
+    @test top_of(area) ≈ -room && rows_of(area) == ["line 1"]
+    feed_mouse_position!(window, x, bar.y + bar.height + 50)
+    draw!(t)
+    @test top_of(area) ≈ 199 && rows_of(area) == ["line 200"]
+    release!(window)
+    draw!(t)
+    feed_mouse_position!(window, point_at(t, 2, 2)...)
+    draw!(t)
+
+    # The caret is brought into view, and no farther: to the top of the text at the top of the
+    # view, and its end at the bottom.
+    keys!(t, Buttons.key_home; holding = COMMAND)
+    @test area.caret == 0 && top_of(area) == 0
+    keys!(t, Buttons.key_end; holding = COMMAND)
+    @test area.caret == area.length && top_of(area) ≈ 200 - rows && area.at_end
+    # One that is in view moves nothing.
+    wheel!(-1)
+    keys!(t, Buttons.key_left)
+    @test top_of(area) ≈ 203 - rows
+    type!(t, "!")
+    @test top_of(area) ≈ 203 - rows && endswith(text_of(area), "line 20!0")
+
+    # Dragging a selection past an edge scrolls as far as the end of the text there, and not past it.
+    keys!(t, Buttons.key_home; holding = COMMAND)
+    feed_mouse_position!(window, point_at(t, 2, 2)...)
+    wheel!(-2)
+    @test top_of(area) == 6
+    press!(window, point_at(t, 1, 0)...)
+    draw!(t)
+    feed_mouse_position!(window, point_at(t, 1, 3)[1], t.rect.y - 40)
+    for _ in 1:8
+        feed_time!(window, 100_000_000)
+        draw!(t)
+    end
+    @test top_of(area) == 0 && area.caret == 0
+    release!(window)
+    draw!(t)
+    keys!(t, Buttons.key_end; holding = COMMAND)
+    press!(window, point_at(t, 1, 0)...)
+    draw!(t)
+    feed_mouse_position!(window, point_at(t, 1, 3)[1], t.rect.y + t.rect.height + 40)
+    for _ in 1:8
+        feed_time!(window, 100_000_000)
+        draw!(t)
+    end
+    @test top_of(area) ≈ 200 - rows && area.caret == area.length
+    release!(window)
+    draw!(t)
+    # ... and scrolled past an end already, it is left there.
+    feed_mouse_position!(window, point_at(t, 2, 2)...)
+    draw!(t)
+    wheel!(1000)
+    @test top_of(area) ≈ -room
+    press!(window, point_at(t, floor(Int, room), 0)...)
+    draw!(t)
+    feed_mouse_position!(window, point_at(t, 1, 3)[1], t.rect.y - 40)
+    for _ in 1:3
+        feed_time!(window, 100_000_000)
+        draw!(t)
+    end
+    release!(window)
+    draw!(t)
+    @test top_of(area) ≈ -room && area.caret == 0
+
+    # A text that fits scrolls too, and has the bar for it. The wheel is its own.
+    set_text!(area, "a\nb")
+    feed_mouse_position!(window, point_at(t, 2, 2)...)
+    draw!(t)
+    draw!(t)
+    @test parts_of(t).bar.width > 0
+    scroll = (0.0, 0.0)
+    feed_scroll!(window, 0, -1000)
+    gui_frame(window) do
+        scroll = scrolled(window)
+        text_area!(window, ID(1), relative_rect(window, t.rect), area; overscroll = true)
+    end
+    @test scroll == (0.0, 0.0) && top_of(area) == 1 && rows_of(area) == ["b"]
+    wheel!(1000)
+    @test top_of(area) ≈ -room && rows_of(area) == ["a"]
+    # Without it again, the text is brought back within the view.
+    t.overscroll = false
+    draw!(t)
+    @test top_of(area) == 0 && rows_of(area) == ["a", "b"]
+    draw!(t)
+    @test parts_of(t).bar.width == 0
+    # A view one row high has nowhere to scroll a text of one row to.
+    t.overscroll = true
+    t.rect = PixelRect(20, 20, 280, t.rect.height - parts.view.height + parts.line)
+    set_text!(area, "a")
+    draw!(t)
+    @test parts_of(t).bar.width == 0 && parts_of(t).view.height == parts.line
+    wheel!(-5)
+    @test top_of(area) == 0 && rows_of(area) == ["a"]
+    close(window)
+
+    # While its end is in view, what is added stays in view: at the bottom, once it no longer fits.
+    t = area_test(""; editable = false, overscroll = true)
+    area, window = t.area, t.window
+    rows = parts_of(t).view.height / parts_of(t).line
+    for i in 1:50
+        append_text!(area, "entry $i\n")
+        draw!(t)
+    end
+    @test area.at_end && rows_of(area)[end - 1] == "entry 50" && top_of(area) ≈ 51 - rows
+    # With room under the end for what is added, nothing moves.
+    feed_mouse_position!(window, point_at(t, 2, 2)...)
+    feed_scroll!(window, 0, -1)
+    draw!(t)
+    @test top_of(area) ≈ 54 - rows && area.at_end
+    append_text!(area, "entry 51\n")
+    draw!(t)
+    @test top_of(area) ≈ 54 - rows && area.at_end && "entry 51" in rows_of(area)
+    for i in 52:60
+        append_text!(area, "entry $i\n")
+    end
+    draw!(t)
+    @test top_of(area) ≈ 61 - rows && area.at_end && rows_of(area)[end - 1] == "entry 60"
+    close(window)
+end
+
+@testset "text area: as high as its text" begin
+    text = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen"
+    t = area_test(text)
+    area, window = t.area, t.window
+    box = relative_rect(window, PixelRect(20, 20, 150, 0))
+    # Draw it as high as it is told to be, with `given` for both.
+    function fit!(; given...)
+        height = text_area_height(window, area, box; given...)
+        t.rect = pixel_rect(window, Rect(box.x, box.y, box.width, height))
+        draw!(t)
+        return parts_of(t)
+    end
+    parts = fit!()
+    line = parts.line
+    count = area.total_rows
+    # All of it is in view, with a pixel to spare, and nothing to scroll.
+    @test count == length(area.shown) > 2 && area.at_end && top_of(area) == 0 && parts.bar.width == 0
+    @test parts.view.height == count * line + 1
+    @test join(rows_of(area)) == text
+    # It is what a text area that has not been drawn yet is told too.
+    @test text_area_height(window, TextArea(text), box) == relative_rect(window, t.rect).height
+    # Any lower, and it does not fit.
+    t.rect = PixelRect(t.rect.x, t.rect.y, t.rect.width, t.rect.height - 2)
+    draw!(t)
+    @test parts_of(t).bar.width > 0
+    # Wherever its edges fall between pixels.
+    for y in (20.5, 21.5, 22.5, 23.25), x in (20.5, 21.5)
+        box = relative_rect(window, PixelRect(x, y, 151, 0))
+        fitted = fit!()
+        @test area.at_end && top_of(area) == 0 && fitted.bar.width == 0 && length(area.shown) == area.total_rows
+    end
+    box = relative_rect(window, PixelRect(20, 20, 150, 0))
+
+    # At least `min_rows`, and at most `max_rows`, past which it scrolls.
+    @test fit!(min_rows = count + 3).view.height == (count + 3) * line + 1 && area.at_end && parts_of(t).bar.width == 0
+    scrolled_parts = fit!(max_rows = count - 1)
+    @test scrolled_parts.view.height == (count - 1) * line + 1 && scrolled_parts.bar.width > 0 && !area.at_end
+    @test fit!(min_rows = 2, max_rows = count + 3).view.height == count * line + 1
+    @test fit!(min_rows = count + 1, max_rows = 1).view.height == (count + 1) * line + 1
+    t.scrollbar = :never
+    @test fit!(max_rows = count - 1, scrollbar = :never).bar.width == 0 && !area.at_end
+    # With the bar always there, the rows are those of the width beside it.
+    t.scrollbar = :always
+    fitted = fit!(scrollbar = :always)
+    @test fitted.bar.width > 0 && area.at_end && top_of(area) == 0 && length(area.shown) == area.total_rows
+    @test fitted.view.height == area.total_rows * line + 1
+    t.scrollbar = :auto
+    # Line numbers take width, and so rows.
+    t.line_numbers = true
+    fitted = fit!(line_numbers = true)
+    @test fitted.gutter.width > 0 && fitted.bar.width == 0 && area.at_end && top_of(area) == 0
+    @test fitted.view.height == area.total_rows * line + 1 && area.total_rows > count
+    t.line_numbers = false
+
+    # It grows with what is typed.
+    set_text!(area, "")
+    @test fit!(max_rows = 4).view.height == line + 1
+    click_at!(t, 0, 0)
+    for typed in 2:4
+        keys!(t, Buttons.key_enter)
+        @test fit!(max_rows = 4).view.height == typed * line + 1 && area.at_end && top_of(area) == 0
+        @test parts_of(t).bar.width == 0
+    end
+    keys!(t, Buttons.key_enter)
+    @test fit!(max_rows = 4).view.height == 4 * line + 1 && parts_of(t).bar.width > 0
+
+    # Not wrapped, its rows are its lines, with the bar at the bottom if they are wider than it.
+    t.wrap = false
+    set_text!(area, "a\nb\nc")
+    fitted = fit!(wrap = false)
+    @test fitted.view.height == 3 * line + 1 && fitted.bar.width == 0 && fitted.bottom_bar.height == 0
+    set_text!(area, text)
+    fitted = fit!(wrap = false)
+    @test fitted.view.height == line + 1 && fitted.bar.width == 0 && fitted.bottom_bar.height > 0 && area.at_end
+    high = t.rect.height
+    t.scrollbar = :never
+    @test fit!(wrap = false, scrollbar = :never).view.height == line + 1
+    @test t.rect.height == high - fitted.bottom_bar.height
+    t.scrollbar = :auto
+    t.wrap = true
+
+    # A long text is counted as far as `max_rows`, and no farther.
+    set_text!(area, join(("line $i of a text that is long" for i in 1:200_000), "\n"))
+    height = text_area_height(window, area, box; max_rows = 5)
+    @test height == text_area_height(window, TextArea("a\nb\nc\nd\ne"), box)
+    @test length(area.wrapped) <= 5
+
+    @test_throws ArgumentError text_area_height(window, area, box; scrollbar = :sometimes)
+    @test_throws ArgumentError text_area_height(window, area, box; min_rows = -1)
+    @test_throws ArgumentError text_area_height(window, area, box; max_rows = NaN)
+    close(window)
+end
+
 @testset "text area: a long text" begin
     # Only what is in view is wrapped, wherever it is in the text.
     t = area_test(join(("line $i " * "and more words "^(i % 9) for i in 1:200_000), "\n"); line_numbers = true)
@@ -930,9 +1313,7 @@ end
     area, window = t.area, t.window
     parts = parts_of(t)
     view, digit, line = parts.view, parts.digit, parts.line
-    t.wrap = true
-    wrapped = parts_of(t)
-    t.wrap = false
+    wrapped = FrontPane._text_area_parts(window, t.rect, area, false; down = true, across = false)
     # A second bar, under the rows, as high as the other is wide; with wrapping there is none.
     @test wrapped.bottom_bar.height == 0 && parts.bottom_bar.height == parts.bar.width > 0
     @test parts.bottom_bar.width == parts.column.width && view.height == wrapped.view.height - parts.bottom_bar.height
@@ -1052,6 +1433,8 @@ end
     # A row that is wider than its bytes let on, as one of tabs is, can be scrolled to its end too.
     set_text!(area, "\t"^40 * "x\nshort")
     draw!(t)
+    view = parts_of(t).view                     # wider: two lines need no bar on the right
+    @test parts_of(t).bar.width == 0 && view.width == parts.view.width + parts.bar.width
     @test area.scroll_x == 0 && FrontPane._rows_width(area, digit) == 162 * digit
     click_at!(t, 0, 1)
     keys!(t, Buttons.key_end)

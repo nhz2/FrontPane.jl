@@ -1,18 +1,21 @@
 # `text_area!`: text of many lines to edit, wrapped to the width, with a
-# scroll bar and, if wanted, line numbers; and `selectable_text!`, the same
-# without the editing. What they keep between frames, and how they find the
-# lines of a text and wrap only those in view, is in `text_area_state.jl`.
+# scroll bar and, if wanted, line numbers; `selectable_text!`, the same
+# without the editing; and `text_area_height`, how high one is that shows all
+# of its text. What they keep between frames, and how they find the lines of
+# a text and wrap only those in view, is in `text_area_state.jl`.
 
 const _NO_BYTES = UInt8[]
 
 """
     text_area!(window, id::ID, rect, area::TextArea; line_numbers = false, wrap = true,
-               indent_with_tab = false, name = "", enabled = true) -> WidgetResult{Bool}
+               scrollbar = :auto, overscroll = false, indent_with_tab = false, name = "",
+               enabled = true) -> WidgetResult{Bool}
 
 Text of many lines to edit, filling `rect`: wrapped to its width, with a
-scroll bar on the right and, with `line_numbers = true`, the number of each
-line on the left. With `wrap = false` a line is one row however long it is,
-and the rows are scrolled sideways, with a second bar at the bottom.
+scroll bar on the right when it does not all fit and, with
+`line_numbers = true`, the number of each line on the left. With
+`wrap = false` a line is one row however long it is, and the rows are
+scrolled sideways, with a second bar at the bottom.
 
 `area` is a [`TextArea`](@ref), which the application makes and keeps: the
 text, and with it the caret, the scrolling and the undo history. What the
@@ -52,7 +55,8 @@ Click the text to put the caret there, or reach it with Tab. Then, as in a
 - The wheel scrolls, and the bar can be dragged. Rows that are not wrapped
   are scrolled sideways by a wheel or a touchpad that scrolls that way, by
   the wheel with Shift, by the bar at the bottom, and by the caret, which
-  stays in view.
+  stays in view. While everything fits, the wheel is not its own: it
+  scrolls a scroll area that the text area is in (see [`scroll!`](@ref)).
 - Escape, or a click elsewhere, ends the editing.
 
 Tab moves the focus on, as from any widget. With `indent_with_tab = true` it
@@ -70,6 +74,28 @@ ends a line; Enter types the kind the text already has around the caret,
 `"\\r\\n"` or `"\\n"`. Text can be dropped on it from other programs, as on a
 text field. `name` says what the text is for, for screen readers.
 
+`scrollbar` says when it has its scroll bars:
+
+- `:auto`: while there is something to scroll. Wrapped text has the bar on
+  the right if it has more rows than fit when it is wrapped to the whole
+  width; the bar then takes its width from the rows. Text that is not
+  wrapped has each of its two bars if it goes past the view that way.
+- `:always`: whether or not everything fits, so that the text never moves
+  to make room for one.
+- `:never`: the wheel, the keys and dragging still scroll.
+
+Text is scrolled no farther than its ends: its first row is never below the
+top, nor its last above the bottom, unless it all fits. With
+`overscroll = true` it is, until one row of it is left in view: down, until
+the first row is at the bottom, and up, until the last is at the top. So a
+reader can bring any row, the first and the last included, to the place on
+the screen that they read at. Only the wheel and the bar scroll that far;
+the caret, and dragging a selection past an edge, stop at the ends of the
+text. With `scrollbar = :auto` it then has the bar, as there is always
+something to scroll.
+
+To make a text area as high as its text, see [`text_area_height`](@ref).
+
 With `enabled = false` it is grayed out and its text cannot be changed:
 it is a [`selectable_text!`](@ref), which can be scrolled, selected and
 copied (see [`button!`](@ref) for what else not being enabled means).
@@ -78,8 +104,8 @@ See also [`selectable_text!`](@ref), for text that is only read, and
 [`use_text_area!`](@ref).
 """
 function text_area!(window::Window, id::ID, rect::Rect, area::TextArea; line_numbers::Bool = false,
-                    wrap::Bool = true, indent_with_tab::Bool = false, name::String = "",
-                    enabled::Bool = true)
+                    wrap::Bool = true, scrollbar::Symbol = :auto, overscroll::Bool = false,
+                    indent_with_tab::Bool = false, name::String = "", enabled::Bool = true)
     _check_drawing(window)
     gui = window.gui
     _begin_text_area!(area)
@@ -95,7 +121,7 @@ function text_area!(window::Window, id::ID, rect::Rect, area::TextArea; line_num
     enabled && push!(gui.drop_targets_taking_focus, id)
     # Not enabled, it is text to select, as `selectable_text!` is.
     _text_area!(window, id, pixel_rect(window, rect), area; editable = enabled, line_numbers, wrap,
-                indent_with_tab, drop_hovering = target.hovering,
+                scrollbar, overscroll, indent_with_tab, drop_hovering = target.hovering,
                 text_color = enabled ? gui.style.text : gui.style.dim_text)
     # Selecting is not editing.
     in_edit = enabled && gui.focus == id
@@ -104,13 +130,15 @@ function text_area!(window::Window, id::ID, rect::Rect, area::TextArea; line_num
 end
 
 """
-    selectable_text!(window, id::ID, rect, area::TextArea; line_numbers = false, wrap = true)
+    selectable_text!(window, id::ID, rect, area::TextArea; line_numbers = false, wrap = true,
+                     scrollbar = :auto, overscroll = false)
 
 Text of many lines that the user can select and copy, but not change,
 filling `rect`: a log, the contents of a file, a long message. It is a
 [`text_area!`](@ref) without the editing: wrapped to the width of `rect`,
-or with `wrap = false` scrolled sideways, with a scroll bar and, with
-`line_numbers = true`, the number of each line. Returns `nothing`.
+or with `wrap = false` scrolled sideways, with a scroll bar when it does not
+all fit and, with `line_numbers = true`, the number of each line. Returns
+`nothing`.
 
 ```julia
 console = TextArea()                                # kept by the application
@@ -124,6 +152,13 @@ selectable_text!(window, ID(CONSOLE), rect, console)
 long text costs little. While its end is in view, the view follows what
 [`append_text!`](@ref) adds.
 
+`scrollbar` and `overscroll` are those of `text_area!`: when it has its
+scroll bars, and whether it scrolls past the ends of its text, which lets a
+reader bring any row to where they read. A paragraph in a box of its own,
+that can be selected, is one with a rectangle as high as its text (see
+[`text_area_height`](@ref)), which then has no bar and leaves the wheel to
+what it is in.
+
 Click it to put the caret there, or reach it with Tab. The keys that move
 the caret and select, the mouse and the wheel are those of `text_area!`;
 Ctrl+A selects everything and Ctrl+C copies (Cmd on macOS). Enter or Escape,
@@ -132,12 +167,13 @@ or a click elsewhere, leaves it.
 It has no `use_*!` function, as there is nothing for the user to change.
 """
 function selectable_text!(window::Window, id::ID, rect::Rect, area::TextArea; line_numbers::Bool = false,
-                          wrap::Bool = true)
+                          wrap::Bool = true, scrollbar::Symbol = :auto, overscroll::Bool = false)
     _check_drawing(window)
     _begin_text_area!(area)
     _take_use!(window.gui, id, :selectable_text)        # only to reject another widget's
     _text_area!(window, id, pixel_rect(window, rect), area; editable = false, line_numbers, wrap,
-                indent_with_tab = false, drop_hovering = false, text_color = window.gui.style.text)
+                scrollbar, overscroll, indent_with_tab = false, drop_hovering = false,
+                text_color = window.gui.style.text)
     return
 end
 
@@ -148,6 +184,77 @@ function _begin_text_area!(area::TextArea)
     area.changed = false
     length(area.bytes) == area.length || set_text!(area, area.bytes)
     return
+end
+
+"""
+    text_area_height(window, area::TextArea, rect; line_numbers = false, wrap = true,
+                     scrollbar = :auto, min_rows = 1, max_rows = Inf) -> Float64
+
+How high a [`text_area!`](@ref) or [`selectable_text!`](@ref) as wide as
+`rect` has to be to show all the text of `area`, as a fraction of the
+window's height, like the height of a [`Rect`](@ref): its rows, wrapped to
+that width, and what is around them. Give `rect` that height, and the same
+`line_numbers`, `wrap` and `scrollbar` as the widget:
+
+```julia
+box = Rect(0.05, 0.1, 0.4, 0)           # its height is not looked at
+height = text_area_height(window, message, box)
+selectable_text!(window, ID(MESSAGE), Rect(box.x, box.y, box.width, height), message)
+```
+
+Only where `rect` is from left to right is looked at, so it can as well be
+what the widget is cut from: `cut_top(panel, text_area_height(window, notes, panel))`.
+
+The height is that of `min_rows` rows at least and of `max_rows` at most. A
+text with more rows than `max_rows` is scrolled, with a scroll bar unless
+`scrollbar = :never`. So an editor that starts three rows high and grows
+with what is typed into it, up to ten, is
+
+```julia
+height = text_area_height(window, notes, box; min_rows = 3, max_rows = 10)
+```
+
+The rows are counted by wrapping the text, as far as `max_rows`: give one
+for a text that may be long, as without it every row of the text is counted
+whenever the text or the width has changed. The row a text area keeps for
+the bar at the bottom, where its rows are not wrapped and are wider than it
+is, is counted in. It can be called outside a frame.
+"""
+function text_area_height(window::Window, area::TextArea, rect::Rect; line_numbers::Bool = false,
+                          wrap::Bool = true, scrollbar::Symbol = :auto, min_rows::Real = 1,
+                          max_rows::Real = Inf)
+    _check_scrollbar(scrollbar)
+    (min_rows >= 0 && max_rows >= 0) ||     # which a NaN is not
+        throw(ArgumentError("`min_rows` and `max_rows` cannot be negative"))
+    length(area.bytes) == area.length || set_text!(area, area.bytes)
+    least = ceil(Int, min(min_rows, 1.0e15))
+    most = max(least, floor(Int, min(max_rows, 1.0e15)))
+    font, size_key = window.gui.font, font_size_key(font_px(window))
+    # A field as wide, and higher than any: what its view is lower by is
+    # what is around the rows.
+    field = pixel_rect(window, rect)
+    field = PixelRect(field.x, field.y, field.width, 1.0e9)
+    always = scrollbar === :always
+    if wrap
+        # With `:auto`, a bar that is there because the text has more rows
+        # than `most` does not change how high that many are.
+        parts = _text_area_parts(window, field, area, line_numbers; down = always, across = false)
+        rows = _rows_within!(area, font, size_key, parts.view.width, most)
+    else
+        rows = area.lines
+        down = always || (scrollbar === :auto && rows > most)
+        parts = _text_area_parts(window, field, area, line_numbers; down, across = always)
+        # Until it is drawn, its rows are taken to be as wide as their bytes say.
+        width = max(area.longest_line * _byte_width(font, size_key), area.wraps ? 0.0 : area.widest_seen)
+        if scrollbar === :auto && width + parts.digit > parts.view.width
+            parts = _text_area_parts(window, field, area, line_numbers; down, across = true)
+        end
+    end
+    around = field.height - parts.view.height
+    # A pixel more than that: the edges of a rectangle are rounded to whole
+    # pixels each by itself (see `pixel_rect`), which may take one.
+    pixels = clamp(rows, least, most) * parts.line + around + 1
+    return pixels / max(window.size[2], 1)
 end
 
 """
@@ -173,15 +280,19 @@ struct TextAreaParts
     digit::Float64              # the width of a digit
 end
 
-function _text_area_parts(window::Window, field::PixelRect, area::TextArea, line_numbers::Bool, wrap::Bool)
+# The parts of a text area in `field` that has the scroll bar on the right if
+# `down`, and the one at the bottom if `across`.
+function _text_area_parts(window::Window, field::PixelRect, area::TextArea, line_numbers::Bool; down::Bool,
+                          across::Bool)
     gui = window.gui
     size = font_px(window)
     # Inside the outline, as wide as it gets (see `_draw_box!`).
     inner = inset(field, max(1.0, _px(window, 1.5)))
     padding = _px(window, gui.style.padding)
-    bar_width = min(inner.width, max(1.0, _px(window, gui.style.scrollbar_width)))
-    # Rows that are not wrapped have a bar under them too, as high as the other is wide.
-    bottom = wrap ? 0.0 : min(inner.height, bar_width)
+    thickness = max(1.0, _px(window, gui.style.scrollbar_width))
+    bar_width = down ? min(inner.width, thickness) : 0.0
+    # The bar under the rows is as high as the other is wide.
+    bottom = across ? min(inner.height, thickness) : 0.0
     bar = PixelRect(inner.x + inner.width - bar_width, inner.y, bar_width, inner.height - bottom)
     digit = layout_text(Returns(nothing), gui.font, "0", font_size_key(size))
     # Room for the number of the last line, and for two digits at least, so
@@ -201,22 +312,101 @@ function _text_area_parts(window::Window, field::PixelRect, area::TextArea, line
     return TextAreaParts(gutter, column, view, bar, bottom_bar, line, round((line - font_line) / 2), digit)
 end
 
+# How many rows the view of a text area holds, and how many whole ones.
+_view_rows(parts::TextAreaParts) = parts.view.height / parts.line
+_whole_rows(parts::TextAreaParts) = floor(Int, min(_view_rows(parts) + 1.0e-6, 1.0e15))
+
+# How many rows of nothing a text area that scrolls past the ends of its
+# text shows at either end, at most: all but one of what its view holds, so
+# that a row of the text stays in view.
+_scroll_room(view_rows::Float64, overscroll::Bool) = overscroll ? max(0.0, view_rows - 1) : 0.0
+
+function _check_scrollbar(scrollbar::Symbol)
+    scrollbar in (:auto, :always, :never) || throw(ArgumentError(
+        "`scrollbar` is `:auto`, `:always` or `:never`, not `$(repr(scrollbar))`"))
+    return
+end
+
+# Work out where the parts of a text area in `field` are, and lay `area` out
+# for the view that leaves: which decides, for `scrollbar = :auto`, whether
+# it has its scroll bars. It has one that it can be scrolled with:
+#
+# - Wrapped, the bar on the right if its text, wrapped to the width that is
+#   there without the bar, has more rows than the view holds. With the bar
+#   the rows are narrower, and the text is laid out for that; whether the bar
+#   is there does not depend on whether it was, in the frame before.
+# - Not wrapped, the bar on the right if it has more lines than the view
+#   holds, and the one at the bottom if its rows are wider than the view,
+#   each of which takes room from what the other goes by.
+# - Scrolling past the ends of the text (`overscroll`), the bar on the right,
+#   unless the view is a row high.
+function _text_area_layout!(window::Window, field::PixelRect, area::TextArea; line_numbers::Bool, wrap::Bool,
+                            scrollbar::Symbol, overscroll::Bool)
+    font, size_key = window.gui.font, font_size_key(font_px(window))
+    if scrollbar !== :auto
+        shown = scrollbar === :always
+        parts = _text_area_parts(window, field, area, line_numbers; down = shown, across = shown && !wrap)
+    elseif wrap
+        parts = _text_area_parts(window, field, area, line_numbers; down = false, across = false)
+        down = _scroll_room(_view_rows(parts), overscroll) > 0
+        if !down
+            most = _whole_rows(parts)
+            down = _rows_within!(area, font, size_key, parts.view.width, most) > most
+        end
+        down && (parts = _text_area_parts(window, field, area, line_numbers; down, across = false))
+    else
+        # What the rows are taken to be wide is of the font it is laid out in.
+        _set_wrapping!(area, font, size_key, area.view_width, false)
+        parts = _text_area_parts(window, field, area, line_numbers; down = false, across = false)
+        down, across = _scrolls_down(area, parts, overscroll), _scrolls_across(area, parts)
+        if down != across
+            parts = _text_area_parts(window, field, area, line_numbers; down, across)
+            down, across = down || _scrolls_down(area, parts, overscroll), across || _scrolls_across(area, parts)
+        end
+        (down || across) && (parts = _text_area_parts(window, field, area, line_numbers; down, across))
+    end
+    _set_wrapping!(area, font, size_key, parts.view.width, wrap)
+    return parts
+end
+
+# Whether a text area that is not wrapped, with its parts at `parts`, has
+# lines to scroll down to, and rows to scroll across to.
+_scrolls_down(area::TextArea, parts::TextAreaParts, overscroll::Bool) =
+    _scroll_room(_view_rows(parts), overscroll) > 0 || area.lines > _whole_rows(parts)
+_scrolls_across(area::TextArea, parts::TextAreaParts) = _rows_width(area, parts.digit) > parts.view.width
+
+# What the bar on the right of a text area goes by, in rows: how much there
+# is to scroll through, which is its text and the `room` past either end of
+# it, how far down that the top of the view is, and how far it can be.
+function _text_area_scroll(area::TextArea, view_rows::Float64, room::Float64)
+    content = area.total_rows + 2 * room
+    limit = max(0.0, content - view_rows)
+    offset = clamp(_rows_before(area, area.top_piece) + area.top_row + room, 0.0, limit)
+    return content, offset, limit
+end
+
 # The text area `id` in `field`, for `text_area!` and `selectable_text!`,
 # which have made sure that `area` has the text given: its input, and
 # drawing it, its text in `text_color`. `area.changed` says whether the
 # user changed the text.
 function _text_area!(window::Window, id::ID, field::PixelRect, area::TextArea; editable::Bool,
-                     line_numbers::Bool, wrap::Bool, indent_with_tab::Bool, drop_hovering::Bool,
-                     text_color::RGBA{Float32})
+                     line_numbers::Bool, wrap::Bool, scrollbar::Symbol, overscroll::Bool,
+                     indent_with_tab::Bool, drop_hovering::Bool, text_color::RGBA{Float32})
+    _check_scrollbar(scrollbar)
     gui = window.gui
+    parts = _text_area_layout!(window, field, area; line_numbers, wrap, scrollbar, overscroll)
+    view, line = parts.view, parts.line
+    view_rows = _view_rows(parts)
+    # How far past the ends of the text it scrolls, in rows.
+    room = _scroll_room(view_rows, overscroll)
+    # The wheel is its own while it has something to scroll, by what is
+    # known of its rows; otherwise it is that of a scroll area it is in, or
+    # the application's, as over a label.
+    scrolls = _text_area_scroll(area, view_rows, room)[3] > 1.0e-6 || (!wrap && _scrolls_across(area, parts))
     hovered, held, _ = _interact!(window, id, field; focus_on_click = true,
                                   takes_tab = editable && indent_with_tab, takes_enter = editable,
-                                  takes_undo = editable, takes_wheel = true)
+                                  takes_undo = editable, takes_wheel = scrolls)
     focused = gui.focus == id
-    parts = _text_area_parts(window, field, area, line_numbers, wrap)
-    view, line = parts.view, parts.line
-    view_rows = view.height / line
-    _set_wrapping!(area, gui.font, font_size_key(font_px(window)), view.width, wrap)
     wrap || (area.caret_ends_row = false)       # no row ends where another starts
     # Rows that are not wrapped are scrolled sideways, within how wide they are.
     scroll_across!() = (area.scroll_x = wrap ? 0.0 :
@@ -224,6 +414,18 @@ function _text_area!(window::Window, id::ID, field::PixelRect, area::TextArea; e
     # What an input method is composing is shown while it can go in.
     composing = focused && editable
     composing || (area.composing = "")
+    lay_out!() = _lay_out_view!(area, view_rows; composing, top_room = room, end_room = room)
+
+    # Text was added while its end was in view (see `append_text!`): if that
+    # put the end out of view, it goes to the bottom of it.
+    if area.follows_end
+        area.follows_end = false
+        lay_out!()
+        if !area.at_end
+            _scroll_to_row!(area, Inf)
+            _lay_out_view!(area, view_rows; composing, top_room = room)
+        end
+    end
 
     # The wheel, while the mouse is over it: three rows a notch, and as far
     # sideways. With Shift it scrolls sideways, as a mouse with one wheel has to.
@@ -237,7 +439,7 @@ function _text_area!(window::Window, id::ID, field::PixelRect, area::TextArea; e
         end
     end
     scroll_across!()
-    _lay_out_view!(area, view_rows; composing)
+    lay_out!()
 
     # The left button (see `_fold_left_button!`): on the scroll bar, or on
     # the text, which is decided where it goes down.
@@ -247,18 +449,20 @@ function _text_area!(window::Window, id::ID, field::PixelRect, area::TextArea; e
     pressed && (area.held_bar = _contains(parts.bar, mouse) ? :down :
                                 _contains(parts.bottom_bar, mouse) ? :across : :none)
     if down && area.held_bar === :down
-        _text_area_bar_input!(area, parts.bar, view_rows, mouse[2], pressed)
+        _text_area_bar_input!(area, parts.bar, view_rows, room, mouse[2], pressed)
     elseif down && area.held_bar === :across
         _text_area_bottom_bar_input!(area, parts.bottom_bar, view.width, _rows_width(area, parts.digit),
                                      mouse[1], pressed)
         scroll_across!()
     elseif down && (pressed || area.selecting) && !isnan(mouse[1])
-        # Dragging past an edge scrolls, faster the farther past.
+        # Dragging past an edge scrolls, faster the farther past: as far as
+        # the end of the text that it is dragged to, and not past it.
         seconds = min(window.dt / 1.0e9, 0.1)
         past = mouse[2] < view.y ? mouse[2] - view.y : max(0.0, mouse[2] - (view.y + view.height))
-        if !pressed && past != 0
+        if !pressed && (past < 0 ? area.top_piece > 1 || area.top_row > 0 : past > 0 && !area.at_end)
             area.top_row += sign(past) * (10 + 10 * abs(past) / line) * seconds
-            _lay_out_view!(area, view_rows; composing)
+            _lay_out_view!(area, view_rows; composing, top_room = past < 0 ? 0.0 : room,
+                           end_room = past < 0 ? room : 0.0)
         end
         past = mouse[1] < view.x ? mouse[1] - view.x : max(0.0, mouse[1] - (view.x + view.width))
         if !pressed && past != 0 && !wrap
@@ -297,7 +501,7 @@ function _text_area!(window::Window, id::ID, field::PixelRect, area::TextArea; e
         if event.tag === EventTags.drop_text
             if event.target == id && editable
                 # It goes in where it is dropped, with the caret after it.
-                _lay_out_view!(area, view_rows; composing)
+                lay_out!()
                 x, y = event.position
                 area.caret, _ = _offset_at_point!(gui.positions, area, x - view.x + area.scroll_x,
                                                   (y - view.y) / line)
@@ -323,12 +527,12 @@ function _text_area!(window::Window, id::ID, field::PixelRect, area::TextArea; e
     end
 
     if area.reveal_caret
-        _lay_out_view!(area, view_rows; composing)       # for what is being composed, and where the top is
+        lay_out!()                      # for what is being composed, and where the top is
         _reveal_caret!(area, view_rows)
         area.reveal_caret = false
         if !wrap
             # And sideways, with a little of the row on either side of it.
-            _lay_out_view!(area, view_rows; composing)
+            lay_out!()
             x = _caret_x!(gui.positions, area)
             area.widest_seen = max(area.widest_seen, x)
             margin = min(2 * parts.digit, view.width / 4)
@@ -336,11 +540,11 @@ function _text_area!(window::Window, id::ID, field::PixelRect, area::TextArea; e
         end
     end
     scroll_across!()
-    _lay_out_view!(area, view_rows; composing)
+    lay_out!()
     over_bar = !hovered ? :none : _contains(parts.bar, mouse) ? :down :
                _contains(parts.bottom_bar, mouse) ? :across : :none
     hovered && over_bar === :none && (gui.cursor = Cursors.text)
-    _draw_text_area!(window, id, field, area, parts; focused, editable, line_numbers, wrap,
+    _draw_text_area!(window, id, field, area, parts; focused, editable, line_numbers, wrap, room,
                      outlined = focused || drop_hovering, hovered, over_bar, text_color)
     return
 end
@@ -363,12 +567,12 @@ end
 
 # The left button on the scroll bar of a text area, as on that of a scroll
 # area (see `begin_scroll!`): the thumb follows the mouse, at `at`, and a
-# press above or below it scrolls a page.
-function _text_area_bar_input!(area::TextArea, bar::PixelRect, view_rows::Float64, at::Float64, pressed::Bool)
+# press above or below it scrolls a page. `room` is how far past the ends of
+# the text it scrolls, in rows.
+function _text_area_bar_input!(area::TextArea, bar::PixelRect, view_rows::Float64, room::Float64, at::Float64,
+                               pressed::Bool)
     isnan(at) && return
-    content = Float64(area.total_rows)
-    limit = max(0.0, content - view_rows)
-    offset = clamp(_rows_before(area, area.top_piece) + area.top_row, 0.0, limit)
+    content, offset, limit = _text_area_scroll(area, view_rows, room)
     top, thumb = _scroll_thumb(bar, view_rows, content, offset, limit)
     if pressed
         if top <= at < top + thumb
@@ -380,7 +584,7 @@ function _text_area_bar_input!(area::TextArea, bar::PixelRect, view_rows::Float6
     elseif !isnan(area.bar_grab) && bar.height > thumb
         # By the estimates of the rows, which is all there is for where the
         # thumb has not been yet.
-        _scroll_to_row!(area, (at - area.bar_grab - bar.y) / (bar.height - thumb) * limit)
+        _scroll_to_row!(area, (at - area.bar_grab - bar.y) / (bar.height - thumb) * limit - room)
     end
     return
 end
@@ -637,8 +841,8 @@ end
 # selection and the caret, and the scroll bars. `over_bar` is the bar that
 # the mouse is over, as `held_bar` has them. The rows are drawn in `text_color`.
 function _draw_text_area!(window::Window, id::ID, field::PixelRect, area::TextArea, parts::TextAreaParts;
-                          focused::Bool, editable::Bool, line_numbers::Bool, wrap::Bool, outlined::Bool,
-                          hovered::Bool, over_bar::Symbol, text_color::RGBA{Float32})
+                          focused::Bool, editable::Bool, line_numbers::Bool, wrap::Bool, room::Float64,
+                          outlined::Bool, hovered::Bool, over_bar::Symbol, text_color::RGBA{Float32})
     gui = window.gui
     style = gui.style
     pens = gui.positions
@@ -748,17 +952,17 @@ function _draw_text_area!(window::Window, id::ID, field::PixelRect, area::TextAr
     end
     pop_clip!(window)
 
-    # The scroll bar, as a scroll area draws its own, by the rows.
+    # The scroll bar, if it has one, as a scroll area draws its own, by the rows.
     bar = parts.bar
-    view_rows = view.height / line
-    content = Float64(area.total_rows)
-    limit = max(0.0, content - view_rows)
-    offset = clamp(_rows_before(area, area.top_piece) + area.top_row, 0.0, limit)
-    top, thumb = _scroll_thumb(bar, view_rows, content, offset, limit)
     bar_color(which::Symbol) = gui.active == id && area.held_bar === which ? style.accent :
                                over_bar === which ? style.hover : style.widget
-    margin = min(_px(window, 2), floor(bar.width / 4))
-    draw_rect!(window, inset(PixelRect(bar.x, top, bar.width, thumb), margin), bar_color(:down))
+    margin = min(_px(window, 2), floor(max(bar.width, parts.bottom_bar.height) / 4))
+    if bar.width > 0
+        view_rows = _view_rows(parts)
+        content, offset, limit = _text_area_scroll(area, view_rows, room)
+        top, thumb = _scroll_thumb(bar, view_rows, content, offset, limit)
+        draw_rect!(window, inset(PixelRect(bar.x, top, bar.width, thumb), margin), bar_color(:down))
+    end
     # And the one for scrolling sideways, by the pixels.
     bar = parts.bottom_bar
     if bar.height > 0

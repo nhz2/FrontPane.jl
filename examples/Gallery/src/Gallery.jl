@@ -34,6 +34,9 @@ const START = (; clicks = 0, checked = true, level = 3, amount = 0.5, fruit = :a
                opaque = RGBA{N0f8}(0.2, 0.55, 0.95, 1))
 
 # What the text page starts with, to edit.
+const ABOUT_TEXT = "Text to edit: Tab indents the selected lines, Enter keeps the indentation, and " *
+                   "Ctrl+Z undoes. This note is text too, to select and copy, in a box as high as its rows."
+
 const EDITED_TEXT = """
     # Text of many lines, to edit.
     function greet(names)
@@ -89,6 +92,8 @@ Base.@kwdef mutable struct State
     # its undo history: the application keeps one for each text.
     edited::TextArea = TextArea(EDITED_TEXT)
     shown::TextArea = TextArea(long_text(200_000))
+    about::TextArea = TextArea(ABOUT_TEXT)
+    overscroll::Bool = false                # the text to read is scrolled past its ends
     line_numbers::Bool = true
     wrap::Bool = true
     editable::Bool = true                   # the text to edit is enabled
@@ -442,7 +447,10 @@ function text_page!(app::App, at)
     # Text to edit. What is typed goes into the `TextArea`; the result says
     # whether it changed in this frame, and when an edit is finished.
     rows = Rows(at.left, height; gap)
-    label!(window, row!(rows), "Text to edit. Tab indents, Ctrl+Z undoes."; color = style.dim_text)
+    # A note that can be selected and copied, in a box as high as its text,
+    # whatever the width wraps it to: it has no scroll bar then.
+    note = row!(rows, text_area_height(window, state.about, rows.area))
+    selectable_text!(window, ID(7, 9), note, state.about)
     numbers, wrap, editable = split_columns(row!(rows), 3; gap = 0.01)
     state.line_numbers = checkbox!(window, ID(7, 1), numbers, "Line numbers", state.line_numbers)[]
     # Without wrapping, a line is one row, and the rows are scrolled sideways.
@@ -472,8 +480,11 @@ function text_page!(app::App, at)
         # While the end is in view, the view follows what is added.
         append_text!(state.shown, "Added line $(state.added_lines)\n")
     end
+    # Scrolled past its ends, any row of it, the first and the last too, can
+    # be brought to where the reader looks.
+    state.overscroll = checkbox!(window, ID(7, 8), row!(rows), "Scroll past the ends", state.overscroll)[]
     selectable_text!(window, ID(7, 4), rows.area, state.shown; line_numbers = state.line_numbers,
-                     wrap = state.wrap)
+                     wrap = state.wrap, overscroll = state.overscroll)
     return
 end
 

@@ -69,7 +69,7 @@ export open_window, begin_drawing!, end_drawing!, Commands, begin_commands!, beg
        SAMPLER_ANISOTROPIC_REPEAT, SAMPLER_SHADOW, write_buffer!, write_texture!, is_srgb, draw_pipeline!, @glsl_file, compile_glsl, GLSLError,
        Font, JULIAMONO, DEJAVU_SANS, font_metrics, draw_text!, measure_text, measure_ink, clear_atlas!, draw_rect!,
        ID, Style, WidgetResult, label!, button!, checkbox!, slider!, choice!, text_field!, selectable_label!,
-       TextArea, set_text!, append_text!, text_area!, selectable_text!,
+       TextArea, set_text!, append_text!, text_area!, selectable_text!, text_area_height,
        color_picker!, begin_scroll!, end_scroll!, scroll!, push_overlay!, pop_overlay!, drop_target!,
        file_picker!, open_file_dialog!, FileDialogResult,
        background!, block_mouse!, over_gui, wants_mouse, wants_keyboard, hovered, pressed, shortcut_pressed, scrolled, dragged,
