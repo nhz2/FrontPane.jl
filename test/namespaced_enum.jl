@@ -14,7 +14,9 @@
     @test_throws ArgumentError Basket.banana
     constant() = Basket.plum
     @test only(Base.return_types(constant)) === Fruit
-    @test only(code_typed(constant))[1].code == Any[Core.ReturnNode(Basket.plum)]   # folded
+    # Folded to a constant, which Julia 1.12 wraps in a QuoteNode.
+    folded = only(only(code_typed(constant))[1].code)
+    @test folded isa Core.ReturnNode && (folded.val isa QuoteNode ? folded.val.value : folded.val) === Basket.plum
     # The enum adds nothing to property access on types, which Base relies on
     # being a plain field read (see src/namespaced_enum.jl).
     @test length(methods(getproperty, (DataType, Symbol))) == 1
