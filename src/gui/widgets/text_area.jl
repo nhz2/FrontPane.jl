@@ -378,10 +378,13 @@ _scrolls_across(area::TextArea, parts::TextAreaParts) = _rows_width(area, parts.
 # What the bar on the right of a text area goes by, in rows: how much there
 # is to scroll through, which is its text and the `room` past either end of
 # it, how far down that the top of the view is, and how far it can be.
+# Until the view is laid out, `area.top_piece` may be past the last piece,
+# as after `set_text!` with a shorter text.
 function _text_area_scroll(area::TextArea, view_rows::Float64, room::Float64)
     content = area.total_rows + 2 * room
     limit = max(0.0, content - view_rows)
-    offset = clamp(_rows_before(area, area.top_piece) + area.top_row + room, 0.0, limit)
+    top_piece = min(area.top_piece, length(area.starts))
+    offset = clamp(_rows_before(area, top_piece) + area.top_row + room, 0.0, limit)
     return content, offset, limit
 end
 
