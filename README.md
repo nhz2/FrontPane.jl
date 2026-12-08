@@ -165,7 +165,7 @@ it: `max(0.05, text_box(window, ""; padding = window.gui.style.padding).height)`
 | `selectable_text!(window, id, rect, area; line_numbers, wrap)` | The same, read-only. |
 | `color_picker!(window, id, rect, color; name, alpha)` | A swatch that opens a popup with a color wheel, a bar for alpha and a hex field. The result is an `RGBA{N0f8}` (see [Colors](#-colors)); `alpha = false` drops the bar and keeps the alpha it is given. |
 | `file_picker!(window, id, rect, label, paths; save, folders, multiple, filters)` | A button that asks for files; see below. |
-| `scroll!(window, id, area, offset) do rows ... end` | Content of any height, in rows, with a scroll bar; returns the new offset. Or `begin_scroll!` / `end_scroll!`. |
+| `scroll!(window, id, rect, offset) do rows ... end` | Content of any height, in rows, with a scroll bar; returns the new offset. Or `begin_scroll!` / `end_scroll!`. |
 | `background!(window, rect)` | A rounded panel behind a group of widgets. |
 | `push_overlay!(window)` / `pop_overlay!(window)` | What is drawn between them goes over the rest, for popups, menus and tooltips. |
 | `hovered(window, id)` | Whether the mouse is over a widget, for a tooltip. |
@@ -187,7 +187,7 @@ result.edit_done && rebuild_mesh!(scene, resolution)
 **Scroll areas** hand out rows, as many as you take; the offset is yours:
 
 ```julia
-state.offset = scroll!(window, ID(LIST), area, state.offset; name = "Files") do rows
+state.offset = scroll!(window, ID(LIST), rect, state.offset; name = "Files") do rows
     for (i, file) in enumerate(files)
         button!(window, ID(LIST, i), row!(rows), file)
     end

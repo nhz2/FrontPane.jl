@@ -14,15 +14,15 @@ function _scroll_thumb(bar::PixelRect, view::Float64, content::Float64, offset::
 end
 
 """
-    begin_scroll!(window, id::ID, area, offset; height, gap, name = "") -> Rows
+    begin_scroll!(window, id::ID, rect, offset; height, gap, name = "") -> Rows
 
-Begin a scroll area: content of any height in `area`, scrolled `offset` down,
+Begin a scroll area: content of any height in `rect`, scrolled `offset` down,
 with a bar on its right edge. Draw the content in the [`Rows`](@ref) this
 returns, with [`row!`](@ref), and end the area with [`end_scroll!`](@ref),
 which returns the new offset. [`scroll!`](@ref) does both around a function.
 
 The offset is the application's to keep, like a slider's value, and a
-fraction of the window's height like `area`. It can be set to anything: it
+fraction of the window's height like `rect`. It can be set to anything: it
 is brought within the content, so `Inf` is the bottom. Between the two calls:
 
 - The content is clipped to the area, and the rows are already moved up by
@@ -44,7 +44,7 @@ Scroll areas can be nested; the wheel goes to the innermost one under the
 mouse. `name` says what is in the area, as a [`label!`](@ref) above it says it
 to the eye. It is for screen readers, which FrontPane does not support yet.
 """
-function begin_scroll!(window::Window, id::ID, area::Rect, offset::Real;
+function begin_scroll!(window::Window, id::ID, rect::Rect, offset::Real;
                        height::Real = _scroll_row_height(window), gap::Real = _scroll_row_gap(window),
                        name::String = "")
     _check_drawing(window)
@@ -52,11 +52,11 @@ function begin_scroll!(window::Window, id::ID, area::Rect, offset::Real;
     gui.used = true
     _claim_id!(gui, id)
     window_height = max(window.size[2], 1)
-    pixels = pixel_rect(window, area)
+    pixels = pixel_rect(window, rect)
     width = min(pixels.width, max(1.0, _px(window, gui.style.scrollbar_width)))
     bar = PixelRect(pixels.x + pixels.width - width, pixels.y, width, pixels.height)
     inner = PixelRect(pixels.x, pixels.y, max(0.0, pixels.width - width - _px(window, 2)), pixels.height)
-    view = area.height
+    view = rect.height
     # The content's height in the last frame; a new area's is not known yet.
     content = get(gui.scroll_heights, id, Inf)
     limit = max(0.0, content - view)
@@ -116,8 +116,8 @@ function begin_scroll!(window::Window, id::ID, area::Rect, offset::Real;
     drawn = isfinite(drawn) ? round(drawn * window_height) / window_height : 0.0
     push_clip!(window, inner)
     inner = relative_rect(window, inner)
-    rows = Rows(Rect(inner.x, area.y - drawn, inner.width, Inf), height; gap)
-    push!(gui.scroll_stack, ScrollFrame(id, pixels, bar, view, area.y, last(gui.layer_stack),
+    rows = Rows(Rect(inner.x, rect.y - drawn, inner.width, Inf), height; gap)
+    push!(gui.scroll_stack, ScrollFrame(id, pixels, bar, view, rect.y, last(gui.layer_stack),
                                         length(window.clips), rows, offset, drawn, hovered))
     return rows
 end
@@ -174,7 +174,7 @@ function end_scroll!(window::Window)
 end
 
 """
-    scroll!(body, window, id::ID, area, offset; height, gap, name = "") -> offset
+    scroll!(body, window, id::ID, rect, offset; height, gap, name = "") -> offset
 
 A scroll area around `body`, which is given the [`Rows`](@ref) to draw the
 content in: [`begin_scroll!`](@ref), then `body(rows)`, then
@@ -182,17 +182,17 @@ content in: [`begin_scroll!`](@ref), then `body(rows)`, then
 for what the arguments are and what the area does.
 
 ```julia
-state.offset = scroll!(window, ID(LIST), area, state.offset; name = "Files") do rows
+state.offset = scroll!(window, ID(LIST), rect, state.offset; name = "Files") do rows
     for (i, file) in enumerate(files)
         button!(window, ID(LIST, i), row!(rows), file) && open_file(file)
     end
 end
 ```
 """
-function scroll!(body, window::Window, id::ID, area::Rect, offset::Real;
+function scroll!(body, window::Window, id::ID, rect::Rect, offset::Real;
                  height::Real = _scroll_row_height(window), gap::Real = _scroll_row_gap(window),
                  name::String = "")
-    rows = begin_scroll!(window, id, area, offset; height, gap, name)
+    rows = begin_scroll!(window, id, rect, offset; height, gap, name)
     body(rows)
     return end_scroll!(window)
 end
