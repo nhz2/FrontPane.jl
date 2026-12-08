@@ -712,9 +712,9 @@ function _text_area_key!(window::Window, area::TextArea, event::Event, view_rows
         end
     elseif key === Buttons.key_home || key === Buttons.key_end || key === Buttons.key_left ||
            key === Buttons.key_right
-        # The ends of the row; with Ctrl, of the text.
+        # The ends of the row; with Ctrl (Cmd on macOS) and Home or End, of the text.
         start = key === Buttons.key_home || key === Buttons.key_left
-        if command && !to_end
+        if command && (key === Buttons.key_home || key === Buttons.key_end)
             _move_caret!(area, start ? 0 : area.length, shift)
         else
             row_from, row_to, is_wrapped = _caret_row_span!(area)
