@@ -249,6 +249,10 @@ end
     vkGetPhysicalDeviceProperties2(window, window.physical_device, driver)
     @test driver.properties.deviceName == properties.deviceName
     @test driver[VkPhysicalDeviceDriverProperties].driverName isa String
+    # The tests draw with the driver they were asked for: Lavapipe, or with
+    # FRONTPANE_TEST_GPU=true a GPU's, which a CI log should show.
+    @test (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) == !GPU
+    @info "Tests draw with $(properties.deviceName), driver $(driver[VkPhysicalDeviceDriverProperties].driverName)"
     extensions = @vklist VkExtensionProperties vkEnumerateDeviceExtensionProperties(window,
                                                                                    window.physical_device, C_NULL)
     @test all(e -> startswith(e.extensionName, "VK_"), extensions)

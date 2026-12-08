@@ -6,10 +6,17 @@ using Gallery: App, State, step!
 using FrontPane
 using Colors
 using Test
+using Logging: Warn, global_logger
 using Base.ScopedValues: @with
 
-# Every window the gallery opens, the second one too, is headless.
-@with FrontPane.HEADLESS => true FrontPane.SOFTWARE => true @testset "Gallery" begin
+# What is logged as a warning or an error is kept, to check at the end that
+# nothing was: the Vulkan validation layer logs a wrong call as an error.
+logs = Test.TestLogger(min_level = Warn)
+global_logger(logs)
+
+# Every window the gallery opens, the second one too, is headless, and runs
+# under the validation layer.
+@with FrontPane.HEADLESS => true FrontPane.SOFTWARE => true FrontPane.VALIDATION => true @testset "Gallery" begin
     window = open_window(; size = (1000, 700))
     app = App(window)
     state = app.state
@@ -354,5 +361,9 @@ using Base.ScopedValues: @with
     @testset "the program" begin
         # The whole thing, as `main` runs it, for a few frames.
         @test (@with FrontPane.FRAME_LIMIT => 5 Gallery.main()) == 0
+    end
+
+    @testset "nothing was logged as a warning or an error" begin
+        @test isempty(logs.logs)
     end
 end
