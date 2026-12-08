@@ -3160,7 +3160,9 @@ end
         feed_drop!(window, "$file\r\n\r\n'$other'\r\n", PICKER)       # one path per line
         @test answered(frame(), [file, other])
         frame()
-        feed_drop!(window, "file://" * replace(other, " " => "%20"), PICKER)
+        # As a URL: file:///tmp/b%20c.txt, or file:///C:/Users/b%20c.txt on Windows.
+        url_path = Sys.iswindows() ? "/" * replace(other, '\\' => '/') : other
+        feed_drop!(window, "file://" * replace(url_path, " " => "%20"), PICKER)
         @test answered(frame(), [other])
         frame()
         feed_drop!(window, "https://example.com/a.txt", PICKER)

@@ -554,7 +554,13 @@ function _path_in_text(text::AbstractString, folder::String)
     (isempty(text) || '\0' in text) && return ""
     if startswith(lowercase(first(text, 7)), "file://")
         path = _path_from_file_uri(text)
-        return path === nothing ? "" : path
+        path === nothing && return ""
+        # On Windows, file:///C:/a/b%20c is the path C:\a\b c.
+        if Sys.iswindows()
+            occursin(r"^/[A-Za-z]:", path) && (path = chop(path; head = 1, tail = 0))
+            path = replace(path, '/' => '\\')
+        end
+        return String(path)
     end
     path = String(text)
     if path == "~" || startswith(path, "~/") || (Sys.iswindows() && startswith(path, "~\\"))
