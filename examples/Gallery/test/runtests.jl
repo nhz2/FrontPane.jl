@@ -241,14 +241,15 @@ global_logger(logs)
         @test occursin("Files or text", state.drag_status)
         feed_drag_end!(window); step!(app)
         @test state.drag_status == "" && last(state.drag_log) == "drag over"
-        # Copy and paste the files through the clipboard.
+        # Copy and paste the files through the clipboard, which holds them as
+        # absolute paths: on Windows, \x\y.
         feed_drop!(window, ["/x/y", "/z"], files); step!(app)
         use_button!(window, ID(5, 10)); step!(app)      # Copy files
-        @test get_clipboard_paths(window) == ["/x/y", "/z"]
+        @test get_clipboard_paths(window) == abspath.(["/x/y", "/z"])
         use_button!(window, ID(5, 12)); step!(app)      # Clear
         @test isempty(state.drop_paths)
         use_button!(window, ID(5, 11)); step!(app)      # Paste files
-        @test state.drop_kind === :clipboard && state.drop_paths == ["/x/y", "/z"]
+        @test state.drop_kind === :clipboard && state.drop_paths == abspath.(["/x/y", "/z"])
     end
 
     @testset "choosing files" begin
@@ -296,7 +297,7 @@ global_logger(logs)
         @test open_one() == FrontPane.NO_ID && state.picked == [@__DIR__]
         ask!()
         feed_file_dialog!(window, "/tmp/saved.txt"); step!(app)
-        @test open_one() == FrontPane.NO_ID && state.picked == ["/tmp/saved.txt"]
+        @test open_one() == FrontPane.NO_ID && state.picked == [abspath("/tmp/saved.txt")]
         # Ctrl+O (Cmd+O on macOS) asks for one file to open, with no button,
         # whatever the button asks for.
         command = Sys.isapple() ? Buttons.key_left_super : Buttons.key_left_control
