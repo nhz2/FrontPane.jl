@@ -49,12 +49,12 @@ struct Use
     number::Float64             # a slider's value
     flag::Bool                  # a checkbox's state; whether a file dialog is given paths, rather than canceled
     text::String                # a text field's or text area's text, a choice's option (its `string`)
-    color::RGB{Float32}         # a color picker's color
+    color::RGBA{N0f8}           # a color picker's color
     paths::Vector{String}       # a file dialog's or file picker's paths
 end
 
 Use(kind::Symbol; number::Real = 0.0, flag::Bool = false, text::String = "",
-    color::RGB{Float32} = RGB{Float32}(0, 0, 0), paths::Vector{String} = _NO_PATHS) =
+    color::RGBA{N0f8} = RGBA{N0f8}(0, 0, 0, 1), paths::Vector{String} = _NO_PATHS) =
     Use(kind, number, flag, text, color, paths)
 
 """

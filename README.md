@@ -163,7 +163,7 @@ it: `max(0.05, text_box(window, ""; padding = window.gui.style.padding).height)`
 | `text_field!(window, id, rect, text; name)` | One line of editable text. |
 | `text_area!(window, id, rect, area; line_numbers, wrap, indent_with_tab, name)` | An editor for text of many lines; see below. |
 | `selectable_text!(window, id, rect, area; line_numbers, wrap)` | The same, read-only. |
-| `color_picker!(window, id, rect, color; name)` | A swatch that opens a popup with a color wheel and a hex field. |
+| `color_picker!(window, id, rect, color; name, alpha)` | A swatch that opens a popup with a color wheel, a bar for alpha and a hex field. The result is an `RGBA{N0f8}` (see [Colors](#-colors)); `alpha = false` drops the bar and keeps the alpha it is given. |
 | `file_picker!(window, id, rect, label, paths; save, folders, multiple, filters)` | A button that asks for files; see below. |
 | `scroll!(window, id, area, offset) do rows ... end` | Content of any height, in rows, with a scroll bar; returns the new offset. Or `begin_scroll!` / `end_scroll!`. |
 | `background!(window, rect)` | A rounded panel behind a group of widgets. |
@@ -597,24 +597,23 @@ first.
 Colors come in two encodings, and FrontPane converts between them for you
 everywhere except in your own shaders:
 
-- **sRGB-encoded, straight alpha**: what `Colors.jl` colors, color pickers,
-  PNG files and hex codes hold. Steps in it look even to the eye, so it is
-  how colors are chosen and stored.
+- **sRGB-encoded, straight alpha** (alpha not multiplied in): what
+  `Colors.jl` colors, color pickers, PNG files and hex codes hold. Steps in
+  it look even to the eye, so it is how colors are chosen and stored.
 - **Linear light, alpha multiplied in**: what shaders compute with. Light
   adds up and mixes correctly only here, so lighting, blending, filtering
   and mipmaps all work in it.
 
 | Where the color is | What it is |
 |---|---|
-| `draw_rect!`, `draw_text!`, `Vertex`, `window.background`, `window.gui.style` | A `Colors.jl` color; FrontPane converts it |
-| `draw_image!(window, image, x, y)`, `screenshot(window)` | `Colors.jl` colors, sRGB, straight alpha |
-| `color_picker!`'s color | `RGB{Float32}`, sRGB |
+| `draw_rect!`, `draw_text!`, `Vertex`, `window.background`, `window.gui.style`, `color_picker!`'s `color` | Any `Colors.jl` color, sRGB, straight alpha; FrontPane converts it |
+| `draw_image!(window, image, x, y)` | A matrix of any `Colors.jl` colors, sRGB, straight alpha |
+| What `color_picker!` returns, `screenshot(window)` | `RGBA{N0f8}`: sRGB, 8 bits a channel, straight alpha |
 | `GPUTexture(window, image)` of colors | Stored as sRGB; a shader reads linear light, alpha multiplied in |
 | `GPUTexture(window, data)` of numbers, or colors with `srgb = false` | The numbers as they are |
 | What a fragment shader writes; a texture that is drawn to; `FrontPane.clear_value(r, g, b, a)` | Linear light, alpha multiplied in |
 | Numbers you pass in push constants or buffers | Whatever you send: convert them |
 
-The window's `screenshot` image is sRGB-encoded with straight alpha.
 
 **The interface's look** is a `Style` of `Colors.jl` colors, assignable at
 any time: `window.gui.style.accent = colorant"orange"`. Its fields are

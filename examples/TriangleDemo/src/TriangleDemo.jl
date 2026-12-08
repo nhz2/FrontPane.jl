@@ -11,6 +11,7 @@ Vulkan, with controls over them. Run it with `TriangleDemo.main()`, or
 module TriangleDemo
 
 using Colors
+using Colors: N0f8
 using FrontPane
 using Rotations: RotX, RotY
 using StaticArrays: SA, SA_F32, SMatrix, SVector, @SMatrix
@@ -26,7 +27,7 @@ Base.@kwdef mutable struct State
     pitch::Float64 = 0.0            # ... and down
     clicks::Int = 0                 # left clicks while looking around
     paused::Bool = false
-    color::RGB{Float32} = RGB(0.85, 0.29, 0.23)     # of the first triangle, in sRGB as pickers have it
+    color::RGBA{N0f8} = RGBA{N0f8}(0.85, 0.29, 0.23, 1)   # of the first triangle, as color pickers return it
     title::String = "Two spinning triangles"
 end
 
@@ -131,7 +132,7 @@ function interface!(app::App)
     state.speed = slider!(window, SPEED, named("Speed"), state.speed, 0:0.25:4; name = "Speed")[]
     state.distance = slider!(window, DISTANCE, named("Distance"), state.distance, (2.5, 50.0); name = "Distance")[]
     # Clicking the swatch opens a popup over the rest of the interface.
-    state.color = color_picker!(window, COLOR, named("Color"), state.color; name = "Color")[]
+    state.color = color_picker!(window, COLOR, named("Color"), state.color; name = "Color", alpha = false)[]
     state.title = text_field!(window, TITLE, named("Title"), state.title; name = "Title")[]
     paused, reset = split_columns(row!(rows), 2; gap)
     state.paused = checkbox!(window, PAUSED, paused, "Paused", state.paused)[]

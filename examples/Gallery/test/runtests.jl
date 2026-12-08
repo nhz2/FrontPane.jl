@@ -86,7 +86,9 @@ using Base.ScopedValues: @with
         @test !wants_keyboard(window)
         # The color picker.
         use_color_picker!(window, ID(1, 10), colorant"teal"); step!(app)
-        @test state.color == convert(RGB{Float32}, colorant"teal")
+        @test state.color == RGBA(colorant"teal")
+        use_color_picker!(window, ID(1, 13), RGBA(1, 0, 0, 0.5)); step!(app)
+        @test state.opaque == RGBA(colorant"red")      # it keeps its alpha
         # Reset is enabled once something on the left changed, and puts it all back.
         @test Gallery.widgets_changed(state)
         use_button!(window, ID(1, 12)); step!(app)

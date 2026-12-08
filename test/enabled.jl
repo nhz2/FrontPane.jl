@@ -103,7 +103,7 @@ end
 @testset "widgets disabled while in use" begin
     window = headless(size = (300, 300))
     enabled = Ref(true)
-    level, text, color = 5, "", RGB{Float32}(1, 0, 0)
+    level, text, color = 5, "", RGBA{N0f8}(1, 0, 0, 1)
     results = Any[]
     function frame()
         gui_frame(window) do
@@ -175,7 +175,7 @@ end
     use_text_field!(window, ID(2), "new")
     @test_throws "not enabled" frame()
     frame()
-    @test text == "!" && color == RGB{Float32}(1, 0, 0)
+    @test text == "!" && color == RGBA{N0f8}(1, 0, 0, 1)
     close(window)
 end
 

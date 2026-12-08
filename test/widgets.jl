@@ -1627,7 +1627,7 @@ end
 @testset "color picker in a frame" begin
     (; _PICKER_SV, _PICKER_HUE, _PICKER_HEX, NO_ID) = FrontPane
     window = headless(size = (520, 520))
-    color, outside = RGB{Float32}(1, 0, 0), "z"
+    color, outside = RGBA{N0f8}(1, 0, 0, 1), "z"
     function frame(ask = () -> nothing)
         gui_frame(window) do
             color = color_picker!(window, ID(1), placed(window, 20, 20, 100, 30), color)[]
@@ -1667,7 +1667,7 @@ end
     feed_click!(window, _PICKER_HEX); frame()
     feed_key!(window, Buttons.key_a; holding = COMMAND)
     feed_text!(window, "#00f"); frame()
-    @test color == RGB{Float32}(0, 0, 1)
+    @test color == RGBA{N0f8}(0, 0, 1, 1)
     square = part(_PICKER_SV)
     feed_key!(window, Buttons.key_a; holding = COMMAND)
     feed_text!(window, "#ff0000")               # a whole code: red, were it last
@@ -1681,7 +1681,7 @@ end
     feed_click!(window, _PICKER_HEX); frame()
     feed_key!(window, Buttons.key_a; holding = COMMAND)
     feed_text!(window, "#f00"); frame()
-    @test color == RGB{Float32}(1, 0, 0)
+    @test color == RGBA{N0f8}(1, 0, 0, 1)
     press!(window, ring.x + ring.width - 5, ring.y + ring.height / 2); frame()   # red, on the right
     feed_mouse_position!(window, ring.x + ring.width / 2, ring.y + 4)          # then the top: 90°
     release!(window)
@@ -1693,7 +1693,7 @@ end
     feed_key!(window, Buttons.key_a; holding = COMMAND)
     feed_text!(window, "#00ff00")
     click!(window, 500, 500); frame()
-    @test window.gui.popup == NO_ID && color == RGB{Float32}(0, 1, 0)
+    @test window.gui.popup == NO_ID && color == RGBA{N0f8}(0, 1, 0, 1)
     close(window)
 end
 
@@ -2506,7 +2506,7 @@ end
     window = headless(size = (300, 400))
     SLIDER, CHECK, FIELD, PICKER, CHOICE = ID(1), ID(3), ID(4), ID(5), ID(6)
     level, ticked, name, mode = 5, false, "ab", :a
-    color = RGB{Float32}(1, 0, 0)
+    color = RGBA{N0f8}(1, 0, 0, 1)
     show_field = true
     results = Dict{ID,WidgetResult}()
     function frame()
@@ -2607,12 +2607,12 @@ end
     click!(window, 180, 72)
     @test !done(PICKER) && editing(PICKER)
     use_color_picker!(window, PICKER, colorant"teal")
-    @test !done(PICKER) && editing(PICKER) && color == convert(RGB{Float32}, colorant"teal")
+    @test !done(PICKER) && editing(PICKER) && color == RGBA(colorant"teal")
     key!(window, Buttons.key_escape)
     @test done(PICKER) && !editing(PICKER)
     @test !done(PICKER)
     use_color_picker!(window, PICKER, colorant"red")
-    @test done(PICKER) && color == RGB{Float32}(1, 0, 0)
+    @test done(PICKER) && color == RGBA{N0f8}(1, 0, 0, 1)
     close(window)
 end
 
@@ -2643,9 +2643,9 @@ end
 end
 
 @testset "color picker" begin
-    (; _PICKER_SV, _PICKER_HUE, _PICKER_HEX, _PICKER_ORIGINAL, _parse_hex, _hex, NO_ID) = FrontPane
-    window = headless(size = (320, 320))
-    color = RGB{Float32}(1, 0, 0)
+    (; _PICKER_SV, _PICKER_HUE, _PICKER_HEX, _PICKER_ORIGINAL, _PICKER_ALPHA, _parse_hex, _hex, NO_ID) = FrontPane
+    window = headless(size = (320, 360))
+    color = RGBA{N0f8}(1, 0, 0, 1)
     clicks = 0
     draw_picker = true
     function frame(ask = () -> nothing)
@@ -2684,36 +2684,61 @@ end
 
     # The square sets saturation and value, the ring the hue; the button
     # underneath sees none of it.
+    # It returns 8-bit colors.
     drag!(square.x + square.width / 2, square.y + square.height / 4)
-    @test color ≈ RGB{Float32}(0.75, 0.375, 0.375)
+    @test color isa RGBA{N0f8} && close_to(color, RGB(0.75, 0.375, 0.375))
     drag!(on_ring(120)...)
-    @test color ≈ RGB{Float32}(0.375, 0.75, 0.375)
+    @test close_to(color, RGB(0.375, 0.75, 0.375))
     @test clicks == 0 && window.gui.popup == ID(1)
     # A gray keeps the hue it had.
     drag!(square.x, square.y + square.height / 4)
-    @test color ≈ RGB{Float32}(0.75, 0.75, 0.75)
+    @test close_to(color, RGB(0.75, 0.75, 0.75))
     drag!(square.x + square.width - 1, square.y)
-    @test color.g ≈ 1 && color.r < 0.01 && color.b < 0.01
+    @test color.g == 1 && color.r < 0.01 && color.b < 0.01
+
+    # The bar sets alpha, and only alpha: transparent on the left, opaque on
+    # the right.
+    bar = part(_PICKER_ALPHA)
+    green_now = color
+    drag!(bar.x + bar.width / 4, bar.y + bar.height / 2)
+    @test close_to(color, RGBA(green_now.r, green_now.g, green_now.b, 0.25))
+    press!(window, bar.x + 5, bar.y + bar.height / 2); frame()     # held, and dragged past the end
+    feed_mouse_position!(window, bar.x - 20, bar.y + bar.height / 2); frame()
+    release!(window); frame()
+    @test color == RGBA{N0f8}(green_now.r, green_now.g, green_now.b, 0)
+    # Dragged on the square, it keeps its alpha.
+    drag!(bar.x + bar.width / 2, bar.y + bar.height / 2)
+    drag!(square.x + square.width - 1, square.y)
+    @test close_to(color, RGBA(0, 1, 0, 0.5))
 
     # The original color takes it back.
     feed_click!(window, _PICKER_ORIGINAL); frame()
-    @test color == RGB{Float32}(1, 0, 0)
+    @test color == RGBA{N0f8}(1, 0, 0, 1)
 
     # A hex code can be typed; the color follows once it is whole.
     feed_click!(window, _PICKER_HEX); frame()
     feed_key!(window, Buttons.key_a; holding = COMMAND)
     feed_text!(window, "#00"); frame()
-    @test color == RGB{Float32}(1, 0, 0)
+    @test color == RGBA{N0f8}(1, 0, 0, 1)
     feed_text!(window, "f"); frame()
-    @test color == RGB{Float32}(0, 0, 1)
+    @test color == RGBA{N0f8}(0, 0, 1, 1)
+    # With alpha too; a code without it is opaque.
+    feed_text!(window, "8"); frame()
+    @test color == RGBA{N0f8}(0, 0, 1, 0x88 / 255)
+    feed_key!(window, Buttons.key_a; holding = COMMAND)
+    feed_text!(window, "#0000ff80"); frame()
+    @test color == RGBA{N0f8}(0, 0, 1, 0x80 / 255)
+    feed_key!(window, Buttons.key_a; holding = COMMAND)
+    feed_text!(window, "#00f"); frame()
+    @test color == RGBA{N0f8}(0, 0, 1, 1)
     # What is typed just before Tab moves on, in the same frame, counts too.
     feed_key!(window, Buttons.key_a; holding = COMMAND)
     feed_text!(window, "#0f0")
     feed_key!(window, Buttons.key_tab); frame()
-    @test color == RGB{Float32}(0, 1, 0) && window.gui.focus == _PICKER_HUE
+    @test color == RGBA{N0f8}(0, 1, 0, 1) && window.gui.focus == _PICKER_HUE
     # The field starts from the color when it gets the focus.
     feed_click!(window, _PICKER_HEX); frame()
-    @test (window.gui.popup_state::FrontPane.PickerPopup).text == _hex(color)
+    @test (window.gui.popup_state::FrontPane.PickerPopup).text == _hex(color, true)
     # Escape in the field only leaves it, with Tab after it in the same frame too.
     feed_key!(window, Buttons.key_escape)
     feed_key!(window, Buttons.key_tab); frame()
@@ -2721,7 +2746,7 @@ end
     feed_click!(window, _PICKER_HEX)           # back in the field, and blue again
     feed_key!(window, Buttons.key_a; holding = COMMAND)
     feed_text!(window, "#00f"); frame()
-    @test color == RGB{Float32}(0, 0, 1) && window.gui.focus == _PICKER_HEX
+    @test color == RGBA{N0f8}(0, 0, 1, 1) && window.gui.focus == _PICKER_HEX
     # Escape leaves the field and then closes the popup, without reaching the application.
     feed_key!(window, Buttons.key_escape)
     @test !frame(() -> pressed(window, Buttons.key_escape)) && window.gui.popup == ID(1)
@@ -2758,11 +2783,11 @@ end
     @test window.gui.focus == ID(1)
     feed_key!(window, Buttons.key_enter); frame()
     @test window.gui.popup == ID(1)
-    order = map(1:5) do _
+    order = map(1:6) do _
         feed_key!(window, Buttons.key_tab); frame()
         window.gui.focus
     end
-    @test order == [_PICKER_HUE, _PICKER_SV, _PICKER_ORIGINAL, _PICKER_HEX, _PICKER_HUE]
+    @test order == [_PICKER_HUE, _PICKER_SV, _PICKER_ALPHA, _PICKER_ORIGINAL, _PICKER_HEX, _PICKER_HUE]
     feed_key!(window, Buttons.key_up; holding = Buttons.key_left_shift); frame()
     @test picked_hsv()[1] ≈ 250                   # counterclockwise, from blue
     foreach(_ -> feed_key!(window, Buttons.key_right; holding = Buttons.key_left_shift), 1:12); frame()
@@ -2770,6 +2795,10 @@ end
     feed_key!(window, Buttons.key_tab)
     feed_key!(window, Buttons.key_down); frame()
     @test picked_hsv()[2:3] == (1, 0.99f0)
+    feed_key!(window, Buttons.key_tab)
+    feed_key!(window, Buttons.key_left; holding = Buttons.key_left_shift)
+    feed_key!(window, Buttons.key_left); frame()
+    @test (window.gui.popup_state::FrontPane.PickerPopup).alpha ≈ 0.89f0 && close_to(color, RGBA(0.99, 0.165, 0, 0.89))
     feed_key!(window, Buttons.key_escape); frame()
     @test window.gui.popup == NO_ID && window.gui.focus == ID(1)
 
@@ -2780,17 +2809,53 @@ end
     frame()
     @test window.gui.popup == NO_ID && !wants_keyboard(window)
 
-    # Alpha is kept as it is.
+    # Any color is taken, and returned as 8 bits, sRGB, straight alpha.
     begin_drawing!(window)
     @test color_picker!(window, ID(1), placed(window, 10, 10, 100, 24), RGBA(1, 0, 0, 0.5))[] ===
-          RGBA{Float32}(1, 0, 0, 0.5)
+          RGBA{N0f8}(1, 0, 0, 0.502)
+    @test color_picker!(window, ID(2), placed(window, 10, 40, 100, 24), Gray(1.5))[] === RGBA{N0f8}(1, 1, 1, 1)
     end_drawing!(window)
     close(window)
 
-    @test _parse_hex("#3399CC") == _parse_hex("3399cc") == RGB{Float32}(0.2, 0.6, 0.8)
-    @test _parse_hex(" #39c ") == RGB{Float32}(0.2, 0.6, 0.8)
-    @test _parse_hex("#39") === _parse_hex("#3399CG") === nothing
-    @test _hex(RGB{Float32}(0.2, 0.6, 0.8)) == "#3399CC"
+    @test _parse_hex("#3399CC", true) == _parse_hex("3399cc", false) == RGBA{N0f8}(0.2, 0.6, 0.8, 1)
+    @test _parse_hex(" #39c ", false) == RGBA{N0f8}(0.2, 0.6, 0.8, 1)
+    @test _parse_hex("#3399CC66", true) == _parse_hex("#39c6", true) == RGBA{N0f8}(0.2, 0.6, 0.8, 0.4)
+    @test _parse_hex("#39", true) === _parse_hex("#3399CG", true) === _parse_hex("#3399CC66", false) ===
+          _parse_hex("#39c6", false) === nothing
+    @test _hex(RGBA{N0f8}(0.2, 0.6, 0.8, 1), true) == _hex(RGBA{N0f8}(0.2, 0.6, 0.8, 0.4), false) == "#3399CC"
+    @test _hex(RGBA{N0f8}(0.2, 0.6, 0.8, 0.4), true) == "#3399CC66"
+end
+
+# Without alpha, a picker keeps the alpha it is given, and has no bar for it.
+@testset "color picker without alpha" begin
+    (; _PICKER_HUE, _PICKER_SV, _PICKER_ORIGINAL, _PICKER_HEX, _PICKER_ALPHA) = FrontPane
+    window = headless(size = (320, 360))
+    color = RGBA{N0f8}(1, 0, 0, 0.5)
+    frame() = gui_frame(window) do
+        color = color_picker!(window, ID(1), placed(window, 10, 10, 100, 24), color; alpha = false)[]
+    end
+    frame()
+    feed_key!(window, Buttons.key_tab); frame()
+    feed_key!(window, Buttons.key_enter); frame()
+    @test window.gui.popup == ID(1)
+    @test !any(region -> region.id == _PICKER_ALPHA, window.gui.mouse_taking_regions)
+    order = map(1:4) do _
+        feed_key!(window, Buttons.key_tab); frame()
+        window.gui.focus
+    end
+    @test order == [_PICKER_HUE, _PICKER_SV, _PICKER_ORIGINAL, _PICKER_HEX]
+    # A code with alpha is not whole; one without keeps the alpha.
+    feed_key!(window, Buttons.key_a; holding = COMMAND)
+    feed_text!(window, "#00f8"); frame()
+    @test color == RGBA{N0f8}(1, 0, 0, 0.5)
+    feed_key!(window, Buttons.key_backspace); frame()
+    @test color == RGBA{N0f8}(0, 0, 1, 0.5)
+    feed_key!(window, Buttons.key_escape); frame()
+    feed_key!(window, Buttons.key_escape); frame()
+    @test window.gui.popup == FrontPane.NO_ID
+    use_color_picker!(window, ID(1), RGBA(0, 1, 0, 1)); frame()
+    @test color == RGBA{N0f8}(0, 1, 0, 0.5)
+    close(window)
 end
 
 @testset "overlays" begin
@@ -2876,7 +2941,7 @@ end
 @testset "using widgets" begin
     window = headless(size = (300, 300))
     clicks, checked, level, amount, mode = 0, false, 1, 0.5, :a
-    text, color, offset = "text", RGBA{Float32}(1, 0, 0, 0.5), 0.0
+    text, color, offset = "text", RGBA{N0f8}(1, 0, 0, 0.5), 0.0
     drawn = true
     function frame()
         begin_drawing!(window)
@@ -2921,7 +2986,7 @@ end
     use_text_field!(window, ID(6), "Hello"); frame()
     @test text == "Hello"
     use_color_picker!(window, ID(7), RGBA(0, 0, 1, 1)); frame()
-    @test color === RGBA{Float32}(0, 0, 1, 0.5)     # with the picker's own alpha
+    @test color === RGBA{N0f8}(0, 0, 1, 1)
     @test window.gui.popup != ID(7)                 # and no popup
     use_scroll!(window, ID(8), 0.5); frame()
     @test offset == 0.5

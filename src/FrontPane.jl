@@ -33,7 +33,7 @@ module FrontPane
 
 using Artifacts: Artifacts, @artifact_str
 using Base.ScopedValues: ScopedValue
-using Colors: Colors, Colorant, Color, TransparentColor, RGB, RGBA, BGRA, HSV, Gray, gray, N0f8
+using Colors: Colors, Colorant, Color, RGB, RGBA, BGRA, HSV, Gray, gray, N0f8
 using Colors.FixedPointNumbers: Normed
 using FreeType: FreeType
 using SHA: sha256

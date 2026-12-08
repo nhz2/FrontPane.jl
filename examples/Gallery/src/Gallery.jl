@@ -30,7 +30,8 @@ const FRUITS = (:apple, :pear, :plum)
 # What the widgets on the left of the widgets page start with, and what its
 # Reset button puts back.
 const START = (; clicks = 0, checked = true, level = 3, amount = 0.5, fruit = :apple, name = "Type here",
-               notes = "Tab moves between fields", color = RGB{Float32}(0.95, 0.55, 0.2))
+               notes = "Tab moves between fields", color = RGBA{N0f8}(0.95, 0.55, 0.2, 0.8),
+               opaque = RGBA{N0f8}(0.2, 0.55, 0.95, 1))
 
 # What the text page starts with, to edit.
 const EDITED_TEXT = """
@@ -78,7 +79,8 @@ Base.@kwdef mutable struct State
     fruit::Symbol = START.fruit
     name::String = START.name
     notes::String = START.notes
-    color::RGB{Float32} = START.color
+    color::RGBA{N0f8} = START.color         # as color pickers return colors: 8-bit sRGB, straight alpha
+    opaque::RGBA{N0f8} = START.opaque
     widgets_enabled::Bool = true            # the widgets on the left can be used
     row_clicked::Int = 0
     list_offset::Float64 = 0
@@ -227,13 +229,13 @@ end
 
 # Whether a widget on the left of the widgets page is not as it started.
 widgets_changed(state::State) =
-    (state.clicks, state.checked, state.level, state.amount, state.fruit, state.name, state.notes, state.color) !=
-    values(START)
+    (state.clicks, state.checked, state.level, state.amount, state.fruit, state.name, state.notes, state.color,
+     state.opaque) != values(START)
 
 function reset_widgets!(state::State)
-    (; clicks, checked, level, amount, fruit, name, notes, color) = START
+    (; clicks, checked, level, amount, fruit, name, notes, color, opaque) = START
     state.clicks, state.checked, state.level, state.amount = clicks, checked, level, amount
-    state.fruit, state.name, state.notes, state.color = fruit, name, notes, color
+    state.fruit, state.name, state.notes, state.color, state.opaque = fruit, name, notes, color, opaque
     return
 end
 
@@ -266,9 +268,12 @@ function widgets_page!(app::App, at)
     state.name = text_field!(window, ID(1, 6), place, state.name; name, enabled)[]
     place, name = named(window, rows, "More text")
     state.notes = text_field!(window, ID(1, 7), place, state.notes; name, enabled)[]
-    # A swatch that opens a color wheel in a popup, over everything else.
+    # A swatch that opens a color wheel in a popup, over everything else,
+    # with a bar for alpha; and one for a color that stays opaque.
     place, name = named(window, rows, "Color")
     state.color = color_picker!(window, ID(1, 10), place, state.color; name, enabled)[]
+    place, name = named(window, rows, "Opaque color")
+    state.opaque = color_picker!(window, ID(1, 13), place, state.opaque; name, enabled, alpha = false)[]
 
     # The style is a property of the window and can be changed at any time.
     place, name = named(window, rows, "Font size")

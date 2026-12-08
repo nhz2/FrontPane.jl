@@ -119,7 +119,7 @@ global_logger(logs)
         # The color picker colors the first triangle.
         state.angle = 0                                 # facing the camera
         use_color_picker!(window, COLOR, RGB(0.3, 0.8, 0.2)); step!(app)
-        @test state.color == RGB{Float32}(0.3, 0.8, 0.2)
+        @test state.color == RGBA{Colors.N0f8}(0.3, 0.8, 0.2, 1)
         first = screenshot(window)[pixel(scene_transform(800, 600, 0, state.distance), 0.3, 0, 0)...]
         @test green(first) > max(red(first), blue(first))
         # Escape while the picker is open closes it, and does not quit.
