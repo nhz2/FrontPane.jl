@@ -100,8 +100,7 @@ sleep_until(window, window.time + 16_666_667)          # at most 60 frames a sec
 **Pixels and `window.scale`.** Drawing functions and mouse positions are in
 pixels from the window's top-left corner. `window.scale` is the display's
 scale, 1 or 2 or in between; multiply sizes by it to keep their physical
-size, as in `size = 14window.scale`. `font_px(window)` is the size of the
-widgets' text in pixels. `open_window(size = (800, 600))` is in
+size, as in `size = 14window.scale`. `open_window(size = (800, 600))` is in
 the system's units, so at scale 2 `window.size` is `(1600, 1200)`.
 
 **The window also has** `mouse` (`(x, y)`, `NaN` when outside), `buttons`
