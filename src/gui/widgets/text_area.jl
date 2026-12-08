@@ -175,7 +175,7 @@ end
 
 function _text_area_parts(window::Window, field::PixelRect, area::TextArea, line_numbers::Bool, wrap::Bool)
     gui = window.gui
-    size = _font_px(window)
+    size = font_px(window)
     # Inside the outline, as wide as it gets (see `_draw_box!`).
     inner = inset(field, max(1.0, _px(window, 1.5)))
     padding = _px(window, gui.style.padding)
@@ -216,7 +216,7 @@ function _text_area!(window::Window, id::ID, field::PixelRect, area::TextArea; e
     parts = _text_area_parts(window, field, area, line_numbers, wrap)
     view, line = parts.view, parts.line
     view_rows = view.height / line
-    _set_wrapping!(area, gui.font, font_size_key(_font_px(window)), view.width, wrap)
+    _set_wrapping!(area, gui.font, font_size_key(font_px(window)), view.width, wrap)
     wrap || (area.caret_ends_row = false)       # no row ends where another starts
     # Rows that are not wrapped are scrolled sideways, within how wide they are.
     scroll_across!() = (area.scroll_x = wrap ? 0.0 :
@@ -642,7 +642,7 @@ function _draw_text_area!(window::Window, id::ID, field::PixelRect, area::TextAr
     gui = window.gui
     style = gui.style
     pens = gui.positions
-    font, size = gui.font, _font_px(window)
+    font, size = gui.font, font_px(window)
     view, line = parts.view, parts.line
     shown = area.shown
     _draw_box!(window, field, style.field; focused = outlined, outline = hovered ? style.hover : style.border)

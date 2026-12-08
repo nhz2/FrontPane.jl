@@ -73,7 +73,7 @@ export open_window, begin_drawing!, end_drawing!, Commands, begin_commands!, beg
        color_picker!, begin_scroll!, end_scroll!, scroll!, push_overlay!, pop_overlay!, drop_target!,
        file_picker!, open_file_dialog!, FileDialogResult,
        background!, block_mouse!, over_gui, wants_mouse, wants_keyboard, hovered, pressed, shortcut_pressed, scrolled, dragged,
-       pixel_rect, relative_rect, text_box, ink_box,
+       pixel_rect, relative_rect, text_box, ink_box, font_px,
        Rows, row!, inset, cut_top, cut_bottom, cut_left, cut_right, split_columns, split_rows
 
 public LibVulkan, @vkcheck, @vkout, @vklist, @vkstruct, VkChain, VkView, VkCView, VulkanFunctions, vulkan_result_name, clear_value,

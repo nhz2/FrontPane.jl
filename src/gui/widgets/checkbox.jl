@@ -37,7 +37,7 @@ function checkbox!(window::Window, id::ID, rect::Rect, label::String, checked::B
     edit_done = checked != given            # each change is an edit of its own
 
     # A whole number of pixels, whatever the rectangle is.
-    side = floor(min(rect.height, rect.width, _font_px(window) * 1.25))
+    side = floor(min(rect.height, rect.width, font_px(window) * 1.25))
     box = PixelRect(rect.x, rect.y + round((rect.height - side) / 2), side, side)
     fill = checked ? (enabled ? style.accent : style.disabled) : held || hovered ? style.hover : style.widget
     text = enabled ? style.text : style.dim_text

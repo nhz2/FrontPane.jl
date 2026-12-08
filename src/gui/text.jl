@@ -8,7 +8,8 @@ corner at `(x, y)`, in pixels, and return the size it took up, the same as
 [`measure_text`](@ref).
 
 - `size`: the font size in pixels. For text that should look the same size on
-  every display, multiply by `window.scale`.
+  every display, multiply by `window.scale`; for the size of the widgets'
+  text, use [`font_px`](@ref).
 - `color`: any `Colors.jl` color; white if not given.
 - `font`: a [`Font`](@ref); the window's default font if not given.
 

@@ -165,7 +165,7 @@ function _line_input!(window::Window, widget::ID, inner::PixelRect, text::String
                       held::Bool; editable::Bool, align::Symbol = :left, takes_drops::Bool = false)
     gui = window.gui
     focused = gui.focus == widget
-    size = _font_px(window)
+    size = font_px(window)
     result = text
 
     # What it has to do in this frame: its keys (see `_fold_keyboard!`), a
@@ -317,7 +317,7 @@ function _draw_line!(window::Window, inner::PixelRect, text::String, focused::Bo
         _draw_label!(window, text, inner, color; align)
         return
     end
-    size = _font_px(window)
+    size = font_px(window)
     # What an input method is composing is shown where the caret is, with the
     # caret after it; it is not part of the text yet.
     composed = editable ? length(gui.composing) : 0

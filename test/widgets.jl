@@ -198,6 +198,14 @@ end
     @test ink_box(window, "Reset view") ==
           relative_rect(window, measure_ink(window.gui.font, "Reset view"; size = 14))
     close(bigger)
+    # `font_px` is the size the widgets draw their text at, in pixels.
+    @test font_px(window) == 14
+    window.gui.style.font_size = 13
+    window.scale = 1.25
+    @test font_px(window) == 16                                          # 16.25, rounded
+    window.gui.style.font_size = 0.1
+    @test font_px(window) == 1
+    window.gui.style.font_size, window.scale = 14, 1
     close(window)
 end
 

@@ -62,7 +62,7 @@ function begin_scroll!(window::Window, id::ID, rect::Rect, offset::Real;
     limit = max(0.0, content - view)
     offset = min(Float64(offset), limit)
 
-    line = font_metrics(gui.font, _font_px(window)).line_height
+    line = font_metrics(gui.font, font_px(window)).line_height
     if _wheel_owner_at(window, gui.mouse) == id
         for event in window.frame_events
             if event.tag === EventTags.scroll && !event.locked

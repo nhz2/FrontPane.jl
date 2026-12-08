@@ -876,7 +876,7 @@ end
     t = area_test(join(("line $i" for i in 1:100), "\n"))
     area, window = t.area, t.window
     style = window.gui.style
-    font_line = font_metrics(window.gui.font, style.font_size).line_height
+    font_line = font_metrics(window.gui.font, font_px(window)).line_height
     # Unless it is assigned, a fifth more than the font's line height.
     @test style.line_spacing == 1.2 && parts_of(t).line == round(1.2 * font_line) > font_line
     @test Style().line_spacing == 1.2

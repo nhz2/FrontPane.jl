@@ -194,7 +194,7 @@ function _file_dialog!(window::Window, id::ID, panel_id::ID, rect::Rect, options
     # line for what it has to say, and a row with the field and the buttons.
     style = gui.style
     panel = pixel_rect(window, rect)
-    font_size = _font_px(window)
+    font_size = font_px(window)
     line = ceil(font_metrics(gui.font, font_size).line_height)
     padding = _px(window, style.padding)
     row = line + 2 * padding

@@ -800,7 +800,25 @@ end
 # A length from the style, in pixels on this window.
 _px(window::Window, length::Real) = round(length * window.scale)
 
-_font_px(window::Window) = max(1.0, _px(window, window.gui.style.font_size))
+"""
+    font_px(window) -> Float64
+
+The size, in pixels, of the text that widgets draw on `window`:
+`window.gui.style.font_size` times `window.scale`, rounded to a whole
+pixel, and at least 1. Pass it as `size` to [`draw_text!`](@ref),
+[`measure_text`](@ref) or [`font_metrics`](@ref) for text that matches
+the widgets':
+
+```julia
+r = pixel_rect(window, area)
+draw_text!(window, "Total", r.x, r.y; size = font_px(window), color = window.gui.style.text)
+```
+
+It follows the style and the window's scale, which can change from one
+frame to the next, when the window moves to another display: call it in
+each frame rather than keeping what it returns.
+"""
+font_px(window::Window) = max(1.0, _px(window, window.gui.style.font_size))
 
 # Note that a widget with this id is drawn in this frame. An id may be used
 # once per frame: two widgets with one identity would share what is
@@ -879,7 +897,7 @@ leave around their text. For the box the glyphs themselves cover, see
 [`ink_box`](@ref).
 """
 function text_box(window::Window, text::String; padding::Real = 0)
-    size = _font_px(window)
+    size = font_px(window)
     room = 2 * _px(window, padding)
     width = ceil(measure_text(window.gui.font, text; size)[1]) + room
     height = ceil(font_metrics(window.gui.font, size).line_height) + room
@@ -895,7 +913,7 @@ text's top-left corner, in fractions of the window: what
 as a [`Rect`](@ref). See that for what it holds.
 """
 ink_box(window::Window, text::String) =
-    relative_rect(window, measure_ink(window.gui.font, text; size = _font_px(window)))
+    relative_rect(window, measure_ink(window.gui.font, text; size = font_px(window)))
 
 # The modifier that goes with C, X, V and A for the clipboard, and the one that
 # makes the arrow keys move by words, both of which differ on macOS.
@@ -1066,7 +1084,7 @@ end
 # :left, :center or :right; `offset` shifts left-aligned text to the left.
 function _draw_label!(window::Window, text::String, rect::PixelRect, color::RGBA{Float32};
                       align::Symbol = :left, offset::Real = 0)
-    size = _font_px(window)
+    size = font_px(window)
     line = font_metrics(window.gui.font, size).line_height
     x = rect.x - offset
     if align !== :left

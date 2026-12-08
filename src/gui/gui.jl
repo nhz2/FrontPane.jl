@@ -9,6 +9,8 @@ can be assigned.
 - `font_size` and `padding` (between a widget's edge and its text) are
   lengths in units that are multiplied by
   `window.scale`, so that widgets look the same on every display.
+  [`font_px`](@ref) is the font size in pixels, for drawing text that
+  matches the widgets'.
 - `scrollbar_width`: how wide the bar of a scroll area is, in the same units.
 - `line_spacing`: how high a row of text of many lines is (see
   [`text_area!`](@ref)), as a multiple of the font's line height: 1 for rows

@@ -235,7 +235,7 @@ function color_picker!(window::Window, id::ID, rect::Rect, color::Colorant; name
     if shown.alpha < 1
         # The checkerboard would make the code hard to read: it is on a
         # plate of the color as it looks over the checkerboard from afar.
-        size = _font_px(window)
+        size = font_px(window)
         plate_width = min(filled.width, measure_text(gui.font, code; size)[1] + 2 * _px(window, style.padding))
         plate_height = min(filled.height, font_metrics(gui.font, size).line_height + _px(window, 2))
         draw_rect!(window, PixelRect(round(filled.x + (filled.width - plate_width) / 2),
@@ -294,7 +294,7 @@ function _color_popup!(window::Window, id::ID, anchor::PixelRect, current::RGBA{
     # row under them.
     pad, gap = _px(window, 10), _px(window, 8)
     diameter, thickness = _px(window, 220), _px(window, 22)
-    row = ceil(font_metrics(gui.font, _font_px(window)).line_height) + 2 * _px(window, style.padding)
+    row = ceil(font_metrics(gui.font, font_px(window)).line_height) + 2 * _px(window, style.padding)
     bar_height = alpha ? _px(window, 16) : 0.0
     under = pad + diameter + gap + (alpha ? bar_height + gap : 0.0)     # from the top to the row
     width, height = pad + diameter + pad, under + row + pad
