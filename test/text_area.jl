@@ -35,7 +35,7 @@ end
     area = TextArea("ab\ncd\r\nef\n")
     @test area.lines == 4 && pieces_of(area) == ["ab\n", "cd\r\n", "ef\n", ""]
     # Bytes are taken as they are, not copied; every kind of line break ends a line.
-    bytes = Vector{UInt8}("x y\u85z\rw\vv\fu ")
+    bytes = Vector{UInt8}("x\u2028y\u85z\rw\vv\fu\u2029")
     area = TextArea(bytes)
     @test area.bytes === bytes && area.lines == 7 && last(pieces_of(area)) == ""
     @test TextArea("a\n\nb").lines == 3 && TextArea("\r\n\r\n").lines == 3 && TextArea("\n\r").lines == 3
@@ -73,7 +73,7 @@ end
 
     # Edits keep up what is known of the text: whatever is replaced with
     # whatever, it is what going through the text again finds.
-    parts = ["a", " ", "\n", "\r", "\r\n", "é", "日本", " ", "\t", "\xe2\x80", "\xe2", "\xa8", "\xc2", "\x85",
+    parts = ["a", " ", "\n", "\r", "\r\n", "é", "日本", "\u2028", "\t", "\xe2\x80", "\xe2", "\xa8", "\xc2", "\x85",
              "x"^3000, "y "^2500, "é"^1500, "z"^5000, "w"^2047 * " ", "q"^2049, "\xbf"^4100, "日"^1400]
     for seed in 1:40
         rng = Random.Xoshiro(seed)
