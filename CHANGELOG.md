@@ -17,6 +17,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   depths of a pass are now a texture too, which shaders look up afterwards like any other.
 - `FrontPane.pipeline_layout(window)`: the one pipeline layout of every `GPUPipeline` and of the interface,
   for pipelines made with Vulkan itself, which then have nothing to bind either.
+- `dragged(window, button)`: how far the scene was dragged with a mouse button other than the left one,
+  such as `Buttons.mouse_right` to pan. Widgets under the mouse react as usual meanwhile; only a drag with
+  the left button, which is what they are used with, keeps them from it.
 - `open_window(; device_formats)`: uses of formats beyond those every window has, as pairs such as
   `VK_FORMAT_D32_SFLOAT => VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT`. Only a graphics device that has
   them is used. `configure_device` can return `formats` too.

@@ -160,6 +160,9 @@ function _with(set::ButtonSet, value::UInt8, pressed::Bool)
     return _button_set(bits)
 end
 
+# The buttons that are in both sets.
+_both(a::ButtonSet, b::ButtonSet) = _button_set(map(&, a.bits, b.bits))
+
 _has(set::ButtonSet, value::UInt8) = (set.bits[(value >> 6) + 1] >> (value & 0x3f)) & 1 == 1
 
 Base.in(button::Button, set::ButtonSet) = button !== Buttons.none && _has(set, Integer(button))

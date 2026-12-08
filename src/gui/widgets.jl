@@ -411,12 +411,17 @@ function _region_at(regions::Vector{MouseTakingRegion}, point::Tuple{Float64,Flo
     return index === nothing ? nothing : regions[index]
 end
 
+# Whether the scene is being dragged with the left button, the one that
+# widgets are used with: they do not react to the mouse meanwhile. Dragging it
+# with another button leaves them as they are.
+_left_drags_scene(gui::Gui) = Buttons.mouse_left in gui.scene_drags
+
 # Whether the mouse is over the widget `id`: it is in the region under the
 # mouse, and no other widget is held, as the widget being held takes the
 # mouse wherever it goes.
 function _hovered(gui::Gui, id::ID)
     region = gui.hovered
-    return id != NO_ID && region !== nothing && region.id == id && !gui.scene_drag &&
+    return id != NO_ID && region !== nothing && region.id == id && !_left_drags_scene(gui) &&
            (gui.active == NO_ID || gui.active == id)
 end
 
@@ -427,6 +432,16 @@ function _wheel_owner_at(window::Window, point::Tuple{Float64,Float64})
     regions = window.drawing ? gui.mouse_taking_regions_before : gui.mouse_taking_regions
     region = _region_at(regions, point)
     return region === nothing ? NO_ID : region.wheel_owner
+end
+
+# `drags`, how far each mouse button dragged the scene, after the mouse moved
+# by `moved` with the buttons in `dragging` dragging it.
+function _add_to_drags(drags::NTuple{_MOUSE_BUTTON_COUNT,Tuple{Float64,Float64}}, dragging::ButtonSet,
+                       moved::Tuple{Float64,Float64})
+    return ntuple(_MOUSE_BUTTON_COUNT) do index
+        value = (_FIRST_MOUSE_BUTTON + index - 1) % UInt8       # of the button, see `_with`
+        _has(dragging, value) ? drags[index] .+ moved : drags[index]
+    end
 end
 
 function _begin_gui_frame!(window::Window)
@@ -461,26 +476,32 @@ function _begin_gui_frame!(window::Window)
 
     _fold_left_button!(window)
 
-    # Dragging the scene, through the frame's events in order: from a press of
-    # the left button that is not on the interface to its release.
-    drag = (0.0, 0.0)
+    # Dragging the scene, through the frame's events in order: with each mouse
+    # button, from a press of it that is not on the interface to its release.
+    # The other buttons are not the application's while a widget is held (see
+    # `_mouse_for_application`), so a press of one then drags nothing.
+    drags = ntuple(_ -> (0.0, 0.0), _MOUSE_BUTTON_COUNT)
+    dragging = gui.scene_drags
     previous = window.frame_start_mouse
     for event in window.frame_events
         tag = event.tag
         if event.locked
-            gui.scene_drag = false          # a locked mouse moves by `locked_motion`
-        elseif tag === EventTags.button && event.button === Buttons.mouse_left
-            gui.scene_drag = event.pressed && !_on_interface(window, event.mouse)
-        elseif tag === EventTags.motion && gui.scene_drag
-            if !(Buttons.mouse_left in event.buttons)
-                gui.scene_drag = false                  # its release was not seen
-            elseif all(isfinite, (event.mouse..., previous...))
-                drag = drag .+ (event.mouse .- previous)
+            dragging = ButtonSet()          # a locked mouse moves by `locked_motion`
+        elseif tag === EventTags.button && Int(event.button) >= _FIRST_MOUSE_BUTTON
+            button = event.button
+            starts = event.pressed && !_on_interface(window, event.mouse) &&
+                     (button === Buttons.mouse_left || !gui.mouse_held_by_widget)
+            dragging = _with(dragging, Integer(button), starts)
+        elseif tag === EventTags.motion && !isempty(dragging)
+            dragging = _both(dragging, event.buttons)       # a button no longer held: its release was not seen
+            moved = event.mouse .- previous
+            if all(isfinite, moved)                         # not if the mouse was outside the window
+                drags = _add_to_drags(drags, dragging, moved)
             end
         end
         previous = event.mouse
     end
-    gui.drag = drag
+    gui.scene_drags, gui.drags = dragging, drags
 
     empty!(gui.focusable_before)
     append!(gui.focusable_before, gui.focusable)
@@ -573,7 +594,7 @@ function _end_gui_frame!(window::Window)
     # What the mouse is over, until the next frame works it out again where
     # the mouse is then (see `hovered`).
     gui.hovered = _region_at(gui.mouse_taking_regions, gui.mouse)
-    gui.wants_mouse = !gui.scene_drag && (gui.active != NO_ID || gui.hovered !== nothing)
+    gui.wants_mouse = !_left_drags_scene(gui) && (gui.active != NO_ID || gui.hovered !== nothing)
     gui.wants_keyboard = gui.focus != NO_ID || gui.popup != NO_ID
     return
 end
@@ -1456,22 +1477,35 @@ function scrolled(window::Window)
 end
 
 """
-    dragged(window) -> (dx, dy)
+    dragged(window, button = Buttons.mouse_left) -> (dx, dy)
 
 How far, in pixels, the mouse moved in this frame's input while the user was
-dragging with the left button something other than the interface, such as a 3D
-scene: from a press that did not land on the interface to its release.
-`(0, 0)` otherwise, including while a slider is dragged. Call it between
-[`begin_drawing!`](@ref) and [`end_drawing!`](@ref).
+dragging with `button`, a mouse button, something other than the interface,
+such as a 3D scene: from a press of it that did not land on the interface to
+its release. `(0, 0)` otherwise, including while a slider is dragged. Call it
+between [`begin_drawing!`](@ref) and [`end_drawing!`](@ref).
+
+Each button is followed on its own, so with two held from presses on the
+scene, both answer with the same motion. A press of a button other than the
+left one while a widget is held drags nothing, as it is not the application's
+(see [`pressed`](@ref)).
+
+While the scene is dragged with the left button, the widgets that the mouse
+goes over do not react to it, and [`wants_mouse`](@ref) is `false`. The other
+buttons do nothing to widgets, which go on as usual while one drags the scene.
 
 ```julia
 dx, dy = dragged(window)
 view.yaw += 0.01 * dx
+view.center = view.center .+ dragged(window, Buttons.mouse_right)
 ```
 """
-function dragged(window::Window)
+function dragged(window::Window, button::Button = Buttons.mouse_left)
     _check_drawing(window)
-    return window.gui.drag
+    index = Int(button) - _FIRST_MOUSE_BUTTON + 1
+    index >= 1 || throw(ArgumentError(
+        "`dragged` takes a mouse button, such as `Buttons.mouse_right`, not $(Symbol(button))"))
+    return window.gui.drags[index]
 end
 
 """

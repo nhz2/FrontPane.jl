@@ -1575,6 +1575,19 @@ end
     release!(window)
     frame()
     @test hovered(window, ID(1))
+    # Dragging it with another button leaves the widgets as they are: it is
+    # the left one that they are used with.
+    feed_mouse_position!(window, 300, 250)
+    feed_button!(window, Buttons.mouse_right, true)
+    frame()
+    feed_mouse_position!(window, 70, 35)
+    @test frame(() -> (dragged(window, Buttons.mouse_right), hovered(window, ID(1)))) == ((-230, -215), true)
+    @test wants_mouse(window)
+    click!(window, 70, 35)
+    feed_mouse_position!(window, 75, 35)
+    @test frame(() -> dragged(window, Buttons.mouse_right)) == (5, 0) && results[:button]
+    feed_button!(window, Buttons.mouse_right, false)
+    frame()
     # While a widget is held, the other buttons and the wheel are not the
     # application's, wherever the mouse is.
     press!(window, 70, 75)
@@ -1584,7 +1597,14 @@ end
     feed_button!(window, Buttons.mouse_right, false)
     feed_scroll!(window, 0, 2)
     @test frame(() -> (pressed(window, Buttons.mouse_right), scrolled(window))) == (false, (0, 0))
+    # Nor does one of them drag the scene from a press made then.
+    feed_button!(window, Buttons.mouse_right, true)
+    feed_mouse_position!(window, 310, 250)
+    @test frame(() -> dragged(window, Buttons.mouse_right)) == (0, 0)
     release!(window)
+    feed_mouse_position!(window, 320, 250)
+    @test frame(() -> dragged(window, Buttons.mouse_right)) == (0, 0)
+    feed_button!(window, Buttons.mouse_right, false)
     frame()
     # A slider let go and taken again in one frame: the edit let go is done,
     # and another has begun.
@@ -2017,6 +2037,31 @@ end
     feed_mouse_position!(window, 140, 50)
     @test frame(() -> dragged(window)) == (0, 0)
     release!(window)
+    # The other mouse buttons drag too, each from its own press to its release.
+    right, middle = Buttons.mouse_right, Buttons.mouse_middle
+    drags() = (dragged(window), dragged(window, right), dragged(window, middle))
+    feed_mouse_position!(window, 150, 50)
+    feed_button!(window, right, true)
+    feed_mouse_position!(window, 155, 52)
+    @test frame(drags) == ((0, 0), (5, 2), (0, 0))
+    press!(window, 160, 52)                                  # the left one as well: both drag
+    feed_mouse_position!(window, 160, 60)
+    @test frame(drags) == ((0, 8), (5, 8), (0, 0))
+    feed_button!(window, right, false)
+    feed_mouse_position!(window, 30, 60)                     # over the interface
+    @test frame(drags) == ((-130, 0), (0, 0), (0, 0))
+    release!(window)
+    # A press of one on the interface drags nothing, wherever the mouse goes then.
+    feed_mouse_position!(window, 50, 80)
+    feed_button!(window, middle, true)
+    frame(() -> nothing)
+    feed_mouse_position!(window, 150, 80)
+    @test frame(drags) == ((0, 0), (0, 0), (0, 0))
+    feed_button!(window, middle, false)
+    @test frame(() -> dragged(window, Buttons.mouse_left)) == (0, 0)
+    # Only mouse buttons drag.
+    frame(() -> @test_throws ArgumentError dragged(window, Buttons.key_a))
+    frame(() -> @test_throws ArgumentError dragged(window, Buttons.none))
 
     # The mouse at the start of a frame is where the last frame's events left it.
     feed_mouse_position!(window, 10, 10)

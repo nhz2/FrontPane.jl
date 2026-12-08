@@ -781,6 +781,7 @@ pressed(window, Buttons.key_space) && (paused = !paused)   # keys and mouse butt
 shortcut_pressed(window, Buttons.key_s; command = true) && save(scene)   # Ctrl+S, Cmd+S on macOS
 _, dy = scrolled(window)                                   # not over a scroll area or text area
 dx, _ = dragged(window)                                    # from a press not on the interface
+pan = pan .+ dragged(window, Buttons.mouse_right)          # with another mouse button
 distance *= 0.9^dy
 yaw += 0.01dx
 ```

@@ -191,10 +191,11 @@ Base.@kwdef mutable struct Gui
     application_presses::ButtonSet = ButtonSet()   # the buttons that went down for it
     const application_key_presses::Vector{Tuple{Button,ButtonSet}} = Tuple{Button,ButtonSet}[]  # ... keys, with the buttons held
 
-    # Dragging the scene: from a press of the left button that is not on the
-    # interface to its release.
-    scene_drag::Bool = false
-    drag::Tuple{Float64,Float64} = (0, 0)   # how far it was dragged in this frame's events
+    # Dragging the scene, with each mouse button: from a press of it that is
+    # not on the interface to its release.
+    scene_drags::ButtonSet = ButtonSet()    # the buttons it is being dragged with
+    # How far each dragged it in this frame's events, the left button first.
+    drags::NTuple{_MOUSE_BUTTON_COUNT,Tuple{Float64,Float64}} = ntuple(_ -> (0.0, 0.0), _MOUSE_BUTTON_COUNT)
 
     # Widgets are known by the `ID` they are given.
     const drawn::Set{ID} = Set{ID}()    # the ids used so far in this frame
