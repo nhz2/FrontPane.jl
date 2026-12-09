@@ -5,10 +5,12 @@
 # - KosmicKrisp, Mesa's driver for Apple GPUs, on macOS, which has none of its
 #   own. It is built for Apple silicon only, and needs macOS 26 or later.
 #
-# Both are artifacts of this package (see Artifacts.toml): the archives that
-# the Lavapipe_headless_jll and KosmicKrisp_jll packages are built from, used
-# here without those packages. The headless build of Lavapipe links against no
-# window-system libraries.
+# Lavapipe comes from the Lavapipe_headless_jll package, whose build links
+# against no window-system libraries. That package loads it, and the libraries
+# it links against, when FrontPane is loaded; it is not called until it is
+# needed. KosmicKrisp is an artifact of this package (see Artifacts.toml): the
+# archive that the KosmicKrisp_jll package is built from, used here without
+# that package.
 #
 # No Vulkan loader comes with FrontPane. Where one of these drivers is all an
 # instance needs, it is called directly, without a loader: its own
@@ -25,28 +27,22 @@
 # The validation layer comes with FrontPane too, and is put over a driver or
 # over the system's loader without a loader's help: see layers.jl.
 
-# The libraries Lavapipe and KosmicKrisp link against have to be loaded before they are.
+using Lavapipe_headless_jll: Lavapipe_headless_jll
+# The libraries KosmicKrisp and the validation layer link against have to be
+# loaded before they are.
 using Zlib_jll: Zlib_jll
-using Zstd_jll: Zstd_jll
 using CompilerSupportLibraries_jll: CompilerSupportLibraries_jll
-@static if X11_OR_WAYLAND
-    using libdrm_jll: libdrm_jll
-end
 
 # Which artifacts are for this kind of machine is worked out when the package
 # is precompiled; where they are is looked up when they are needed, since that
 # differs from one machine to the next.
-const LAVAPIPE_ARTIFACT, KOSMICKRISP_ARTIFACT, VALIDATION_LAYER_ARTIFACT =
+const KOSMICKRISP_ARTIFACT, VALIDATION_LAYER_ARTIFACT =
     let toml = joinpath(dirname(@__DIR__), "Artifacts.toml")
         include_dependency(toml)
-        (Artifacts.artifact_hash("Lavapipe", toml),
-         Sys.isapple() ? Artifacts.artifact_hash("KosmicKrisp", toml) : nothing,
+        (Sys.isapple() ? Artifacts.artifact_hash("KosmicKrisp", toml) : nothing,
          Artifacts.artifact_hash("Vulkan_ValidationLayers", toml))
     end
 
-const LAVAPIPE_LIBRARY = Sys.iswindows() ? joinpath("bin", "vulkan_lvp.dll") :
-                         Sys.isapple() ? joinpath("lib", "libvulkan_lvp.dylib") :
-                         joinpath("lib", "libvulkan_lvp.so")
 const KOSMICKRISP_LIBRARY = joinpath("lib", "libvulkan_kosmickrisp.dylib")
 
 const DRIVER_LOCK = ReentrantLock()
@@ -70,16 +66,6 @@ function __init__()
     return
 end
 
-# Binary packages of the newer kind only load their library when it is first
-# used. Lavapipe uses these libraries without telling Julia, so load them now.
-function _load_lavapipe_dependencies()
-    @static isdefined(Zlib_jll, :eager_mode) && Zlib_jll.eager_mode()
-    @static isdefined(Zstd_jll, :eager_mode) && Zstd_jll.eager_mode()
-    @static isdefined(CompilerSupportLibraries_jll, :eager_mode) &&
-        CompilerSupportLibraries_jll.eager_mode()
-    return
-end
-
 # Load a driver from its artifact and return its entry point; a null pointer
 # if this machine has no build of it, it is not installed, or it does not load
 # here (KosmicKrisp on a macOS older than 26).
@@ -95,8 +81,12 @@ end
 function _lavapipe_entry()
     @lock DRIVER_LOCK begin
         if LAVAPIPE_ENTRY[] == C_NULL
-            _load_lavapipe_dependencies()
-            entry = _load_driver(LAVAPIPE_ARTIFACT, LAVAPIPE_LIBRARY)
+            # Lavapipe_headless_jll has no build for some machines, FreeBSD
+            # among them.
+            entry = Lavapipe_headless_jll.is_available() ?
+                something(Libdl.dlsym(Lavapipe_headless_jll.libvulkan_lvp_handle,
+                                      :vk_icdGetInstanceProcAddr; throw_error = false), C_NULL) :
+                C_NULL
             LAVAPIPE_ENTRY[] = entry == C_NULL ? C_NULL : _negotiate(entry)
         end
         return LAVAPIPE_ENTRY[]
