@@ -17,8 +17,9 @@ can be assigned.
   as close as the font has them, which is close for reading, as in a
   terminal; 1.2 unless it is assigned, which is about what editors have.
 - Colors: `panel` (for backgrounds you draw behind groups of widgets),
-  `widget`, `hover`, `accent`, `selection` (behind selected text), `field`,
-  `border`, `text`, `dim_text`. A widget given `enabled = false` draws its
+  `widget`, `hover`, `accent`, `accent_hover` (in place of `accent` under the
+  mouse, as on a checked checkbox), `selection` (behind selected text),
+  `field`, `border`, `text`, `dim_text`. A widget given `enabled = false` draws its
   text in `dim_text`, and `disabled` where it would use `accent`.
 """
 Base.@kwdef mutable struct Style
@@ -30,6 +31,7 @@ Base.@kwdef mutable struct Style
     widget::RGBA{Float32} = RGBA{Float32}(0.22, 0.24, 0.29, 1)
     hover::RGBA{Float32} = RGBA{Float32}(0.29, 0.32, 0.39, 1)
     accent::RGBA{Float32} = RGBA{Float32}(0.20, 0.44, 0.82, 1)
+    accent_hover::RGBA{Float32} = RGBA{Float32}(0.29, 0.53, 0.90, 1)
     selection::RGBA{Float32} = RGBA{Float32}(0.20, 0.44, 0.82, 0.55)
     field::RGBA{Float32} = RGBA{Float32}(0.06, 0.07, 0.09, 1)
     border::RGBA{Float32} = RGBA{Float32}(0.36, 0.39, 0.46, 1)

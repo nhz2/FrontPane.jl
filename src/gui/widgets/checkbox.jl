@@ -39,7 +39,9 @@ function checkbox!(window::Window, id::ID, rect::Rect, label::String, checked::B
     # A whole number of pixels, whatever the rectangle is.
     side = floor(min(rect.height, rect.width, font_px(window) * 1.25))
     box = PixelRect(rect.x, rect.y + round((rect.height - side) / 2), side, side)
-    fill = checked ? (enabled ? style.accent : style.disabled) : held || hovered ? style.hover : style.widget
+    # Lighter under the mouse, checked or not, for a click changes it either way.
+    fill = checked ? (!enabled ? style.disabled : held || hovered ? style.accent_hover : style.accent) :
+           held || hovered ? style.hover : style.widget
     text = enabled ? style.text : style.dim_text
     # Two calls rather than `outline = checked ? nothing : style.border`, whose
     # keywords would have a type the compiler could not tell ahead of time.

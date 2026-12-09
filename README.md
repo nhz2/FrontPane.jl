@@ -628,8 +628,8 @@ everywhere except in your own shaders:
 
 **The interface's look** is a `Style` of `Colors.jl` colors, assignable at
 any time: `window.gui.style.accent = colorant"orange"`. Its fields are
-`panel`, `widget`, `hover`, `accent`, `selection`, `field`, `border`, `text`
-and `dim_text`.
+`panel`, `widget`, `hover`, `accent`, `accent_hover`, `selection`, `field`,
+`border`, `text` and `dim_text`.
 
 ## 🎚️ Render passes
 
