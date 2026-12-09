@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- `Style` color `accent_hover`: a checked checkbox is drawn in it, in place of `accent`, while the mouse is
+  over it, so that it shows a click would uncheck it as an unchecked one shows a click would check it.
 - `scrollbar` keyword of `text_area!` and `selectable_text!`: `:auto` (the default) for scroll bars only
   while there is something to scroll, `:always`, or `:never`.
 - `overscroll` keyword of `text_area!` and `selectable_text!`: with `overscroll = true` the wheel and the

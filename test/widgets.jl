@@ -363,6 +363,23 @@ end
     close(window)
 end
 
+@testset "a checkbox under the mouse looks so, checked or not" begin
+    window = headless(size = (240, 100))
+    style = window.gui.style
+    checked = Ref(false)
+    box_color() = (gui_frame(() -> checkbox!(window, ID(1), placed(window, 20, 20, 150, 26), "Check", checked[]), window);
+                   screenshot(window)[27, 23])
+    feed_mouse_position!(window, 200, 80)       # away from it
+    @test close_to(box_color(), style.widget)
+    checked[] = true
+    @test close_to(box_color(), style.accent)
+    feed_mouse_position!(window, 150, 33)       # over its label
+    @test close_to(box_color(), style.accent_hover)
+    checked[] = false
+    @test close_to(box_color(), style.hover)
+    close(window)
+end
+
 @testset "slider" begin
     window = headless(size = (240, 200))
     rect = placed(window, 20, 20, 100, 26)
