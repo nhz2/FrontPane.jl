@@ -1637,7 +1637,7 @@ function _append_rgba!(bytes::Vector{UInt8}, image::Matrix{RGBA{N0f8}})
 end
 
 # The vertex color that draws a texture as it is, at `opacity`: white.
-_opacity(opacity::Real) = _rgba8(RGBA{Float32}(1, 1, 1, opacity))
+_opacity(opacity::Real) = RGBA{N0f8}(1, 1, 1, _level(opacity))
 
 """
     draw_image!(window, image::AbstractMatrix{<:Colorant}, x, y; opacity = 1)

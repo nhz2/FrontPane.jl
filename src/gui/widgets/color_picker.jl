@@ -9,12 +9,6 @@ const _PICKER_ORIGINAL = ID(4, 0, 0, _POPUP)    # the color it had when opened, 
 const _PICKER_COVER = ID(5, 0, 0, _POPUP)       # the drop target that keeps drops from what is under it
 const _PICKER_ALPHA = ID(6, 0, 0, _POPUP)       # the bar for alpha
 
-# A number from 0 to 1 as one of the 256 levels of a channel, the nearest.
-# Written out rather than with `convert`, whose error for a number out of
-# range prints a type, which cannot be compiled ahead of time
-# (`juliac --trim`).
-_level(x::Real) = (x = Float32(x); reinterpret(N0f8, isnan(x) ? 0x00 : round(UInt8, 255 * clamp(x, 0.0f0, 1.0f0))))
-
 _with_alpha(color::RGBA{N0f8}, alpha::Real) = RGBA{N0f8}(color.r, color.g, color.b, _level(alpha))
 _opaque(color::RGBA{N0f8}) = RGB{Float32}(color.r, color.g, color.b)
 

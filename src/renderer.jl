@@ -2041,14 +2041,18 @@ end
 _srgb_to_linear(c::Float32) = c <= 0.04045f0 ? c / 12.92f0 : ((c + 0.055f0) / 1.055f0)^2.4f0
 _linear_to_srgb(c::Float32) = c <= 0.0031308f0 ? 12.92f0 * c : 1.055f0 * c^(1 / 2.4f0) - 0.055f0
 
+# A number from 0 to 1 as the nearest of the 256 levels of a channel: clamped
+# to 0 to 1, NaN taken as 0, rounded half to even as Colors.jl rounds. Written
+# out rather than with `convert`, whose error for a number out of range
+# prints a type, which cannot be compiled ahead of time (`juliac --trim`).
+_level(x::Real) = (x = Float32(x); reinterpret(N0f8, isnan(x) ? 0x00 : round(UInt8, 255 * clamp(x, 0.0f0, 1.0f0))))
+
 # A color as a `Vertex`, the `Style` and a color picker hold it: 8-bit sRGB,
-# straight alpha. Channels are clamped to 0 to 1, and NaN is taken as 0.
+# straight alpha, each channel a `_level`.
 _rgba8(color::RGBA{N0f8}) = color
 function _rgba8(color::Colorant)
     c = convert(RGBA{Float32}, color)
-    # Rounded as Colors.jl rounds, half to even.
-    byte(x) = reinterpret(N0f8, isnan(x) ? 0x00 : round(UInt8, 255 * clamp(x, 0.0f0, 1.0f0)))
-    return RGBA{N0f8}(byte(c.r), byte(c.g), byte(c.b), byte(c.alpha))
+    return RGBA{N0f8}(_level(c.r), _level(c.g), _level(c.b), _level(c.alpha))
 end
 
 # A color in linear light, with its alpha multiplied in, as a clear value
