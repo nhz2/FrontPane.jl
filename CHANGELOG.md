@@ -33,14 +33,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - `open_window(; device_formats)`: uses of formats beyond those every window has, as pairs such as
   `VK_FORMAT_D32_SFLOAT => VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT`. Only a graphics device that has
   them is used. `configure_device` can return `formats` too.
-- Color glyphs of fonts, such as emoji: those made of layers in the colors of a palette ('COLR' version 0
-  and 'CPAL' tables), which are blended as FreeType blends them, and PNG images ('CBLC' and 'CBDT' tables,
-  as in Noto Color Emoji), of the size HarfBuzz would choose, scaled to the size of the text. Their boxes
-  are known before they are rendered, as those of other glyphs are. `FrontPane.layout_text` tells `place`
-  which glyphs are in color, and
-  `FrontPane.render_color_glyphs!` renders them, as premultiplied RGBA, into `FrontPane.ColorGlyphBitmaps`.
-  `draw_text!` does not draw them yet, but leaves them their room. A glyph with a layer in the color of the
-  text is not drawn in color, but as its own outline.
+- Color glyphs of fonts, such as emoji, which `draw_text!` draws in their own colors, at the opacity of
+  the text's color: those made of layers in the colors of a palette ('COLR' version 0 and 'CPAL' tables),
+  blended in linear light, and PNG images ('CBLC' and 'CBDT' tables, as in Noto Color Emoji), of the size
+  HarfBuzz would choose, scaled to the size of the text in linear light. Their boxes are known before they
+  are rendered, as those of other glyphs are. `FrontPane.layout_text` tells `place` which glyphs are in
+  color, and `FrontPane.render_glyphs!` renders them, as it renders plain ones. A glyph with a layer in the
+  color of the text is not drawn in color, but as its own outline.
 - Emoji that are sequences of characters, such as flags, keycaps, skin tones and those joined by zero-width
   joiners, are drawn as the one glyph a face has for the sequence, from the face's 'GSUB' ligatures, as
   HarfBuzz matches them, and are one character to the caret. U+FE0F after a character asks for it in color,
@@ -55,7 +54,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Changed
 
 - `FrontPane.layout_text` calls `place(face, glyph, color, x, y, width, height)`, with whether the glyph is
-  in color, and `FrontPane.render_glyphs!` refuses color glyphs.
+  in color.
+- The window's atlas holds colors: `RGBA{N0f8}` with alpha multiplied in, in linear light, then
+  sRGB-encoded, as a `VK_FORMAT_R8G8B8A8_SRGB` texture holds them. `add_to_atlas!` takes such an image,
+  not a grayscale one: a white image with alpha is a mask in the vertex color, as a grayscale one was.
+  `FrontPane.render_glyphs!` renders into `FrontPane.GlyphBitmaps` of such pixels, a plain glyph in white
+  with its coverage as alpha.
+- Only the rows of the atlas that have changed are uploaded, not all of it whenever a glyph is added.
+- A `Vertex`'s `color` is an `RGBA{N0f8}`, 8-bit sRGB with straight alpha, not an `RGBA{Float32}`: a vertex is
+  20 bytes, not 32, and the vertex shader decodes the color. `Vertex` still takes any `Colors.jl` color; its
+  channels are clamped to 0 to 1 and rounded to 8 bits.
+- The colors of `Style` are `RGBA{N0f8}`, as a `Vertex`'s is, not `RGBA{Float32}`. Any `Colors.jl` color can still
+  be assigned to them; it is converted as `Vertex` converts it.
 - A face's glyph that has nothing to draw for a character other than a space is passed over for a later
   face that draws the character. The blank digits that emoji fonts have for keycaps no longer hide those of
   the faces after them, so that digits after an emoji are seen.

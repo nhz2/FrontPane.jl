@@ -310,7 +310,7 @@ end
 # caret if it has focus, and in that case, if it is `editable`, telling the
 # operating system where the caret is for text input.
 function _draw_line!(window::Window, inner::PixelRect, text::String, focused::Bool; editable::Bool,
-                     color::RGBA{Float32} = window.gui.style.text, align::Symbol = :left)
+                     color::RGBA{N0f8} = window.gui.style.text, align::Symbol = :left)
     gui = window.gui
     style = gui.style
     if !focused

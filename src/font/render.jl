@@ -13,9 +13,13 @@
 # them in black and white only.
 #
 # Color glyphs are rendered the same way: the outline of each layer of one
-# (see `_color_layers`) into the glyph's box, blended in its color as
-# FreeType blends them. Those that are PNG images are not FreeType's to read:
+# (see `_color_layers`) into the glyph's box, blended over the layers below
+# it in linear light. Those that are PNG images are not FreeType's to read:
 # see bitmaps.jl.
+#
+# Every bitmap is made of texels as `GlyphBitmaps` has them: colors with
+# their alpha multiplied in, in linear light, then sRGB-encoded. A plain
+# glyph is white, with its coverage as alpha.
 
 _check_ft(code, what::String) = code == 0 || error("FreeType: $what failed (error $code)")
 
@@ -81,28 +85,87 @@ _scale_units(value::Integer, size_key::Int64, face::FontFace) =
     _nearest_pixels(value * size_key, Int64(face.units_per_em))
 
 # ---------------------------------------------------------------------------
+# Texels.
+
+# sRGB-encoded values of linear light from 0 to 1 in 65536 steps, which is
+# precise to a twentieth of a step of the encoding, even near black.
+const SRGB_ENCODED = UInt8[round(UInt8, 255 * _linear_to_srgb(Float32(x / 65535))) for x in 0:65535]
+
+# The linear light of each sRGB-encoded byte.
+const SRGB_DECODED = Float32[_srgb_to_linear(Float32(c / 255)) for c in 0:255]
+
+_encoded(x::Float32) = reinterpret(N0f8, @inbounds SRGB_ENCODED[unsafe_trunc(Int, clamp(x, 0.0f0, 1.0f0) * 65535.0f0 + 0.5f0) + 1])
+
+# The texel of a color in linear light with alpha multiplied in. No channel
+# of the color is more than the alpha, as rounded.
+function _texel(r::Float32, g::Float32, b::Float32, a::Float32)
+    alpha = unsafe_trunc(UInt8, clamp(a, 0.0f0, 1.0f0) * 255.0f0 + 0.5f0)
+    most = alpha / 255.0f0
+    return RGBA{N0f8}(_encoded(min(r, most)), _encoded(min(g, most)), _encoded(min(b, most)), reinterpret(N0f8, alpha))
+end
+
+# White, with `coverage` (0 to 255) as alpha: a texel of a plain glyph. Its
+# color is the first sRGB-encoded value not less than the coverage, rather
+# than the nearest, so that it is never less than its alpha: red text over
+# white keeps its red, `c + (1 - c)`, at 1, where the nearest would leave it
+# a step short at some coverages.
+function _coverage_texel_of(c::Int)
+    linear = Float32(c / 255)
+    code = findfirst(>=(linear), SRGB_DECODED) - 1
+    return RGBA{N0f8}(reinterpret.(N0f8, (UInt8(code), UInt8(code), UInt8(code), UInt8(c)))...)
+end
+const COVERAGE_TEXELS = [_coverage_texel_of(c) for c in 0:255]
+_coverage_texel(coverage::UInt8) = @inbounds COVERAGE_TEXELS[coverage + 1]
+
+# ---------------------------------------------------------------------------
 # Rendering.
 
-function Base.empty!(b::Union{GlyphBitmaps,ColorGlyphBitmaps})
+# Room that rendering a glyph needs, kept between glyphs.
+struct RenderScratch
+    coverage::Vector{UInt8}             # of an outline
+    colors::Vector{Float32}             # four a pixel: linear light, alpha multiplied in
+end
+RenderScratch() = RenderScratch(UInt8[], Float32[])
+
+function Base.empty!(b::GlyphBitmaps)
     foreach(empty!, (b.pixels, b.offsets, b.widths, b.heights))
     return b
 end
 
-function _push_bitmap!(out::Union{GlyphBitmaps,ColorGlyphBitmaps}, width, height)
-    push!(out.offsets, length(out.pixels) + 1)
-    push!(out.widths, width); push!(out.heights, height)
-    return
-end
-
-# Render `glyph`'s outline into its box at `size_key`, and add it to `out`.
-function _render_glyph!(out::GlyphBitmaps, library::FT.FT_Library, handle::FT.FT_Face,
+# Render `glyph` at `size_key` into its box, and add it to `out`. `library`
+# and `handle` are not used for an image, and can be null.
+function _render_glyph!(out::GlyphBitmaps, scratch::RenderScratch, library::FT.FT_Library, handle::FT.FT_Face,
                         face::FontFace, glyph::UInt32, size_key::Int64)
     left, top, width, height = _glyph_box(face, glyph, size_key)
-    _push_bitmap!(out, width, height)
+    push!(out.offsets, length(out.pixels) + 1)
+    push!(out.widths, width); push!(out.heights, height)
     width == 0 && return
+    count = width * height
     start = length(out.pixels)
-    resize!(out.pixels, start + width * height)
-    _render_outline!(out.pixels, start, library, handle, face, glyph, size_key, left, top, width, height)
+    resize!(out.pixels, start + count)
+    pixels, coverage = out.pixels, scratch.coverage
+    if !_is_color(face, glyph)
+        resize!(coverage, count)
+        _render_outline!(coverage, 0, library, handle, face, glyph, size_key, left, top, width, height)
+        for i in 1:count
+            @inbounds pixels[start + i] = _coverage_texel(coverage[i])
+        end
+        return
+    end
+    colors = scratch.colors
+    resize!(colors, 4count)
+    fill!(colors, 0.0f0)
+    image = _bitmap_of(face.bitmaps, glyph, size_key)
+    if image === nothing
+        _blend_layers!(colors, coverage, library, handle, face, glyph, size_key, left, top, width, height)
+    else
+        strike, b = image
+        _render_bitmap_glyph!(colors, face, strike, b, size_key, left, top, width, height)
+    end
+    for i in 1:count
+        k = 4(i - 1)
+        @inbounds pixels[start + i] = _texel(colors[k + 1], colors[k + 2], colors[k + 3], colors[k + 4])
+    end
     return
 end
 
@@ -134,40 +197,32 @@ function _render_outline!(pixels::Vector{UInt8}, start::Int, library::FT.FT_Libr
     return
 end
 
-# Render color glyph `glyph` at `size_key` into its box, and add it to `out`,
-# as premultiplied RGBA. `coverage` is room to render a layer in. `library`
-# and `handle` are not used for an image, and can be null.
-function _render_color_glyph!(out::ColorGlyphBitmaps, coverage::Vector{UInt8}, library::FT.FT_Library,
-                              handle::FT.FT_Face, face::FontFace, glyph::UInt32, size_key::Int64)
-    left, top, width, height = _glyph_box(face, glyph, size_key)
-    _push_bitmap!(out, width, height)
-    start = length(out.pixels)
-    resize!(out.pixels, start + 4 * width * height)
-    pixels = view(out.pixels, start + 1:start + 4 * width * height)
-    fill!(pixels, 0x00)
-    width == 0 && return
-    image = _bitmap_of(face.bitmaps, glyph, size_key)
-    if image !== nothing
-        strike, b = image
-        _render_bitmap_glyph!(pixels, face, strike, b, size_key, left, top, width, height)
-        return
-    end
-    # Each layer, bottom first, rendered into the glyph's box and blended
-    # over the layers before it with FreeType's arithmetic (see
-    # `tt_face_colr_blend_layer` in its ttcolr.c), in sRGB, premultiplied.
+# Blend the layers of color glyph `glyph` (see `_color_layers`) into `colors`,
+# four numbers a pixel of its box, which are all zero: each layer, bottom
+# first, rendered into the box, its color times its coverage over what is
+# below it, in linear light with alpha multiplied in, as the OpenType spec
+# has 'COLR' version 1 composite. `coverage` is room to render a layer in.
+function _blend_layers!(colors::Vector{Float32}, coverage::Vector{UInt8}, library::FT.FT_Library,
+                        handle::FT.FT_Face, face::FontFace, glyph::UInt32, size_key::Int64, left::Int, top::Int,
+                        width::Int, height::Int)
     resize!(coverage, width * height)
     for layer in face.color_layers[glyph]
         _render_outline!(coverage, 0, library, handle, face, layer.glyph, size_key, left, top, width, height)
-        red, green, blue, alpha = Int.(layer.color)
-        for i in 1:width * height
-            a = alpha * Int(coverage[i]) ÷ 255
-            a == 0 && continue
-            rest = 255 - a
-            to = 4(i - 1)
-            pixels[to + 1] = (Int(pixels[to + 1]) * rest ÷ 255 + red * a ÷ 255) % UInt8
-            pixels[to + 2] = (Int(pixels[to + 2]) * rest ÷ 255 + green * a ÷ 255) % UInt8
-            pixels[to + 3] = (Int(pixels[to + 3]) * rest ÷ 255 + blue * a ÷ 255) % UInt8
-            pixels[to + 4] = (Int(pixels[to + 4]) * rest ÷ 255 + a) % UInt8
+        red, green, blue, alpha = layer.color
+        r, g, b = SRGB_DECODED[red + 1], SRGB_DECODED[green + 1], SRGB_DECODED[blue + 1]
+        opacity = alpha / 255.0f0^2               # a byte of coverage to the layer's alpha
+        for i in eachindex(coverage)
+            c = @inbounds coverage[i]
+            c == 0x00 && continue
+            a = c * opacity
+            rest = 1.0f0 - a
+            k = 4(i - 1)
+            @inbounds begin
+                colors[k + 1] = colors[k + 1] * rest + r * a
+                colors[k + 2] = colors[k + 2] * rest + g * a
+                colors[k + 3] = colors[k + 3] * rest + b * a
+                colors[k + 4] = colors[k + 4] * rest + a
+            end
         end
     end
     return

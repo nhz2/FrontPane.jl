@@ -282,14 +282,17 @@ color, blended in linear light.
 | `draw_image!(window, image, x, y; opacity)` | A matrix of colors, one element per pixel, copied for this frame only. |
 | `draw_texture!(window, texture, rect; crop, opacity)` | A texture on the GPU, stretched over `rect`; see [Textures](#️-textures). |
 | `push_clip!(window, rect)` / `pop_clip!(window)` | Nested clip rectangles. |
-| `add_to_atlas!(window, image)` | Add a grayscale image to the window's atlas; returns its `PixelRect`. |
+| `add_to_atlas!(window, image)` | Add a small image to the window's atlas; returns its `PixelRect`. |
 
 **Which picture function?** `draw_image!` copies its image every frame, for
 pictures that change. A picture that stays the same is cheaper as a
 `GPUTexture`, made once and drawn with `draw_texture!`. `add_to_atlas!` is
-for one-channel masks such as icons: it adds the image to the window's
-grayscale **atlas**, which holds the glyphs too; use the rectangle it returns
-as the `u, v` texel coordinates of `draw_tri!` vertices, whose color it masks.
+for small images such as icons: it adds the image to the window's **atlas**,
+which holds the glyphs too, so they are drawn together; use the rectangle it
+returns as the `u, v` texel coordinates of `draw_tri!` vertices, whose color
+multiplies it. Its colors have their alpha multiplied in, in linear light,
+and are then sRGB-encoded (see [Colors](#-colors)); a white image with alpha
+is a mask in the vertex color.
 
 ### 🔤 Text and fonts
 
@@ -605,8 +608,8 @@ first.
 
 ## 🎨 Colors
 
-Colors come in two encodings, and FrontPane converts between them for you
-everywhere except in your own shaders:
+Colors come in three encodings. FrontPane converts between them for you
+everywhere except in your own shaders and in images for the atlas:
 
 - **sRGB-encoded, straight alpha** (alpha not multiplied in): what
   `Colors.jl` colors, color pickers, PNG files and hex codes hold. Steps in
@@ -614,20 +617,43 @@ everywhere except in your own shaders:
 - **Linear light, alpha multiplied in**: what shaders compute with. Light
   adds up and mixes correctly only here, so lighting, blending, filtering
   and mipmaps all work in it.
+- **Alpha multiplied in, in linear light, then sRGB-encoded**: how 8-bit
+  textures of colors store them: the window's atlas, with its glyphs and
+  the images of `add_to_atlas!`, and a `GPUTexture` of colors. An sRGB
+  texture format (`VK_FORMAT_R8G8B8A8_SRGB`) decodes the color channels and
+  leaves alpha as it is, so a shader reads the second encoding, and filtering
+  mixes texels correctly. Stored so, the dark colors that translucent edges
+  have keep the 8-bit precision that sRGB gives them.
+
+The third is not what Cairo, FreeType and most image libraries call
+premultiplied: they multiply alpha into the sRGB-encoded values. Half
+transparent pure red is, in each:
+
+| Encoding | Half-transparent red |
+|---|---|
+| sRGB, straight alpha | `RGBA(1, 0, 0, 0.5)` |
+| Linear light, alpha multiplied in | `(0.5, 0, 0, 0.5)` |
+| Linear light, alpha multiplied in, then sRGB-encoded | `RGBA{N0f8}(0.737, 0, 0, 0.5)` |
+| Cairo's: sRGB, then alpha multiplied in | `(0.5, 0, 0, 0.5)` |
+
+An opaque color is the same in all of them but the second, and transparent
+black is zeros in all four.
 
 | Where the color is | What it is |
 |---|---|
-| `draw_rect!`, `draw_text!`, `Vertex`, `window.background`, `window.gui.style`, `color_picker!`'s `color` | Any `Colors.jl` color, sRGB, straight alpha; FrontPane converts it |
+| `draw_rect!`, `draw_text!`, `Vertex`, `window.background`, `color_picker!`'s `color` | Any `Colors.jl` color, sRGB, straight alpha; FrontPane converts it |
 | `draw_image!(window, image, x, y)` | A matrix of any `Colors.jl` colors, sRGB, straight alpha |
-| What `color_picker!` returns, `screenshot(window)` | `RGBA{N0f8}`: sRGB, 8 bits a channel, straight alpha |
-| `GPUTexture(window, image)` of colors | Stored as sRGB; a shader reads linear light, alpha multiplied in |
+| What `color_picker!` returns, `screenshot(window)`, a `Vertex`'s `color`, the colors of `window.gui.style` | `RGBA{N0f8}`: sRGB, 8 bits a channel, straight alpha |
+| `add_to_atlas!(window, image)` | `RGBA{N0f8}`: linear light, alpha multiplied in, then sRGB-encoded |
+| The atlas, `FrontPane.GlyphBitmaps` | The same |
+| `GPUTexture(window, image)` of colors | Converted from sRGB, straight alpha (Cairo's with `premultiplied = true`) to the same; a shader reads linear light, alpha multiplied in |
 | `GPUTexture(window, data)` of numbers, or colors with `srgb = false` | The numbers as they are |
 | What a fragment shader writes; a texture that is drawn to; `FrontPane.clear_value(r, g, b, a)` | Linear light, alpha multiplied in |
 | Numbers you pass in push constants or buffers | Whatever you send: convert them |
 
-
-**The interface's look** is a `Style` of `Colors.jl` colors, assignable at
-any time: `window.gui.style.accent = colorant"orange"`. Its fields are
+**The interface's look** is a `Style` of `RGBA{N0f8}` colors, the type a
+`Vertex` holds, assignable at any time with any `Colors.jl` color, which is
+converted: `window.gui.style.accent = colorant"orange"`. Its fields are
 `panel`, `widget`, `hover`, `accent`, `accent_hover`, `selection`, `field`,
 `border`, `text` and `dim_text`.
 

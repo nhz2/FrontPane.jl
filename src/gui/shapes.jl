@@ -9,9 +9,9 @@ function _disc(atlas::GlyphAtlas, radius::Int)
         for row in 1:side, column in 1:side
             distance = hypot(column - 0.5 - radius, row - 0.5 - radius)
             coverage = clamp(radius - distance + 0.5, 0.0, 1.0)
-            atlas.pixels[y0 + row, x0 + column] = round(UInt8, 255 * coverage)
+            atlas.pixels[x0 + column, y0 + row] = _coverage_texel(round(UInt8, 255 * coverage))
         end
-        atlas.version += 1
+        _filled!(atlas, x0, y0, side)
         Glyph(x0, y0, side, side)
     end
 end
@@ -33,14 +33,14 @@ function _check_mark(atlas::GlyphAtlas, side::Int)
         for row in 1:side, column in 1:side
             p = (column - 0.5, row - 0.5)
             coverage = clamp(half - min(distance(p, a, b), distance(p, b, c)) + 0.5, 0.0, 1.0)
-            atlas.pixels[y0 + row, x0 + column] = round(UInt8, 255 * coverage)
+            atlas.pixels[x0 + column, y0 + row] = _coverage_texel(round(UInt8, 255 * coverage))
         end
-        atlas.version += 1
+        _filled!(atlas, x0, y0, side)
         Glyph(x0, y0, side, side)
     end
 end
 
-function _quad!(out::Vector{Vertex}, x0, y0, x1, y1, u0, v0, u1, v1, color::RGBA{Float32})
+function _quad!(out::Vector{Vertex}, x0, y0, x1, y1, u0, v0, u1, v1, color::RGBA{N0f8})
     a, b = Vertex(x0, y0, u0, v0, color), Vertex(x1, y0, u1, v0, color)
     c, d = Vertex(x1, y1, u1, v1, color), Vertex(x0, y1, u0, v1, color)
     push!(out, a, b, c, a, c, d)
@@ -52,7 +52,7 @@ const ROUNDED_RECT_VERTICES = 42
 # Append the triangles of a rounded rectangle: always the same number of
 # vertices, so that one can be overwritten by another later.
 function _rounded_rect!(out::Vector{Vertex}, atlas::GlyphAtlas, rect::PixelRect, radius::Real,
-                        color::RGBA{Float32})
+                        color::RGBA{N0f8})
     x0, y0 = round(rect.x), round(rect.y)
     x1, y1 = round(rect.x + rect.width), round(rect.y + rect.height)
     x1, y1 = max(x0, x1), max(y0, y1)
@@ -64,7 +64,7 @@ function _rounded_rect!(out::Vector{Vertex}, atlas::GlyphAtlas, rect::PixelRect,
     else
         0.0f0, 0.0f0
     end
-    # With no radius the corners are empty and sample the atlas's full coverage.
+    # With no radius the corners are empty and sample the atlas's opaque white.
     corner(ax, ay, bx, by, du, dv) = r > 0 ?
         _quad!(out, ax, ay, bx, by, u + du, v + dv, u + du + r, v + dv + r, color) :
         _quad!(out, ax, ay, bx, by, 0, 0, 0, 0, color)
@@ -87,7 +87,7 @@ of rounded corners are smooth. The rectangle is placed on whole pixels.
 function draw_rect!(window::Window, rect::PixelRect, color::Colorant; radius::Real = 0)
     _check_drawing(window)
     shape = empty!(window.gui.shape)
-    _rounded_rect!(shape, window.gui.atlas, rect, radius, convert(RGBA{Float32}, color))
+    _rounded_rect!(shape, window.gui.atlas, rect, radius, _rgba8(color))
     draw_tri!(window, shape)
     return
 end

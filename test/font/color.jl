@@ -1,6 +1,6 @@
 # Color glyphs ('COLR' version 0), with Mozilla's Twemoji.
 
-using FrontPane: ColorGlyphBitmaps, render_color_glyphs!, GlyphBitmaps, render_glyphs!
+using FrontPane: GlyphBitmaps, render_glyphs!
 
 const TWEMOJI = Font(twemoji_path())
 emoji_glyph(c) = FrontPane._glyph_of(TWEMOJI.faces[1], UInt32(c))
@@ -278,22 +278,23 @@ end
     glyphs = UInt32.(findall(face.color_glyphs) .- 1)
     for size in (7, 13.5, 32)
         key = FrontPane.font_size_key(size)
-        out = render_color_glyphs!(ColorGlyphBitmaps(), face, key, glyphs)
+        out = render_glyphs!(GlyphBitmaps(), face, key, glyphs)
         boxes = [FrontPane._glyph_box(face, g, Int64(key)) for g in glyphs]
         @test out.widths == [b[3] for b in boxes] && out.heights == [b[4] for b in boxes]
-        @test length(out.pixels) == 4 * sum(out.widths .* out.heights)
-        @test out.offsets[1] == 1 && out.offsets[2] == 1 + 4 * out.widths[1] * out.heights[1]
-        pixels = reshape(out.pixels, 4, :)
-        @test all(pixels[1:3, :] .<= pixels[4:4, :])
-        alphas(i) = out.pixels[out.offsets[i] + 3:4:out.offsets[i] + 4 * out.widths[i] * out.heights[i] - 1]
+        @test length(out.pixels) == sum(out.widths .* out.heights)
+        @test out.offsets[1] == 1 && out.offsets[2] == 1 + out.widths[1] * out.heights[1]
+        @test all(is_premultiplied, out.pixels)
+        alphas(i) = alpha.(out.pixels[out.offsets[i]:out.offsets[i] + out.widths[i] * out.heights[i] - 1])
         @test all(i -> any(!iszero, alphas(i)), eachindex(glyphs))
     end
 
     # At 32 pixels, 512 units to the em scale by exactly 4, FreeType's way
-    # and this one's, so each glyph is what FreeType renders and blends of
-    # its layers, where FreeType puts it.
+    # and this one's, so each glyph has FreeType's coverage where FreeType
+    # puts it. FreeType blends the layers' colors in sRGB, not in linear
+    # light, so only where an opaque layer covers what is below it whole are
+    # the colors the same.
     key = FrontPane.font_size_key(32)
-    out = render_color_glyphs!(ColorGlyphBitmaps(), face, key, glyphs)
+    out = render_glyphs!(GlyphBitmaps(), face, key, glyphs)
     FT = FrontPane.FT
     differ = FrontPane._with_ft_face(face.data, face.index) do library, handle
         FT.FT_Set_Char_Size(handle, 0, 32 * 64, 72, 72)
@@ -315,32 +316,62 @@ end
                     return true                                     # ink outside the box
                 end
             end
-            return vec(expected) != out.pixels[out.offsets[i] .+ (0:4w * h - 1)]
+            got = reshape(out.pixels[out.offsets[i] .+ (0:w * h - 1)], w, h)
+            # FreeType rounds down at each layer.
+            all(abs(Int(reinterpret(got[x, y].alpha)) - Int(expected[4, x, y])) <= 3 for x in 1:w, y in 1:h) ||
+                return true
+            all(layer -> layer.color[4] == 0xff, face.color_layers[glyph]) || return false
+            # Opaque, among opaque pixels of the same color: inside a layer.
+            for x in 2:w - 1, y in 2:h - 1
+                expected[4, x, y] == 0xff && all(expected[:, x + dx, y + dy] == expected[:, x, y]
+                                                 for dx in -1:1, dy in -1:1) || continue
+                # Within FreeType's rounding down: a layer over itself loses a step.
+                all(abs.(Int.(reinterpret.((got[x, y].r, got[x, y].g, got[x, y].b))) .- Int.(Tuple(expected[1:3, x, y]))) .<= 1) ||
+                    return true
+            end
+            return false
         end
     end
     @test differ == 0
 
     # Twemoji's heart is one layer, of its red, #DD2E44, in the middle.
-    key = FrontPane.font_size_key(32)
-    heart = render_color_glyphs!(ColorGlyphBitmaps(), face, key, [emoji_glyph('❤')])
+    heart = render_glyphs!(GlyphBitmaps(), face, key, [emoji_glyph('❤')])
     w, h = heart.widths[1], heart.heights[1]
-    middle = reshape(heart.pixels, 4, w, h)[:, w ÷ 2 + 1, h ÷ 2 + 1]
-    @test middle == [0xdd, 0x2e, 0x44, 0xff]
+    @test reshape(heart.pixels, w, h)[w ÷ 2 + 1, h ÷ 2 + 1] == RGBA{N0f8}(reinterpret.(N0f8, (0xdd, 0x2e, 0x44, 0xff))...)
 
-    # A batch is the same as one glyph at a time, and `out` is reused.
+    # Where one layer half covers another, they are mixed in linear light: in
+    # an eye of the grinning face, brown #664500 on yellow #FFCC4D.
+    grin = render_glyphs!(GlyphBitmaps(), face, key, [emoji_glyph('😀')])
+    w, h = grin.widths[1], grin.heights[1]
+    yellow, brown = RGB{N0f8}(reinterpret.(N0f8, (0xff, 0xcc, 0x4d))...), RGB{N0f8}(reinterpret.(N0f8, (0x66, 0x45, 0x00))...)
+    linear(c) = FrontPane.SRGB_DECODED[reinterpret(c) + 1]
+    mixed = 0
+    for p in reshape(grin.pixels, w, h)[:, round(Int, 0.2h):round(Int, 0.5h)]      # the eyes, not the mouth
+        p.alpha == 1 && p != RGBA(yellow) && p != RGBA(brown) || continue
+        # Mixed: as far from yellow to brown in each channel, in linear light.
+        t = (linear(p.g) - linear(yellow.g)) / (linear(brown.g) - linear(yellow.g))
+        0.1 < t < 0.9 || continue
+        mixed += 1
+        @test abs(linear(p.r) - (linear(yellow.r) + t * (linear(brown.r) - linear(yellow.r)))) < 0.01
+        @test abs(linear(p.b) - (linear(yellow.b) + t * (linear(brown.b) - linear(yellow.b)))) < 0.01
+    end
+    @test mixed > 10
+
+    # A batch is the same as one glyph at a time, plain glyphs and color ones
+    # together, and `out` is reused.
     some = [emoji_glyph(c) for c in "😀❤©"]
-    out = render_color_glyphs!(ColorGlyphBitmaps(), face, key, some)
-    for i in 1:3
-        one = render_color_glyphs!(ColorGlyphBitmaps(), face, key, some[i:i])
-        @test one.pixels == out.pixels[out.offsets[i]:out.offsets[i] + 4 * out.widths[i] * out.heights[i] - 1]
+    plain = FrontPane._glyph_of(face, UInt32('#'))
+    @test !FrontPane._is_color(face, plain)
+    push!(some, plain)
+    out = render_glyphs!(GlyphBitmaps(), face, key, some)
+    for i in eachindex(some)
+        one = render_glyphs!(GlyphBitmaps(), face, key, some[i:i])
+        @test one.pixels == out.pixels[out.offsets[i]:out.offsets[i] + out.widths[i] * out.heights[i] - 1]
     end
     again = copy(out.pixels)
-    @test render_color_glyphs!(out, face, key, some).pixels == again
-    @test isempty(render_color_glyphs!(out, face, key, UInt32[]).widths)
+    @test render_glyphs!(out, face, key, some).pixels == again
+    @test isempty(render_glyphs!(out, face, key, UInt32[]).widths)
 
-    # Each kind of glyph has its own function; glyphs the face does not have are refused.
-    @test_throws ArgumentError render_glyphs!(GlyphBitmaps(), face, key, [emoji_glyph('😀')])
-    @test_throws ArgumentError render_color_glyphs!(ColorGlyphBitmaps(), face, key, [emoji_glyph('#')])
-    @test_throws ArgumentError render_color_glyphs!(ColorGlyphBitmaps(), JULIAMONO.faces[1], key, UInt32[1])
-    @test_throws ArgumentError render_color_glyphs!(ColorGlyphBitmaps(), face, key, [UInt32(face.glyph_count)])
+    # Glyphs the face does not have are refused.
+    @test_throws ArgumentError render_glyphs!(GlyphBitmaps(), face, key, [UInt32(face.glyph_count)])
 end

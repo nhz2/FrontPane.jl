@@ -1066,8 +1066,8 @@ end
 
 # A widget's body: filled, with an outline in the accent color when it has
 # focus. Its corners are square, unless given a `radius` (in pixels).
-function _draw_box!(window::Window, rect::PixelRect, color::RGBA{Float32}; focused::Bool = false,
-                    outline::Union{Nothing,RGBA{Float32}} = nothing, radius::Real = 0)
+function _draw_box!(window::Window, rect::PixelRect, color::RGBA{N0f8}; focused::Bool = false,
+                    outline::Union{Nothing,RGBA{N0f8}} = nothing, radius::Real = 0)
     style = window.gui.style
     edge = focused ? style.accent : outline
     if edge === nothing
@@ -1082,7 +1082,7 @@ end
 
 # Text in a rectangle, centered vertically and clipped to it. `align` is
 # :left, :center or :right; `offset` shifts left-aligned text to the left.
-function _draw_label!(window::Window, text::String, rect::PixelRect, color::RGBA{Float32};
+function _draw_label!(window::Window, text::String, rect::PixelRect, color::RGBA{N0f8};
                       align::Symbol = :left, offset::Real = 0)
     size = font_px(window)
     line = font_metrics(window.gui.font, size).line_height

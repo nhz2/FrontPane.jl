@@ -215,16 +215,8 @@ end
 
 # See the docstring in api.jl.
 struct GlyphBitmaps
-    pixels::Vector{UInt8}
+    pixels::Vector{RGBA{N0f8}}
     offsets::Vector{Int}
     widths::Vector{Int32}       # zero for a glyph with nothing to draw, such as a space
-    heights::Vector{Int32}
-end
-
-# See the docstring in api.jl.
-struct ColorGlyphBitmaps
-    pixels::Vector{UInt8}       # four bytes a pixel
-    offsets::Vector{Int}
-    widths::Vector{Int32}
     heights::Vector{Int32}
 end

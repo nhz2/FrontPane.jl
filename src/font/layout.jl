@@ -84,8 +84,8 @@ end
 _advance(face::FontFace, glyph::UInt32, size_key::Int64) =
     _whole_pixels(_advance_units(face, glyph) * size_key, _pixel_unit(face))
 
-# Whether `glyph` is drawn in color: rendered by `render_color_glyphs!`, not
-# `render_glyphs!`. See `_color_layers` and `_add_bitmap_glyphs!`.
+# Whether `glyph` is drawn in color: with its own colors, not the text's. See
+# `_color_layers` and `_add_bitmap_glyphs!`.
 function _is_color(face::FontFace, glyph::UInt32)
     color = face.color_glyphs
     return !isempty(color) && color[Int(glyph) + 1]
@@ -94,8 +94,8 @@ end
 # The pixels that `glyph`'s bitmap covers at `size_key`: its left edge from
 # the pen, its top edge above the baseline, and its width and height, zero
 # for a glyph with nothing to draw. It is the glyph's box in design units,
-# scaled, and made bigger to whole pixels; `render_glyphs!` and
-# `render_color_glyphs!` render into exactly this. Scaling never makes one
+# scaled, and made bigger to whole pixels; `render_glyphs!` renders into
+# exactly this. Scaling never makes one
 # length smaller than a shorter one, so the box of a color glyph has its
 # layers' boxes in it, as scaled.
 function _glyph_box(face::FontFace, glyph::UInt32, size_key::Int64)

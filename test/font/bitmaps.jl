@@ -2,14 +2,11 @@
 
 include("png_cases.jl")
 
-premultiplied(rgba) = [i % 4 == 0 ? rgba[i] : UInt8(div(Int(rgba[i]) * rgba[4cld(i, 4)] + 127, 255))
-                       for i in eachindex(rgba)]
-
 @testset "reading PNG images" begin
     for (name, png, expected) in PNG_CASES
-        @test FrontPane._decode_png(png, 0, length(png)) == (premultiplied(expected), 7, 5)
+        @test FrontPane._decode_png(png, 0, length(png)) == (expected, 7, 5)
         # It can be anywhere in the file.
-        @test FrontPane._decode_png([zeros(UInt8, 3); png; 0x00], 3, length(png)) == (premultiplied(expected), 7, 5)
+        @test FrontPane._decode_png([zeros(UInt8, 3); png; 0x00], 3, length(png)) == (expected, 7, 5)
     end
     png = PNG_CASES[1][2]
     @test FrontPane._decode_png(png, 0, length(png) - 1) !== nothing            # without its end
@@ -88,12 +85,12 @@ end
         glyphs = UInt32.(findall(face.color_glyphs) .- 1)
         for size in (7, 13.5, 32, 109, 150)
             key = FrontPane.font_size_key(size)
-            out = FrontPane.render_color_glyphs!(FrontPane.ColorGlyphBitmaps(), face, key, glyphs)
+            out = FrontPane.render_glyphs!(FrontPane.GlyphBitmaps(), face, key, glyphs)
             for (i, glyph) in enumerate(glyphs)
                 _, _, width, height = FrontPane._glyph_box(face, glyph, Int64(key))
                 @test (out.widths[i], out.heights[i]) == (width, height)
-                pixels = out.pixels[out.offsets[i]:out.offsets[i] + 4width * height - 1]
-                @test all(p -> all(k -> pixels[p + k] <= pixels[p + 3], 0:2), 1:4:length(pixels))
+                pixels = out.pixels[out.offsets[i]:out.offsets[i] + width * height - 1]
+                @test all(is_premultiplied, pixels)
                 @test any(!iszero, pixels)
             end
         end
@@ -104,36 +101,42 @@ end
     face = NOTO_SUBSET.faces[1]
     glyph = FrontPane._glyph_of(face, UInt32('8'))
     key = FrontPane.font_size_key(109)
-    out = FrontPane.render_color_glyphs!(FrontPane.ColorGlyphBitmaps(), face, key, [glyph])
+    out = FrontPane.render_glyphs!(FrontPane.GlyphBitmaps(), face, key, [glyph])
     @test (out.widths[1], out.heights[1]) == (137, 130)
-    pixel(x, y) = out.pixels[out.offsets[1] .+ 4(137 * (y + 1) + x) .+ (0:3)]    # of the image
-    @test pixel(68, 64) == [250, 250, 250, 255]                                 # as Pillow reads it
-    @test pixel(57, 24) == [8, 8, 8, 30]
-    @test pixel(0, 0) == [0, 0, 0, 0]
+    pixel(x, y) = out.pixels[out.offsets[1] + 137 * (y + 1) + x]               # of the image
+    @test pixel(68, 64) == RGBA{N0f8}(reinterpret.(N0f8, (0xfa, 0xfa, 0xfa, 0xff))...)   # as Pillow reads it
+    @test pixel(57, 24) == texel_of_straight(64, 64, 64, 30)                    # (64, 64, 64, 30) to Pillow
+    @test pixel(0, 0) == zero(RGBA{N0f8})
     b = face.bitmaps[1].glyphs[glyph]
     image, = FrontPane._decode_png(face.data, b.png, b.png_length)
-    @test all(y -> out.pixels[out.offsets[1] .+ 4(137 * (y + 1)) .+ (0:4 * 136 - 1)] ==
-                   image[4 * 136 * y + 1:4 * 136 * (y + 1)], 0:127)
+    @test image[4(136 * 24 + 57) .+ (1:4)] == [64, 64, 64, 30]
+    @test all(y -> out.pixels[out.offsets[1] .+ (137 * (y + 1)) .+ (0:135)] ==
+                   [texel_of_straight(image[4(136y + x) .+ (1:4)]...) for x in 0:135], 0:127)
     # The same images, with another kind of index, are the same.
     other = Font(cbdt_path("NotoColorEmoji.subset.index_format3.ttf")).faces[1]
-    @test FrontPane.render_color_glyphs!(FrontPane.ColorGlyphBitmaps(), other, key, UInt32[1, 2, 3, 4, 5]).pixels ==
-          FrontPane.render_color_glyphs!(FrontPane.ColorGlyphBitmaps(), face, key, UInt32[1, 2, 3, 4, 5]).pixels
-    # Scaled down to half, a pixel is the average of the four it covers.
+    @test FrontPane.render_glyphs!(FrontPane.GlyphBitmaps(), other, key, UInt32[1, 2, 3, 4, 5]).pixels ==
+          FrontPane.render_glyphs!(FrontPane.GlyphBitmaps(), face, key, UInt32[1, 2, 3, 4, 5]).pixels
+    # Scaled down to half, a pixel is the average of the four it covers, in
+    # linear light with alpha multiplied in.
     half_key = FrontPane.font_size_key(54.5)
-    half = FrontPane.render_color_glyphs!(FrontPane.ColorGlyphBitmaps(), face, half_key, [glyph])
+    half = FrontPane.render_glyphs!(FrontPane.GlyphBitmaps(), face, half_key, [glyph])
     left, top, width, height = FrontPane._glyph_box(face, glyph, Int64(half_key))
+    linear(texel) = (FrontPane.SRGB_DECODED[reinterpret(texel.r) + 1], FrontPane.SRGB_DECODED[reinterpret(texel.g) + 1],
+                     FrontPane.SRGB_DECODED[reinterpret(texel.b) + 1], Float32(texel.alpha))
     for (x, y) in ((20, 20), (40, 30), (30, 50), (5, 12), (60, 60))    # from the box's top left
         column, row = 2(left + x), round(Int, 2(101 / 2 - top + y))      # of the image
-        expected = [sum(Int(image[4(136r + c) + k]) for r in row:row + 1, c in column:column + 1) / 4 for k in 1:4]
-        got = half.pixels[half.offsets[1] .+ 4(width * y + x) .+ (0:3)]
-        @test all(abs.(got .- expected) .<= 0.5001)
+        four = [linear(texel_of_straight(image[4(136r + c) .+ (1:4)]...)) for r in row:row + 1, c in column:column + 1]
+        expected = FrontPane._texel((sum(p[k] for p in four) / 4 for k in 1:4)...)
+        got = half.pixels[half.offsets[1] + width * y + x]
+        @test all(abs(Int(reinterpret(getfield(got, f))) - Int(reinterpret(getfield(expected, f)))) <= 1
+                  for f in (:r, :g, :b, :alpha))
     end
     # An image that cannot be read draws nothing.
     data = read(cbdt_path("NotoColorEmoji.subset.ttf"))
     idat = b.png + findfirst(codeunits("IDAT"), data[b.png + 1:b.png + b.png_length])[1]
     data[idat + 5] ⊻= 0xff                  # the check of the header of its compressed data
     damaged = Font(data).faces[1]
-    out = FrontPane.render_color_glyphs!(FrontPane.ColorGlyphBitmaps(), damaged, key, [glyph])
+    out = FrontPane.render_glyphs!(FrontPane.GlyphBitmaps(), damaged, key, [glyph])
     @test out.widths[1] == 137 && all(iszero, out.pixels)
 end
 

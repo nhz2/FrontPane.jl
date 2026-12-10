@@ -48,7 +48,31 @@ const EDITED_TEXT = """
     A line that is too long for the width is wrapped onto as many rows as it takes, between its words, and the number of the line stays beside the first of them.
 
     Select with the mouse or with Shift and the arrows. Tab indents the lines that are selected, and Ctrl+Z undoes.
+
+    Emoji, in color when the system has a color emoji font: 😀 🎉 ❤️ 🇯🇵 👍🏽 👩‍💻
     """
+
+# Where systems keep their color emoji font. Apple Color Emoji is not here: its
+# images are in an 'sbix' table, which FrontPane does not read.
+const EMOJI_FONTS = (
+    "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",            # Debian, Ubuntu
+    "/usr/share/fonts/noto/NotoColorEmoji.ttf",                     # Arch
+    "/usr/share/fonts/google-noto-color-emoji/NotoColorEmoji.ttf",  # Fedora
+    joinpath(get(ENV, "WINDIR", raw"C:\Windows"), "Fonts", "seguiemj.ttf"),  # Windows: Segoe UI Emoji
+)
+
+"""
+    emoji_font() -> Union{Font,Nothing}
+
+The system's color emoji font, the first of `EMOJI_FONTS` there is, or
+`nothing` when there is none.
+"""
+function emoji_font()
+    for path in EMOJI_FONTS
+        isfile(path) && return Font(path)
+    end
+    return nothing
+end
 
 # A text of `lines` lines for the text page to show: long enough that laying
 # all of it out would be felt. Only what is in view is.
@@ -164,9 +188,16 @@ mutable struct App
 end
 
 function App(window::Window)
-    # An image for the atlas: added once, drawn as often as wanted.
-    checker = [(isodd(row ÷ 8 + column ÷ 8) ? 0xff : 0x50) for row in 0:63, column in 0:63]
+    # An image for the atlas: added once, drawn as often as wanted. Opaque
+    # colors go in as they are (a translucent one would need its alpha
+    # multiplied in; see `add_to_atlas!`).
+    light, dark = RGBA{N0f8}(1, 1, 1, 1), RGBA{N0f8}(0.25, 0.45, 0.6, 1)
+    checker = [(isodd(row ÷ 8 + column ÷ 8) ? light : dark) for row in 0:63, column in 0:63]
     texture = add_to_atlas!(window, checker)
+    # The system's emoji, after the window's own font: a character is drawn
+    # with the first font of the list that has it.
+    emoji = emoji_font()
+    emoji === nothing || (window.gui.font = Font(window.gui.font, emoji))
     # Vulkan's C API, with the handles the window exposes.
     properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(window, window.physical_device)
     name = String(UInt8[c % UInt8 for c in properties.deviceName if c != 0])
@@ -355,6 +386,9 @@ function drawing_page!(app::App, at)
     width, height = measure_text(window.gui.font, "Text AVATAR ∫∂x"; size = state.text_size)
     draw_rect!(window, PixelRect(x, y, width, height), RGBA(1, 1, 1, 0.12))
     draw_text!(window, "Text AVATAR ∫∂x", x, y; size = state.text_size, color = colorant"white")
+    # Emoji keep their own colors: of the text's color they take only its opacity.
+    draw_text!(window, "Emoji 😀🎉❤️🇯🇵👍🏽", x, y + height + 4; size = state.text_size,
+               color = RGBA(1, 1, 1, state.opacity))
 
     # A color image made anew every frame, drawn pixel for pixel.
     rows = Rows(at.right, row_height(window); gap = 0.012)

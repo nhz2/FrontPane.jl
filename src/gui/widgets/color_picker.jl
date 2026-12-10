@@ -9,19 +9,6 @@ const _PICKER_ORIGINAL = ID(4, 0, 0, _POPUP)    # the color it had when opened, 
 const _PICKER_COVER = ID(5, 0, 0, _POPUP)       # the drop target that keeps drops from what is under it
 const _PICKER_ALPHA = ID(6, 0, 0, _POPUP)       # the bar for alpha
 
-# A number from 0 to 1 as one of the 256 levels of a channel, the nearest.
-# Written out rather than with `convert`, whose error for a number out of
-# range prints a type, which cannot be compiled ahead of time
-# (`juliac --trim`).
-_level(x::Real) = (x = Float32(x); reinterpret(N0f8, isnan(x) ? 0x00 : round(UInt8, 255 * clamp(x, 0.0f0, 1.0f0))))
-
-# `color` as a picker returns it: 8-bit sRGB, straight alpha.
-_rgba8(color::RGBA{N0f8}) = color
-function _rgba8(color::Colorant)
-    c = convert(RGBA{Float32}, color)
-    return RGBA{N0f8}(_level(c.r), _level(c.g), _level(c.b), _level(c.alpha))
-end
-
 _with_alpha(color::RGBA{N0f8}, alpha::Real) = RGBA{N0f8}(color.r, color.g, color.b, _level(alpha))
 _opaque(color::RGBA{N0f8}) = RGB{Float32}(color.r, color.g, color.b)
 
@@ -123,10 +110,10 @@ end
 # Text that can be read on `color`, as it looks over a checkerboard: dark on
 # light colors, white on dark ones.
 _text_on(color::RGBA{N0f8}) =
-    gray(convert(Gray{Float32}, _seen(color))) > 0.6f0 ? RGBA{Float32}(0.08, 0.08, 0.1, 1) : RGBA{Float32}(1, 1, 1, 1)
+    gray(convert(Gray{Float32}, _seen(color))) > 0.6f0 ? RGBA{N0f8}(0.08, 0.08, 0.1, 1) : RGBA{N0f8}(1, 1, 1, 1)
 
 # The color halfway between `color` and `other`, with the alpha of `color`.
-_halfway(color::RGBA{N0f8}, other::RGBA{Float32}) =
+_halfway(color::RGBA{N0f8}, other::RGBA{N0f8}) =
     _rgba8(RGBA{Float32}((color.r + other.r) / 2, (color.g + other.g) / 2, (color.b + other.b) / 2, color.alpha))
 
 # How far the arrow keys `plus` and `minus` moved the part `id` in its
@@ -314,7 +301,7 @@ function _color_popup!(window::Window, id::ID, anchor::PixelRect, current::RGBA{
     square = PixelRect(round(cx - side / 2), round(cy - side / 2), side, side)
     bar = PixelRect(x + pad, y + pad + diameter + gap, diameter, bar_height)
     preview, field = cut_left(PixelRect(x + pad, y + under, diameter, row), _px(window, 64); gap = gap)
-    background = RGBA{Float32}(style.panel.r, style.panel.g, style.panel.b, 1)
+    background = RGBA{N0f8}(style.panel.r, style.panel.g, style.panel.b, 1)
 
     # A press outside the popup, or Escape, closes it, and then it is not
     # drawn, so that the next frame's input is not kept from what is under

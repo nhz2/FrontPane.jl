@@ -120,11 +120,10 @@ mutable struct Window
     texture::Union{Nothing,GPUTexture}            # the atlas
     image_texture::Union{Nothing,GPUTexture}      # holds the color images of a frame
 
-    # The atlas as last copied for upload (row after row).
-    texture_pixels::Vector{UInt8}
-    texture_size::Tuple{Int,Int}
-    texture_dirty::Bool
-    atlas_version::Int      # the version of the atlas that was last uploaded
+    # Whether what the atlas's texture holds is lost, or was never there, so
+    # that all of the atlas is uploaded with the next frame, not only the
+    # rows that have changed.
+    atlas_lost::Bool
 
     # The frame being built.
     drawing::Bool
@@ -563,7 +562,7 @@ function _open_window(title::String, width::Int, height::Int, maximized::Bool, h
             inbox, handle, true,
             graphics, graphics.frames, 1, Int(properties.limits.maxImageDimension2D),
             nothing, nothing, nothing,
-            UInt8[0xff], (1, 1), true, 0,
+            true,
             false, Vertex[], Batch[], FrameImage[], UInt8[], Tuple{Int,Int}[], (0, 0),
             NTuple{4,Int32}[], frames_left, (NaN, NaN), headless, false, 0, 0, false, nothing, nothing)
     finally
@@ -1440,13 +1439,8 @@ end
 _check_drawing(window::Window) = window.drawing || throw(ArgumentError(
     "this must be called between `begin_drawing!` and `end_drawing!`"))
 
-_texel(x::UInt8) = x
-_texel(x::Normed{UInt8,8}) = reinterpret(x)
-_texel(x::Real) = round(UInt8, 255 * clamp(Float64(x), 0.0, 1.0))
-_texel(x::Colorant) = _texel(gray(convert(Gray, x)))
-
 """
-    add_to_atlas!(window, image::AbstractMatrix) -> PixelRect
+    add_to_atlas!(window, image::AbstractMatrix{RGBA{N0f8}}) -> PixelRect
 
 Add `image` to the window's atlas and return where it was put, as a
 [`PixelRect`](@ref) in texels. Use that rectangle for the texture coordinates of
@@ -1454,27 +1448,29 @@ the vertices that draw it: `rect.x`, `rect.y` is the top-left corner of
 `image[1, 1]` and `rect.x + rect.width`, `rect.y + rect.height` the
 bottom-right corner of the image.
 
-The atlas is a grayscale texture that the window manages itself and that
-also holds the glyphs of its text, so images added here can be drawn in the same frame
+The atlas is a texture that the window manages itself and that also holds
+the glyphs of its text, so images added here can be drawn in the same frame
 as text and as each other. The image stays in the atlas until
 [`clear_atlas!`](@ref) empties it: add each image once and keep its rectangle,
 rather than adding it again every frame. The atlas is $ATLAS_WIDTH texels wide, so an image can be at
 most $(ATLAS_WIDTH - 3) texels wide; it grows downward as needed.
 
-`image` is a grayscale image indexed `image[row, column]` with `image[1, 1]`
-at the top-left, with elements that are `UInt8`s (0 to 255), real numbers (0
-to 1) or `Colors.jl` grays. It is copied, so it may be modified afterwards
-without affecting what is drawn.
+`image` is indexed `image[row, column]` with `image[1, 1]` at the top-left.
+Its colors have their alpha multiplied in, in linear light, and are then
+sRGB-encoded, as [`GlyphBitmaps`](@ref) has them: half-transparent full red
+is `RGBA{N0f8}(0.737, 0, 0, 0.5)`, not `(0.5, 0, 0, 0.5)`. White with alpha
+`c` in all of the image is a mask, which the vertex color colors. The
+image is copied, so it may be modified afterwards without affecting what is
+drawn.
 
-The texture value scales the opacity of what is drawn: 1 leaves the vertex
-color unchanged and 0 makes it fully transparent. Sampling is bilinear.
+The texel is multiplied by the vertex color. Sampling is bilinear.
 Coordinates on or just outside the edge of the rectangle read the image's own
 edge texels, as if it were a texture of its own that clamps at its edges.
 
-Shapes in a plain color need no image: the atlas has full coverage at texture
+Shapes in a plain color need no image: the atlas is opaque white at texture
 coordinates `(0, 0)`.
 """
-function add_to_atlas!(window::Window, image::AbstractMatrix)
+function add_to_atlas!(window::Window, image::AbstractMatrix{RGBA{N0f8}})
     _check_open(window)
     height, width = size(image)
     (width > 0 && height > 0) || throw(ArgumentError("the texture image must not be empty"))
@@ -1484,11 +1480,11 @@ function add_to_atlas!(window::Window, image::AbstractMatrix)
     # One extra texel all around, filled with a copy of the nearest edge.
     x0, y0 = _allocate!(atlas, width + 2, height + 2)
     pixels = atlas.pixels
-    for column in 0:width + 1, row in 0:height + 1
-        pixels[y0 + row + 1, x0 + column + 1] =
-            _texel(image[clamp(row, 1, height), clamp(column, 1, width)])
+    rows, columns = axes(image)
+    for row in 0:height + 1, column in 0:width + 1
+        pixels[x0 + column + 1, y0 + row + 1] = image[rows[clamp(row, 1, height)], columns[clamp(column, 1, width)]]
     end
-    atlas.version += 1
+    _filled!(atlas, x0, y0, height + 2)
     return PixelRect(x0 + 1, y0 + 1, width, height)
 end
 
@@ -1515,20 +1511,6 @@ function clear_atlas!(window::Window)
         "`clear_atlas!` must not be called between `begin_drawing!` and `end_drawing!`"))
     _reset!(window.gui.atlas)
     return nothing
-end
-
-# Before a frame is drawn: if anything was added to the atlas since it was
-# last uploaded, upload it again.
-function _sync_atlas!(window::Window)
-    atlas = window.gui.atlas
-    if window.atlas_version != atlas.version
-        height, width = size(atlas.pixels)
-        window.texture_pixels = vec(permutedims(atlas.pixels))   # row after row, as the GPU wants it
-        window.texture_size = (width, height)
-        window.texture_dirty = true
-        window.atlas_version = atlas.version
-    end
-    return
 end
 
 function _current_clip(window::Window)
@@ -1572,7 +1554,7 @@ end
 # appended. Returns false if the current clip is empty and nothing should be
 # drawn.
 function _reserve_batch!(window::Window, count::Int; texture::Int32 = ATLAS_TEXTURE,
-                         sampler::Int32 = Int32(SAMPLER_LINEAR), mode::Int32 = COVERAGE_MODE)
+                         sampler::Int32 = Int32(SAMPLER_LINEAR), mode::Int32 = PREMULTIPLIED_MODE)
     scissor = _current_clip(window)
     (scissor[3] > 0 && scissor[4] > 0) || return false
     batches = window.batches
@@ -1654,6 +1636,9 @@ function _append_rgba!(bytes::Vector{UInt8}, image::Matrix{RGBA{N0f8}})
     return
 end
 
+# The vertex color that draws a texture as it is, at `opacity`: white.
+_opacity(opacity::Real) = RGBA{N0f8}(1, 1, 1, _level(opacity))
+
 """
     draw_image!(window, image::AbstractMatrix{<:Colorant}, x, y; opacity = 1)
 
@@ -1672,7 +1657,7 @@ stays in the window: call this again in every frame that should show the
 image. That makes it right for pictures that change, such as a live camera
 image or a plot rendered elsewhere, and for ones shown only briefly. An image
 that is drawn in every frame and never changes still costs a copy and an
-upload per frame; if it has one channel, [`add_to_atlas!`](@ref) avoids that,
+upload per frame; [`add_to_atlas!`](@ref) avoids that for small images,
 and [`draw_texture!`](@ref) shows a [`GPUTexture`](@ref) without copying it.
 
 Like triangles and text, images are drawn in the order of the calls, are
@@ -1695,7 +1680,7 @@ function draw_image!(window::Window, image::AbstractMatrix{<:Colorant}, x::Real,
     # the texture it shares with the frame's other images is decided at the end.
     left, top = round(Float64(x)), round(Float64(y))
     right, bottom = left + width, top + height
-    color = RGBA{Float32}(1, 1, 1, clamp(Float32(opacity), 0, 1))
+    color = _opacity(opacity)
     a, b = Vertex(left, top, 0, 0, color), Vertex(right, top, width, 0, color)
     c, d = Vertex(right, bottom, width, height, color), Vertex(left, bottom, 0, height, color)
     push!(window.vertices, a, b, c, a, c, d)
@@ -1742,10 +1727,10 @@ function draw_texture!(window::Window, texture::Union{GPUTexture,TextureSlot}, r
     _reserve_batch!(window, 6; texture = Int32(texture.index), sampler = index,
                     mode = PREMULTIPLIED_MODE) || return   # clipped away entirely
     left, top, right, bottom = rect.x, rect.y, rect.x + rect.width, rect.y + rect.height
-    # The texture coordinates of a texture of the application's own run from 0 to 1.
-    u0, v0 = crop.x / texture.width, crop.y / texture.height
-    u1, v1 = (crop.x + crop.width) / texture.width, (crop.y + crop.height) / texture.height
-    color = RGBA{Float32}(1, 1, 1, clamp(Float32(opacity), 0, 1))
+    # In texels, as the shader takes them.
+    u0, v0 = crop.x, crop.y
+    u1, v1 = crop.x + crop.width, crop.y + crop.height
+    color = _opacity(opacity)
     a, b = Vertex(left, top, u0, v0, color), Vertex(right, top, u1, v0, color)
     c, d = Vertex(right, bottom, u1, v1, color), Vertex(left, bottom, u0, v1, color)
     push!(window.vertices, a, b, c, a, c, d)
@@ -1978,7 +1963,6 @@ function begin_commands!(window::Window)
     isempty(window.clips) || throw(ArgumentError(
         "`end_drawing!` with $(length(window.clips)) `push_clip!` not yet popped"))
     _end_gui_frame!(window)
-    _sync_atlas!(window)
     _pack_images!(window)
     width, height = window.size
     # A frame nobody can see is not drawn; the GPU has better things to do.

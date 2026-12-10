@@ -394,7 +394,7 @@ end
 # user changed the text.
 function _text_area!(window::Window, id::ID, field::PixelRect, area::TextArea; editable::Bool,
                      line_numbers::Bool, wrap::Bool, scrollbar::Symbol, overscroll::Bool,
-                     indent_with_tab::Bool, drop_hovering::Bool, text_color::RGBA{Float32})
+                     indent_with_tab::Bool, drop_hovering::Bool, text_color::RGBA{N0f8})
     _check_scrollbar(scrollbar)
     gui = window.gui
     parts = _text_area_layout!(window, field, area; line_numbers, wrap, scrollbar, overscroll)
@@ -845,7 +845,7 @@ end
 # the mouse is over, as `held_bar` has them. The rows are drawn in `text_color`.
 function _draw_text_area!(window::Window, id::ID, field::PixelRect, area::TextArea, parts::TextAreaParts;
                           focused::Bool, editable::Bool, line_numbers::Bool, wrap::Bool, room::Float64,
-                          outlined::Bool, hovered::Bool, over_bar::Symbol, text_color::RGBA{Float32})
+                          outlined::Bool, hovered::Bool, over_bar::Symbol, text_color::RGBA{N0f8})
     gui = window.gui
     style = gui.style
     pens = gui.positions
@@ -896,7 +896,7 @@ function _draw_text_area!(window::Window, id::ID, field::PixelRect, area::TextAr
     push_clip!(window, PixelRect(view.x, view.y, parts.column.x + parts.column.width - view.x, view.height))
     from, to = minmax(area.anchor, area.caret)
     highlight = focused ? style.selection :
-                RGBA{Float32}(style.selection.r, style.selection.g, style.selection.b, style.selection.alpha / 2)
+                RGBA{N0f8}(style.selection.r, style.selection.g, style.selection.b, style.selection.alpha / 2)
     # A selected line break is shown as wide as a digit.
     for row in shown
         bytes, start, _, _ = _shown_piece!(area, row.piece)

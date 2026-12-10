@@ -1,5 +1,7 @@
-# The glyph atlas: one grayscale image that holds every glyph that has been
-# drawn, as coverage (how much of each pixel the glyph covers).
+# The glyph atlas: one image that holds every glyph that has been drawn, in
+# colors with their alpha multiplied in, in linear light, and then
+# sRGB-encoded, as `GlyphBitmaps` has them. A plain glyph is white, with its
+# coverage as alpha; the vertex color makes it the text's color.
 
 # A bitmap in the atlas.
 struct Glyph
@@ -24,6 +26,7 @@ const GlyphKey = Tuple{UInt128,Int32,UInt32}
 struct PlacedGlyph
     face::Int32         # in `font.faces`
     glyph::UInt32
+    color::Bool         # in its own colors, not the text's
     left::Int32         # from the start of the text to the left edge
     top::Int32          # from the baseline up to the top edge
     width::Int32
@@ -34,14 +37,16 @@ end
 # given to `add_to_atlas!`, is drawn from. Glyphs are added to it
 # the first time they are drawn, at the exact size they are needed, so text
 # is sharp at any size; the atlas grows as required, and `clear_atlas!`
-# empties it. Every window owns one and uploads it as its texture whenever it
-# has changed (see `end_drawing!`).
+# empties it. Every window owns one and uploads the rows of it that have
+# changed as its texture (see `_upload_atlas!`).
 mutable struct GlyphAtlas
-    pixels::Matrix{UInt8}       # [row, column]
+    pixels::Matrix{RGBA{N0f8}}  # [column, row], so that each row is together, as the GPU takes them
     shelf_x::Int                # where the next glyph goes: glyphs fill a row ("shelf")
     shelf_y::Int                # from left to right, then a new shelf starts below
     shelf_height::Int
     version::Int                # bumped whenever `pixels` changes
+    dirty_top::Int              # the rows that have changed since the last upload,
+    dirty_bottom::Int           # zero-based, from `dirty_top` to before `dirty_bottom`
     const glyphs::Dict{GlyphKey,Glyph}
     const discs::Dict{Int,Glyph}              # filled discs by radius, for rounded corners
     const checks::Dict{Int,Glyph}             # check marks by size
@@ -52,24 +57,27 @@ mutable struct GlyphAtlas
     const vertices::Vector{Vertex}
 
     function GlyphAtlas()
-        atlas = new(Matrix{UInt8}(undef, 0, 0), 0, 0, 0, 0, Dict{GlyphKey,Glyph}(),
+        atlas = new(Matrix{RGBA{N0f8}}(undef, 0, 0), 0, 0, 0, 0, 0, 0, Dict{GlyphKey,Glyph}(),
                     Dict{Int,Glyph}(), Dict{Int,Glyph}(),
                     PlacedGlyph[], UInt32[], GlyphBitmaps(), Vertex[])
         return _reset!(atlas)
     end
 end
 
+const OPAQUE_WHITE = RGBA{N0f8}(1, 1, 1, 1)
+
 # Empty the atlas and make it as new.
 function _reset!(atlas::GlyphAtlas)
-    pixels = zeros(UInt8, ATLAS_INITIAL_HEIGHT, ATLAS_WIDTH)
-    # A block of full coverage in the corner, so that triangles whose
-    # texture coordinates are all (0, 0) are drawn in their plain vertex
-    # colors. It is three texels wide so that bilinear sampling near the
-    # corner never picks up a glyph.
-    pixels[1:3, 1:3] .= 0xff
+    pixels = zeros(RGBA{N0f8}, ATLAS_WIDTH, ATLAS_INITIAL_HEIGHT)
+    # A block of opaque white in the corner, so that triangles whose texture
+    # coordinates are all (0, 0) are drawn in their plain vertex colors. It
+    # is three texels wide so that bilinear sampling near the corner never
+    # picks up a glyph.
+    pixels[1:3, 1:3] .= OPAQUE_WHITE
     atlas.pixels = pixels
     atlas.shelf_x, atlas.shelf_y, atlas.shelf_height = 4, 0, 4
     atlas.version += 1
+    _changed!(atlas, 0, ATLAS_INITIAL_HEIGHT)
     empty!(atlas.glyphs)
     empty!(atlas.discs)
     empty!(atlas.checks)
@@ -77,8 +85,28 @@ function _reset!(atlas::GlyphAtlas)
 end
 
 Base.show(io::IO, atlas::GlyphAtlas) =
-    print(io, "GlyphAtlas(", size(atlas.pixels, 2), "×", size(atlas.pixels, 1), ", ",
+    print(io, "GlyphAtlas(", size(atlas.pixels, 1), "×", size(atlas.pixels, 2), ", ",
           length(atlas.glyphs), " glyphs)")
+
+# Note that rows `top` to before `bottom` (zero-based) have changed, for
+# `_upload_atlas!`.
+function _changed!(atlas::GlyphAtlas, top::Int, bottom::Int)
+    atlas.dirty_top = min(atlas.dirty_top, top)
+    atlas.dirty_bottom = max(atlas.dirty_bottom, bottom)
+    atlas.version += 1
+    return
+end
+
+# The rows that are in use, or may be sampled: those of every shelf, and the
+# empty row below the last one.
+_used_rows(atlas::GlyphAtlas) = min(size(atlas.pixels, 2), atlas.shelf_y + atlas.shelf_height + 1)
+
+# Room for a `width` × `height` bitmap at `x0`, `y0`, zero-based, has been
+# filled: note that its rows have changed, and the empty row below it, which
+# bilinear sampling at its bottom edge reads, and which may not have been
+# uploaded yet.
+_filled!(atlas::GlyphAtlas, x0::Int, y0::Int, height::Int) =
+    _changed!(atlas, y0, min(y0 + height + 1, size(atlas.pixels, 2)))
 
 # Find room for a `width` × `height` bitmap and return its top-left corner,
 # zero-based. Bitmaps are kept one texel apart so they cannot bleed into each
@@ -91,16 +119,18 @@ function _allocate!(atlas::GlyphAtlas, width::Int, height::Int)
         atlas.shelf_height = 0
     end
     needed = atlas.shelf_y + height + 1
-    if needed > size(atlas.pixels, 1)
+    if needed > size(atlas.pixels, 2)
         needed <= ATLAS_MAX_HEIGHT || error(
             "the glyph atlas is full; too many different glyphs and sizes have been drawn " *
             "(`clear_atlas!` empties it)")
-        new_height = min(ATLAS_MAX_HEIGHT, max(needed, 2 * size(atlas.pixels, 1)))
-        pixels = zeros(UInt8, new_height, ATLAS_WIDTH)
+        new_height = min(ATLAS_MAX_HEIGHT, max(needed, 2 * size(atlas.pixels, 2)))
+        pixels = zeros(RGBA{N0f8}, ATLAS_WIDTH, new_height)
         # Glyphs keep their place, and coordinates are in texels, so everything
-        # already laid out stays valid.
-        pixels[1:size(atlas.pixels, 1), :] .= atlas.pixels
+        # already laid out stays valid. The texture is made anew, with every
+        # row in use.
+        copyto!(pixels, atlas.pixels)
         atlas.pixels = pixels
+        atlas.version += 1
     end
     corner = (atlas.shelf_x, atlas.shelf_y)
     atlas.shelf_x += width + 1
@@ -114,10 +144,10 @@ function _store_glyph!(atlas::GlyphAtlas, bitmaps::GlyphBitmaps, i::Int)
     (width == 0 || height == 0) && return Glyph(0, 0, 0, 0)
     x0, y0 = _allocate!(atlas, width, height)
     pixels, source, start = atlas.pixels, bitmaps.pixels, bitmaps.offsets[i] - 1
-    for row in 1:height, column in 1:width
-        pixels[y0 + row, x0 + column] = source[start + (row - 1) * width + column]
+    for row in 1:height
+        copyto!(pixels, (y0 + row - 1) * ATLAS_WIDTH + x0 + 1, source, start + (row - 1) * width + 1, width)
     end
-    atlas.version += 1
+    _filled!(atlas, x0, y0, height)
     return Glyph(x0, y0, width, height)
 end
 

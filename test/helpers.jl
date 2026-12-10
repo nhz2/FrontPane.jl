@@ -19,6 +19,18 @@ function with_pointer(f, ::Type{P}, x) where {P<:Ptr}
     return GC.@preserve converted f(Base.unsafe_convert(P, converted))
 end
 
+# Whether a texel's color is no more than its alpha allows, with its alpha
+# multiplied in, in linear light, and sRGB-encoded.
+is_premultiplied(p) =
+    all(c -> reinterpret(c) <= reinterpret(FrontPane._coverage_texel(reinterpret(p.alpha)).r) + 1, (p.r, p.g, p.b))
+
+# The texel of a straight sRGB color of four bytes.
+function texel_of_straight(r, g, b, a)
+    alpha = a / 255.0f0
+    linear(c) = FrontPane.SRGB_DECODED[c + 1] * alpha
+    return FrontPane._texel(linear(r), linear(g), linear(b), alpha)
+end
+
 close_to(pixel, color; tolerance = 2 / 255) =
     all(abs(Float64(getfield(pixel, f)) - Float64(getfield(convert(RGBA{Float64}, color), f))) <= tolerance
         for f in (:r, :g, :b, :alpha))

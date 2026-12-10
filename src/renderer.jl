@@ -22,21 +22,28 @@ One corner of a triangle for [`draw_tri!`](@ref).
 - `x`, `y`: position in pixels. The origin is the top-left corner of the
   window, `x` grows to the right and `y` grows downward.
 - `u`, `v`: position in the window's texture, in texels. Use `(0, 0)` for
-  shapes in a plain color: the texture has full coverage there. To draw an
+  shapes in a plain color: the texture is opaque white there. To draw an
   image, add it with [`add_to_atlas!`](@ref) and use coordinates inside the
   rectangle that returns.
 - `color`: any `Colors.jl` color. Colors without an alpha channel are opaque.
 
-A `Vertex` is what the GPU reads, so its fields are `Float32` and its color is
-an `RGBA{Float32}`, whatever numbers it was made from.
+The texel is multiplied by the color, in linear light. Across a triangle the
+colors of its corners are mixed in linear light too, with their alpha
+multiplied in.
+
+A `Vertex` is what the GPU reads. Its position and texture coordinates are
+`Float32`, and its `color` is an `RGBA{N0f8}`: 8-bit sRGB with straight
+alpha, as color pickers return colors, whatever color it was made from.
+Channels are clamped to 0 to 1 and rounded to the nearest of 256 levels; NaN
+is taken as 0.
 """
 struct Vertex
     x::Float32
     y::Float32
     u::Float32
     v::Float32
-    color::RGBA{Float32}
-    Vertex(x, y, u, v, color::Colorant) = new(x, y, u, v, convert(RGBA{Float32}, color))
+    color::RGBA{N0f8}             # sRGB, straight alpha
+    Vertex(x, y, u, v, color::Colorant) = new(x, y, u, v, _rgba8(color))
 end
 
 """
@@ -90,12 +97,12 @@ struct Batch
     count::Int32
     texture::Int32      # what it is drawn from: an index in the window's array of textures
     sampler::Int32      # how: an index in its array of samplers
-    mode::Int32         # how: one of the three below
+    mode::Int32         # how: one of the two below
     layer::Int32        # the overlay it was drawn in (see `push_overlay!`); 1 for none
 end
 
 # The interface's own two textures have the first two places in the array.
-const ATLAS_TEXTURE = Int32(0)      # one channel: glyphs and other coverage
+const ATLAS_TEXTURE = Int32(0)      # glyphs, shapes and `add_to_atlas!`'s images
 const IMAGES_TEXTURE = Int32(1)     # the color images drawn in this frame
 const RESERVED_TEXTURES = 2
 
@@ -137,9 +144,8 @@ end
 const RESERVED_SAMPLERS = 7
 const MAX_SAMPLERS = 64          # the length of the array of samplers
 
-const COVERAGE_MODE = Int32(0)          # the texel scales the opacity of the vertex color
-const STRAIGHT_MODE = Int32(1)          # the texel is a color with straight alpha
-const PREMULTIPLIED_MODE = Int32(2)     # ... with alpha already multiplied into it
+const PREMULTIPLIED_MODE = Int32(0)     # the texel has its alpha multiplied into it
+const STRAIGHT_MODE = Int32(1)          # ... or not; the shader multiplies it in
 
 # A color image that `draw_image!` copied for the frame being built.
 struct FrameImage
@@ -240,7 +246,7 @@ mutable struct FrameSlot
     fence::VkFence                  # signaled when the slot's frame has finished
     image_available::VkSemaphore    # signaled when the acquired image may be drawn to
     vertex_buffer::Union{Nothing,HostBuffer}
-    staging::Union{Nothing,HostBuffer}          # for uploading the atlas
+    staging::Union{Nothing,HostBuffer}          # for uploading rows of the atlas
     image_staging::Union{Nothing,HostBuffer}    # for uploading the frame's color images
 end
 
@@ -1014,7 +1020,7 @@ function _create_gui_pipeline(vk, device::VkDevice, layout::VkPipelineLayout, co
                 pVertexAttributeDescriptions = (
                     VkVertexInputAttributeDescription(0, 0, VK_FORMAT_R32G32_SFLOAT, fieldoffset(Vertex, 1)),
                     VkVertexInputAttributeDescription(1, 0, VK_FORMAT_R32G32_SFLOAT, fieldoffset(Vertex, 3)),
-                    VkVertexInputAttributeDescription(2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, fieldoffset(Vertex, 5)))),
+                    VkVertexInputAttributeDescription(2, 0, VK_FORMAT_R8G8B8A8_UNORM, fieldoffset(Vertex, 5)))),
             pInputAssemblyState = VkPipelineInputAssemblyStateCreateInfo(topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST),
             # Viewport and scissor are dynamic; only their counts are fixed here.
             pViewportState = VkPipelineViewportStateCreateInfo(viewportCount = 1, scissorCount = 1),
@@ -1547,10 +1553,11 @@ end
 # The interface's own textures.
 
 # Create one of the interface's own two textures, and give it its place in
-# the array of textures.
+# the array of textures. Both hold colors, sRGB-encoded: the atlas's with
+# their alpha multiplied in, in linear light, and the images' without.
 function _create_texture(w, width::Int, height::Int, index::Int32)
     g = w.graphics
-    format = index == ATLAS_TEXTURE ? VK_FORMAT_R8_UNORM : VK_FORMAT_R8G8B8A8_SRGB
+    format = VK_FORMAT_R8G8B8A8_SRGB
     usage = _flags(VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
     image, memory, view = _create_image(g, format, width, height, usage, VK_IMAGE_ASPECT_COLOR_BIT)
     _write_texture!(g, index, view)
@@ -1573,17 +1580,26 @@ _whole_image(width::Integer, height::Integer) = VkBufferImageCopy(0, 0, 0,
     VkImageSubresourceLayers(VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1),
     VkOffset3D(0, 0, 0), VkExtent3D(width, height, 1))
 
-# Record the copy of `width` x `height` texels from the start of `buffer` into
-# the top-left corner of `texture`, leaving it ready to be sampled.
-function _record_upload!(vk, cmd::VkCommandBuffer, buffer::HostBuffer, texture::GPUTexture, width::Int, height::Int)
+# The stages of the interface's shaders, which look its textures up: the
+# vertex shader for their sizes, the fragment shader for their texels.
+const _GUI_SHADER_STAGES = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+
+# Record the copy of `width` x `rows` texels from the start of `buffer` into
+# `texture`, from its row `top` down, leaving it ready to be sampled. With
+# `keep`, the rest of what it holds stays; without, the rest is undefined.
+function _record_upload!(vk, cmd::VkCommandBuffer, buffer::HostBuffer, texture::GPUTexture, width::Int, rows::Int;
+                         top::Int = 0, keep::Bool = false)
     _transition!(vk, cmd, texture.handle, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
-        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT)
+        keep ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        keep ? _GUI_SHADER_STAGES : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT)
+    region = VkBufferImageCopy(0, 0, 0, VkImageSubresourceLayers(VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1),
+                               VkOffset3D(0, top, 0), VkExtent3D(width, rows, 1))
     vkCmdCopyBufferToImage(vk, cmd, buffer.buffer, texture.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                           1, Ref(_whole_image(width, height)))
+                           1, Ref(region))
     _transition!(vk, cmd, texture.handle, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT)
+        VK_PIPELINE_STAGE_TRANSFER_BIT, _GUI_SHADER_STAGES)
     return
 end
 
@@ -1627,12 +1643,15 @@ function _upload_images!(w, slot::FrameSlot)
     return
 end
 
-# Record the upload of the pending texture pixels into the slot's command buffer.
-function _upload_texture!(w, slot::FrameSlot)
+# Record the upload of what has changed in the atlas into the slot's command
+# buffer: the rows that have, or all of those in use into a new texture, or
+# into one whose contents were lost (see `_abandon_frame!`). Rows that are not
+# in use yet are never sampled, so they need not be uploaded.
+function _upload_atlas!(w, slot::FrameSlot)
     g = w.graphics
-    cmd = slot.command_buffer
-    width, height = w.texture_size
-    pixels = w.texture_pixels
+    atlas = w.gui.atlas
+    pixels = atlas.pixels                       # [column, row]: row after row, as the GPU takes them
+    width, height = size(pixels)
     texture = w.texture
     if texture === nothing || (texture.width, texture.height) != (width, height)
         if texture !== nothing
@@ -1642,18 +1661,24 @@ function _upload_texture!(w, slot::FrameSlot)
             w.texture = nothing
         end
         texture = w.texture = _create_texture(w, width, height, ATLAS_TEXTURE)
+        w.atlas_lost = true
     end
+    keep = !w.atlas_lost
+    top, bottom = keep ? (atlas.dirty_top, atlas.dirty_bottom) : (0, _used_rows(atlas))
+    top < bottom || return
     # Writing new pixels into the same image needs no waiting: the GPU runs
     # this copy after the frames that were submitted before it.
+    bytes = 4 * width * (bottom - top)
     staging = slot.staging
-    if staging === nothing || staging.size < length(pixels)
+    if staging === nothing || staging.size < bytes
         staging === nothing || _destroy(g, staging)
         slot.staging = nothing
-        staging = slot.staging = HostBuffer(g, max(length(pixels), 4096), VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
+        staging = slot.staging = HostBuffer(g, max(bytes, 1 << 16), VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
     end
-    _copy_to_mapped!(staging.pointer, pixels)
-    _record_upload!(g, cmd, staging, texture, width, height)
-    w.texture_dirty = false
+    _copy_to_mapped!(staging.pointer, view(vec(pixels), width * top + 1:width * bottom))
+    _record_upload!(g, slot.command_buffer, staging, texture, width, bottom - top; top, keep)
+    atlas.dirty_top, atlas.dirty_bottom = height, 0
+    w.atlas_lost = false
     return nothing
 end
 
@@ -1705,8 +1730,6 @@ function _acquire!(w, slot::FrameSlot)
     return index
 end
 
-_texels(texture::GPUTexture) = (Float32(texture.width), Float32(texture.height))
-
 function _record_gui!(w, slot::FrameSlot, pipeline::VkPipeline)
     isempty(w.batches) && return
     g = w.graphics
@@ -1719,12 +1742,9 @@ function _record_gui!(w, slot::FrameSlot, pipeline::VkPipeline)
     for batch in w.batches
         if (batch.texture, batch.sampler, batch.mode) != current
             current = (batch.texture, batch.sampler, batch.mode)
-            # Texture coordinates are texels of the interface's own textures,
-            # and run from 0 to 1 over one of the application's.
-            texels = batch.texture == ATLAS_TEXTURE ? _texels(w.texture::GPUTexture) :
-                     batch.texture == IMAGES_TEXTURE ? _texels(w.image_texture::GPUTexture) : (1.0f0, 1.0f0)
-            constants = Ref((2.0f0 / width, 2.0f0 / height, 1.0f0 / texels[1], 1.0f0 / texels[2],
-                             batch.mode, batch.texture, batch.sampler))
+            # Texture coordinates are in texels; the shader looks up the
+            # texture's size.
+            constants = Ref((2.0f0 / width, 2.0f0 / height, batch.mode, batch.texture, batch.sampler))
             vkCmdPushConstants(g, cmd, g.pipeline_layout, PUSH_CONSTANT_STAGES, 0, sizeof(constants), constants)
         end
         x, y, sw, sh = batch.scissor
@@ -1836,7 +1856,7 @@ function _begin_frame!(w)
         _upload_vertices!(w, slot)
         _begin_commands(w, slot.command_buffer)
         _bind_textures!(w.graphics, slot.command_buffer)
-        w.texture_dirty && _upload_texture!(w, slot)
+        _upload_atlas!(w, slot)
         _upload_images!(w, slot)
         # What was in the images is not kept. From here to the end of the
         # frame they are in the layouts that render passes draw to them in.
@@ -1989,8 +2009,8 @@ function _abandon_frame!(w)
     w.pass_target = w.pass_depth = nothing
     w.graphics.pass_known = false
     # The atlas upload may have been recorded in the dropped command buffer,
-    # which never runs: upload it again with the next frame.
-    w.texture_dirty = true
+    # which never runs: upload all of it again with the next frame.
+    w.atlas_lost = true
     target = w.target
     target === nothing && return
     target.stale = true
@@ -2021,10 +2041,28 @@ end
 _srgb_to_linear(c::Float32) = c <= 0.04045f0 ? c / 12.92f0 : ((c + 0.055f0) / 1.055f0)^2.4f0
 _linear_to_srgb(c::Float32) = c <= 0.0031308f0 ? 12.92f0 * c : 1.055f0 * c^(1 / 2.4f0) - 0.055f0
 
-function _linear_premultiplied(color::RGBA{Float32})
-    a = clamp(color.alpha, 0.0f0, 1.0f0)
-    channel(c) = _srgb_to_linear(clamp(c, 0.0f0, 1.0f0)) * a
-    return (channel(color.r), channel(color.g), channel(color.b), a)
+# A number from 0 to 1 as the nearest of the 256 levels of a channel: clamped
+# to 0 to 1, NaN taken as 0, rounded half to even as Colors.jl rounds. Written
+# out rather than with `convert`, whose error for a number out of range
+# prints a type, which cannot be compiled ahead of time (`juliac --trim`).
+_level(x::Real) = (x = Float32(x); reinterpret(N0f8, isnan(x) ? 0x00 : round(UInt8, 255 * clamp(x, 0.0f0, 1.0f0))))
+
+# A color as a `Vertex`, the `Style` and a color picker hold it: 8-bit sRGB,
+# straight alpha, each channel a `_level`.
+_rgba8(color::RGBA{N0f8}) = color
+function _rgba8(color::Colorant)
+    c = convert(RGBA{Float32}, color)
+    return RGBA{N0f8}(_level(c.r), _level(c.g), _level(c.b), _level(c.alpha))
+end
+
+# A color in linear light, with its alpha multiplied in, as a clear value
+# takes it. NaN is taken as 0.
+function _linear_premultiplied(color::Colorant)
+    c = convert(RGBA{Float32}, color)
+    unit(x) = isnan(x) ? 0.0f0 : clamp(x, 0.0f0, 1.0f0)
+    a = unit(c.alpha)
+    channel(x) = _srgb_to_linear(unit(x)) * a
+    return (channel(c.r), channel(c.g), channel(c.b), a)
 end
 
 # ---------------------------------------------------------------------------

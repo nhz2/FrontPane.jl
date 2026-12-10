@@ -37,7 +37,7 @@ between windows and tasks.
 
 See also [`JULIAMONO`](@ref), [`DEJAVU_SANS`](@ref), [`font_metrics`](@ref),
 [`measure_text`](@ref), [`measure_ink`](@ref), [`layout_text`](@ref),
-[`islinebreak`](@ref), [`GlyphBitmaps`](@ref), [`ColorGlyphBitmaps`](@ref).
+[`islinebreak`](@ref), [`GlyphBitmaps`](@ref), [`render_glyphs!`](@ref).
 """
 Font
 
@@ -176,8 +176,10 @@ For each visible glyph, call
 
 - `face`: index into `font.faces`.
 - `glyph`: glyph number within that face; 0 is its missing glyph.
-- `color`: use [`render_color_glyphs!`](@ref) when true, or
-  [`render_glyphs!`](@ref) when false. Always false with `options.color = false`.
+- `color`: whether the glyph is in color, such as an emoji. A plain glyph's
+  bitmap from [`render_glyphs!`](@ref) is white, to be multiplied by the
+  text's color; a color glyph's has its own colors, to be multiplied by the
+  text's opacity only. Always false with `options.color = false`.
 - `x`, `y`: bitmap top-left corner, measured right from the text's start
   and up from the baseline.
 - `width`, `height`: bitmap dimensions, both positive.
@@ -440,97 +442,57 @@ islinebreak(character::Char) = character in LINE_BREAKS
 
 Reusable storage filled by [`render_glyphs!`](@ref).
 
-Bitmap `i` contains `widths[i] * heights[i]` coverage bytes (0–255), starting
-at `pixels[offsets[i]]`, in rows from top to bottom. Place it at the position
+Bitmap `i` contains `widths[i] * heights[i]` pixels, starting at
+`pixels[offsets[i]]`, in rows from top to bottom. Place it at the position
 reported by [`layout_text`](@ref). Empty glyphs, such as spaces, have zero
 width and height.
+
+Each pixel is an `RGBA{N0f8}` with its alpha multiplied into its color in
+linear light, and the color then sRGB-encoded: what a `VK_FORMAT_R8G8B8A8_SRGB`
+[`GPUTexture`](@ref) holds, and what [`add_to_atlas!`](@ref) takes. A plain
+glyph is white, with its coverage as alpha: a pixel half covered has alpha
+0.5 and color `0.5` in linear light, which is about 0.735 sRGB-encoded.
+Multiply it by the text's color, in linear light, to draw it. A color glyph
+has its own colors; multiply it by the text's opacity.
 """
 GlyphBitmaps
 
-GlyphBitmaps() = GlyphBitmaps(UInt8[], Int[], Int32[], Int32[])
+GlyphBitmaps() = GlyphBitmaps(RGBA{N0f8}[], Int[], Int32[], Int32[])
 
 """
     render_glyphs!(out::GlyphBitmaps, face::FontFace, size_key::Int32, glyphs::AbstractVector{UInt32}) -> out
 
-Replace `out` with coverage bitmaps for `glyphs` in `face`, in the given
-order. Use [`font_size_key`](@ref) to obtain `size_key`.
+Replace `out` with bitmaps for `glyphs` in `face`, in the given order: plain
+glyphs and color glyphs alike (see [`GlyphBitmaps`](@ref)). Use
+[`font_size_key`](@ref) to obtain `size_key`. Throws an `ArgumentError` for
+glyph numbers that the face does not have.
 
-Throws an `ArgumentError` for invalid glyph numbers or color glyphs.
-Use [`render_color_glyphs!`](@ref) for color glyphs.
+Color glyphs made of layers (COLR version 0 and CPAL, with the first palette)
+are blended in linear light; those that are PNG images (CBDT and CBLC) are
+scaled to the size, in linear light too. Layered glyphs that use the text color are
+plain glyphs, drawn from their outline. An image that cannot be read draws
+nothing.
 """
 function render_glyphs!(out::GlyphBitmaps, face::FontFace, size_key::Int32,
                         glyphs::AbstractVector{UInt32})
     empty!(out)
-    foreach(glyph -> _check_glyph(face, glyph, false), glyphs)
+    foreach(glyph -> _check_glyph(face, glyph), glyphs)
     key = Int64(size_key)
-    if all(glyph -> _glyph_box(face, glyph, key)[3] == 0, glyphs)
-        foreach(_ -> _push_bitmap!(out, 0, 0), glyphs)
+    scratch = RenderScratch()
+    # FreeType is needed for outlines, not for blank glyphs and images.
+    if !any(glyph -> _glyph_box(face, glyph, key)[3] != 0 && !_is_bitmap(face, glyph), glyphs)
+        foreach(glyph -> _render_glyph!(out, scratch, FT.FT_Library(C_NULL), FT.FT_Face(C_NULL), face, glyph,
+                                        key), glyphs)
         return out
     end
     _with_ft_face(face.data, face.index) do library, handle
         for glyph in glyphs
-            _render_glyph!(out, library, handle, face, glyph, key)
+            _render_glyph!(out, scratch, library, handle, face, glyph, key)
         end
     end
     return out
 end
 
-"""
-    ColorGlyphBitmaps()
-
-Reusable storage filled by [`render_color_glyphs!`](@ref).
-
-Bitmap `i` contains `widths[i] * heights[i]` pixels, starting at byte
-`offsets[i]` in `pixels`, in rows from top to bottom. Each pixel is four bytes
-of premultiplied sRGB RGBA: full red at half opacity is `(128, 0, 0, 128)`.
-Place it at the position reported by [`layout_text`](@ref).
-"""
-ColorGlyphBitmaps
-
-ColorGlyphBitmaps() = ColorGlyphBitmaps(UInt8[], Int[], Int32[], Int32[])
-
-"""
-    render_color_glyphs!(out::ColorGlyphBitmaps, face::FontFace, size_key::Int32, glyphs::AbstractVector{UInt32}) -> out
-
-Replace `out` with color bitmaps for `glyphs` in `face`, in the given order.
-Use [`font_size_key`](@ref) to obtain `size_key`.
-
-Throws an `ArgumentError` for invalid glyph numbers or plain glyphs.
-The `color` flag from [`layout_text`](@ref) selects this function or
-[`render_glyphs!`](@ref).
-
-Supports layered color glyphs (COLR version 0/CPAL, using the first palette)
-and embedded PNG glyphs (CBDT/CBLC), scaled to the requested size.
-Layered glyphs that use the text color are plain glyphs, which
-[`render_glyphs!`](@ref) draws from their outline. Unreadable images render as
-transparent pixels.
-"""
-function render_color_glyphs!(out::ColorGlyphBitmaps, face::FontFace, size_key::Int32,
-                              glyphs::AbstractVector{UInt32})
-    empty!(out)
-    foreach(glyph -> _check_glyph(face, glyph, true), glyphs)
-    isempty(glyphs) && return out
-    key = Int64(size_key)
-    coverage = UInt8[]
-    if all(glyph -> _is_bitmap(face, glyph), glyphs)        # FreeType is not needed
-        foreach(glyph -> _render_color_glyph!(out, coverage, FT.FT_Library(C_NULL), FT.FT_Face(C_NULL), face,
-                                              glyph, key), glyphs)
-        return out
-    end
-    _with_ft_face(face.data, face.index) do library, handle
-        for glyph in glyphs
-            _render_color_glyph!(out, coverage, library, handle, face, glyph, key)
-        end
-    end
-    return out
-end
-
-# Throw unless `face` has `glyph`, and it is drawn in color or not as `color` says.
-function _check_glyph(face::FontFace, glyph::UInt32, color::Bool)
-    glyph < face.glyph_count || throw(ArgumentError(
-        "glyph $glyph is not in the face, which has $(face.glyph_count)"))
-    _is_color(face, glyph) == color || throw(ArgumentError(color ?
-        "glyph $glyph is not drawn in color; `render_glyphs!` renders it" :
-        "glyph $glyph is drawn in color; `render_color_glyphs!` renders it"))
-    return
-end
+# Throw unless `face` has `glyph`.
+_check_glyph(face::FontFace, glyph::UInt32) = glyph < face.glyph_count || throw(ArgumentError(
+    "glyph $glyph is not in the face, which has $(face.glyph_count)"))

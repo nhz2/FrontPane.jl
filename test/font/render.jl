@@ -19,8 +19,11 @@ glyphs_of(font, text) = UInt32[FrontPane._glyph_index(font.faces[1].charmap, UIn
     FrontPane.layout_text((f, glyph, _, x, y, w, h) -> push!(tops, y), font, "Hxg", Int32(24 * 64))
     @test tops[1] > tops[2] > 0
     @test tops[3] < out.heights[3]
-    # Solid strokes reach full coverage.
-    @test any(==(0xff), out.pixels[1:out.widths[1] * out.heights[1]])
+    # Solid strokes reach full coverage. A plain glyph is white, with its
+    # coverage as alpha.
+    @test any(p -> p.alpha == 1, out.pixels[1:out.widths[1] * out.heights[1]])
+    @test all(p -> p == FrontPane._coverage_texel(reinterpret(p.alpha)), out.pixels)
+    @test FrontPane._coverage_texel(0x80) == RGBA{N0f8}(reinterpret.(N0f8, (0xbc, 0xbc, 0xbc, 0x80))...)
 
     # A batch is the same as one glyph at a time, and `out` is reused.
     for i in 1:3
