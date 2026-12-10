@@ -56,6 +56,10 @@ function downloaded_artifact(tree::Base.SHA1, files)
                 path = joinpath(dir, name)
                 download(url, path)
                 bytes2hex(open(sha256, path)) == hash || error("$url is not the file the tests know")
+                # The tree hash counts whether a file is executable. On
+                # Windows a downloaded file takes its folder's permissions,
+                # which can make it executable, so set them as Pkg does.
+                chmod(path, 0o644)
             end
         end
         made == tree || error("the artifact of $(first.(files)) is $made, not $tree")
