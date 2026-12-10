@@ -55,7 +55,10 @@ function draw_text!(window::Window, text::StringOrView, x::Real, y::Real; size::
     # `push_clip!`) are rendered and drawn: of a long line scrolled sideways,
     # most cannot.
     clip_x, clip_y, clip_width, clip_height = _current_clip(window)
-    width = layout_text(font, text, key) do face, glyph, left, top, w, h
+    width = layout_text(font, text, key) do face, glyph, color, left, top, w, h
+        # Color glyphs take their room, but are not drawn yet: the atlas has
+        # no colors.
+        color && return
         seen = origin_x + left < clip_x + clip_width && origin_x + left + w > clip_x &&
                baseline - top < clip_y + clip_height && baseline - top + h > clip_y
         seen && push!(placed, PlacedGlyph(face, glyph, left, top, w, h))

@@ -11,6 +11,11 @@
 # outline by amounts that only FreeType knows, and without it, opening a
 # face is cheap. Bitmaps embedded in the font are not used: some fonts have
 # them in black and white only.
+#
+# Color glyphs are rendered the same way: the outline of each layer of one
+# (see `_color_layers`) into the glyph's box, blended in its color as
+# FreeType blends them. Those that are PNG images are not FreeType's to read:
+# see bitmaps.jl.
 
 _check_ft(code, what::String) = code == 0 || error("FreeType: $what failed (error $code)")
 
@@ -78,12 +83,12 @@ _scale_units(value::Integer, size_key::Int64, face::FontFace) =
 # ---------------------------------------------------------------------------
 # Rendering.
 
-function Base.empty!(b::GlyphBitmaps)
+function Base.empty!(b::Union{GlyphBitmaps,ColorGlyphBitmaps})
     foreach(empty!, (b.pixels, b.offsets, b.widths, b.heights))
     return b
 end
 
-function _push_bitmap!(out::GlyphBitmaps, width, height)
+function _push_bitmap!(out::Union{GlyphBitmaps,ColorGlyphBitmaps}, width, height)
     push!(out.offsets, length(out.pixels) + 1)
     push!(out.widths, width); push!(out.heights, height)
     return
@@ -95,6 +100,20 @@ function _render_glyph!(out::GlyphBitmaps, library::FT.FT_Library, handle::FT.FT
     left, top, width, height = _glyph_box(face, glyph, size_key)
     _push_bitmap!(out, width, height)
     width == 0 && return
+    start = length(out.pixels)
+    resize!(out.pixels, start + width * height)
+    _render_outline!(out.pixels, start, library, handle, face, glyph, size_key, left, top, width, height)
+    return
+end
+
+# Render `glyph`'s outline at `size_key` into the `width` by `height` bytes of
+# `pixels` after `start`, whose top-left corner is `left` right of the pen and
+# `top` above the baseline: the glyph's box, or a box around it. What would
+# be outside it is left out.
+function _render_outline!(pixels::Vector{UInt8}, start::Int, library::FT.FT_Library, handle::FT.FT_Face,
+                          face::FontFace, glyph::UInt32, size_key::Int64, left::Int, top::Int, width::Int,
+                          height::Int)
+    fill!(view(pixels, start + 1:start + width * height), 0x00)
     _check_ft(FT.FT_Load_Glyph(handle, glyph, LOAD_FLAGS), "FT_Load_Glyph")
     outline = _loaded_outline(handle)
     outline === nothing && error("FreeType: glyph $glyph has lost its outline")
@@ -106,15 +125,50 @@ function _render_glyph!(out::GlyphBitmaps, library::FT.FT_Library, handle::FT.FT
         unsafe_store!(outline.points, FT.FT_Vector(_scale_units(p.x, size_key, face) - x0,
                                                    _scale_units(p.y, size_key, face) - y0), i)
     end
-    start = length(out.pixels)
-    resize!(out.pixels, start + width * height)
-    pixels = out.pixels
-    fill!(view(pixels, start + 1:start + width * height), 0x00)
     GC.@preserve pixels begin
         # Rows from the top, `width` bytes apart.
         bitmap = Ref(FT.FT_Bitmap(height, width, width, pointer(pixels, start + 1), 256,
                                   FT_PIXEL_MODE_GRAY, 0, C_NULL))
         _check_ft(FT.FT_Outline_Get_Bitmap(library, Ref(outline), bitmap), "FT_Outline_Get_Bitmap")
+    end
+    return
+end
+
+# Render color glyph `glyph` at `size_key` into its box, and add it to `out`,
+# as premultiplied RGBA. `coverage` is room to render a layer in. `library`
+# and `handle` are not used for an image, and can be null.
+function _render_color_glyph!(out::ColorGlyphBitmaps, coverage::Vector{UInt8}, library::FT.FT_Library,
+                              handle::FT.FT_Face, face::FontFace, glyph::UInt32, size_key::Int64)
+    left, top, width, height = _glyph_box(face, glyph, size_key)
+    _push_bitmap!(out, width, height)
+    start = length(out.pixels)
+    resize!(out.pixels, start + 4 * width * height)
+    pixels = view(out.pixels, start + 1:start + 4 * width * height)
+    fill!(pixels, 0x00)
+    width == 0 && return
+    image = _bitmap_of(face.bitmaps, glyph, size_key)
+    if image !== nothing
+        strike, b = image
+        _render_bitmap_glyph!(pixels, face, strike, b, size_key, left, top, width, height)
+        return
+    end
+    # Each layer, bottom first, rendered into the glyph's box and blended
+    # over the layers before it with FreeType's arithmetic (see
+    # `tt_face_colr_blend_layer` in its ttcolr.c), in sRGB, premultiplied.
+    resize!(coverage, width * height)
+    for layer in face.color_layers[glyph]
+        _render_outline!(coverage, 0, library, handle, face, layer.glyph, size_key, left, top, width, height)
+        red, green, blue, alpha = Int.(layer.color)
+        for i in 1:width * height
+            a = alpha * Int(coverage[i]) ÷ 255
+            a == 0 && continue
+            rest = 255 - a
+            to = 4(i - 1)
+            pixels[to + 1] = (Int(pixels[to + 1]) * rest ÷ 255 + red * a ÷ 255) % UInt8
+            pixels[to + 2] = (Int(pixels[to + 2]) * rest ÷ 255 + green * a ÷ 255) % UInt8
+            pixels[to + 3] = (Int(pixels[to + 3]) * rest ÷ 255 + blue * a ÷ 255) % UInt8
+            pixels[to + 4] = (Int(pixels[to + 4]) * rest ÷ 255 + a) % UInt8
+        end
     end
     return
 end

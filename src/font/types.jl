@@ -118,6 +118,39 @@ struct RecentMarks
     ys::NTuple{4,Int32}
 end
 
+# A ligature of the 'GSUB' table: a glyph that is followed by `components`
+# is drawn as `glyph` instead of them all (see gsub.jl).
+struct Ligature
+    components::Vector{UInt32}  # the glyphs after the first
+    glyph::UInt32
+end
+
+# A layer of a color glyph of the 'COLR' table: a glyph whose outline is drawn
+# in a color of the face's first palette in 'CPAL' (see `_color_layers`).
+struct ColorLayer
+    glyph::UInt32
+    color::NTuple{4,UInt8}      # red, green, blue and alpha, sRGB, not premultiplied
+end
+
+# A color glyph of the 'CBDT' table: where its PNG image is in the font file,
+# and its box in the pixels of its size (see bitmaps.jl).
+struct BitmapGlyph
+    png::Int                    # where the image starts in the file, counting from 0
+    png_length::Int
+    left::Int16                 # from the pen right to its left edge
+    top::Int16                  # from the baseline up to its top edge
+    width::Int16
+    height::Int16
+end
+
+# The color bitmaps of a face of one size, from 'CBLC' and 'CBDT': made for
+# `ppem_x` by `ppem_y` pixels to the em, and scaled to the size of the text.
+struct BitmapStrike
+    ppem_x::Int32
+    ppem_y::Int32
+    glyphs::Dict{UInt32,BitmapGlyph}    # by glyph; not those 'COLR' draws
+end
+
 # One face of a font file, and what layout needs from it, in the font's design
 # units. A face is identified by `id`: faces with the same bytes and index have
 # the same one, whichever `Font` they are in.
@@ -140,7 +173,16 @@ struct FontFace
     boxes::Vector{NTuple{4,Int32}}  # by glyph: (left, bottom, right, top) of the control box of
                                     # its outline (see `_outline_boxes`), all zeros for a glyph
                                     # with nothing to draw; bitmaps are rendered into this box,
-                                    # scaled (see `_glyph_box`)
+                                    # scaled (see `_glyph_box`). A color glyph's is the box
+                                    # around its layers' boxes, or its images', instead.
+    color_glyphs::Vector{Bool}  # by glyph: whether it is drawn in color, from 'COLR' (see
+                                # `color_layers`) or 'CBDT' (see `bitmaps`); empty for a face
+                                # with no color glyphs
+    color_layers::Dict{UInt32,Vector{ColorLayer}}   # by glyph, from 'COLR': the layers of each
+                                                    # color glyph that has them, bottom first
+    bitmaps::Vector{BitmapStrike}   # the color glyphs that are images, from 'CBDT', a size each
+    ligatures::Dict{UInt32,Vector{Ligature}}    # by first glyph, from 'GSUB': those that make a
+                                                # color glyph, in the order they are tried
     kerning::Dict{UInt32,Int32} # from the 'kern' table, by `_kern_key(left, right)`
     gpos_kerning::Vector{Bool}  # by script: whether 'GPOS' has its kerning, or else `kerning` does
     glyph_classes::Vector{UInt8}    # by glyph, from the 'GDEF' table: `MARK_CLASS` for marks
@@ -167,9 +209,22 @@ struct Font
 end
 
 # See the docstring in api.jl.
+Base.@kwdef struct LayoutOptions
+    color::Bool = true
+end
+
+# See the docstring in api.jl.
 struct GlyphBitmaps
     pixels::Vector{UInt8}
     offsets::Vector{Int}
     widths::Vector{Int32}       # zero for a glyph with nothing to draw, such as a space
+    heights::Vector{Int32}
+end
+
+# See the docstring in api.jl.
+struct ColorGlyphBitmaps
+    pixels::Vector{UInt8}       # four bytes a pixel
+    offsets::Vector{Int}
+    widths::Vector{Int32}
     heights::Vector{Int32}
 end

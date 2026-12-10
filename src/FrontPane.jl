@@ -103,6 +103,8 @@ include("font/types.jl")
 include("font/api.jl")
 include("font/sfnt.jl")
 include("font/gpos.jl")
+include("font/gsub.jl")
+include("font/bitmaps.jl")
 include("font/layout.jl")
 include("font/render.jl")
 include("font/default.jl")     # reads a font, so after the rest

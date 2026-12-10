@@ -33,9 +33,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - `open_window(; device_formats)`: uses of formats beyond those every window has, as pairs such as
   `VK_FORMAT_D32_SFLOAT => VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT`. Only a graphics device that has
   them is used. `configure_device` can return `formats` too.
+- Color glyphs of fonts, such as emoji: those made of layers in the colors of a palette ('COLR' version 0
+  and 'CPAL' tables), which are blended as FreeType blends them, and PNG images ('CBLC' and 'CBDT' tables,
+  as in Noto Color Emoji), of the size HarfBuzz would choose, scaled to the size of the text. Their boxes
+  are known before they are rendered, as those of other glyphs are. `FrontPane.layout_text` tells `place`
+  which glyphs are in color, and
+  `FrontPane.render_color_glyphs!` renders them, as premultiplied RGBA, into `FrontPane.ColorGlyphBitmaps`.
+  `draw_text!` does not draw them yet, but leaves them their room. A glyph with a layer in the color of the
+  text is not drawn in color, but as its own outline.
+- Emoji that are sequences of characters, such as flags, keycaps, skin tones and those joined by zero-width
+  joiners, are drawn as the one glyph a face has for the sequence, from the face's 'GSUB' ligatures, as
+  HarfBuzz matches them, and are one character to the caret. U+FE0F after a character asks for it in color,
+  from the first face that has it so, and U+FE0E asks for it plain.
+- Characters that Unicode has be invisible unless something knows what to do with them
+  (Default_Ignorable_Code_Point), such as variation selectors, zero-width joiners and spaces, soft hyphens
+  and the tags of flags, draw nothing and take no room, in any face, as in HarfBuzz.
+- `FrontPane.LayoutOptions`, which `FrontPane.layout_text` and `FrontPane.text_pens!` take, for how text is
+  laid out. With `color = false`, for what cannot draw color glyphs, a face whose glyph for a character is
+  in color is taken not to have it, so that a later face's plain glyph, or the missing glyph box, is used.
 
 ### Changed
 
+- `FrontPane.layout_text` calls `place(face, glyph, color, x, y, width, height)`, with whether the glyph is
+  in color, and `FrontPane.render_glyphs!` refuses color glyphs.
+- A face's glyph that has nothing to draw for a character other than a space is passed over for a later
+  face that draws the character. The blank digits that emoji fonts have for keycaps no longer hide those of
+  the faces after them, so that digits after an emoji are seen.
+- A color glyph does not change the face of the text: the spaces, punctuation and symbols after an emoji
+  are those of the text before it, not the emoji font's.
+- Pictographs from U+1F000 on, which are most emoji, no longer stay in the face of the text around them,
+  but are the first face's that has them, as in browsers, so that a text font's plain smiley does not hide
+  an emoji font's listed before it.
 - `text_area!` and `selectable_text!` have their scroll bars only while there is something to scroll, and
   wrapped text then has the width of the bar too; `scrollbar = :always` is what they did before. While
   everything fits, the wheel over one is no longer its own: it scrolls the scroll area it is in, or is

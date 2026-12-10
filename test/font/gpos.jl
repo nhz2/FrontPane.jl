@@ -69,7 +69,7 @@ end
     function placed(font, text; size = 64)
         local glyphs = Tuple{Int,UInt32,Int,Int}[]
         key = FrontPane.font_size_key(size)
-        width = FrontPane.layout_text(font, text, key) do f, glyph, x, y, w, h
+        width = FrontPane.layout_text(font, text, key) do f, glyph, _, x, y, w, h
             left, top = FrontPane._glyph_box(font.faces[f], glyph, Int64(key))
             push!(glyphs, (f, glyph, x - left, y - top))
         end
