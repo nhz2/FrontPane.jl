@@ -28,9 +28,9 @@ drawn as the first face's "missing glyph" box.
 Layout is simple: characters go left to right using the faces' advances and
 kerning, and combining marks go where the faces' 'GPOS' tables attach them,
 so that an accent sits on a capital as it does on a lowercase letter. A mark
-at the start of the text is drawn on a dotted circle. There
-is no shaping (substituting glyphs), so ligatures, right-to-left text and
-scripts that need contextual forms are not handled.
+at the start of the text is drawn on a dotted circle. Emoji sequences can
+form a single glyph. Other ligatures, right-to-left text and scripts that
+need contextual forms are not handled.
 
 Glyphs are rendered the first time they are drawn and kept in the window's
 atlas (see [`clear_atlas!`](@ref)). The whole of `text` is laid out, but a
