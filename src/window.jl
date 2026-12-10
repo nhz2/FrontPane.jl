@@ -2247,10 +2247,10 @@ end
 Return the last frame of a headless window as an image, indexed
 `image[row, column]` with `image[1, 1]` at the top-left. The colors are
 sRGB-encoded with straight alpha, like any other `Colors.jl` color, so the
-image can be given back to [`draw_image!`](@ref) or saved as it is. The
-drawing functions never lower a pixel's alpha, so it is below 1 only where
-`window.background` is translucent and nothing opaque was drawn over it.
-Fully transparent pixels are black.
+image can be given back to [`draw_image!`](@ref) or saved as it is, as a PNG
+file with [`write_png`](@ref). The drawing functions never lower a pixel's
+alpha, so it is below 1 only where `window.background` is translucent and
+nothing opaque was drawn over it. Fully transparent pixels are black.
 """
 function screenshot(window::Window)
     _check_open(window)

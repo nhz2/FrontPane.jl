@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- `write_png(filename_or_io, image)`: writes any matrix of colors, such as a `screenshot`, as a PNG file
+  marked sRGB, with straight alpha, 8 bits a channel: RGB if every pixel is opaque, RGBA otherwise, so
+  `FileIO.load` reads back the same colors as `RGB{N0f8}` or `RGBA{N0f8}`. Rows are filtered adaptively and
+  compressed by zlib at its default level. The same image always makes the same bytes.
 - `Style` color `accent_hover`: a checked checkbox is drawn in it, in place of `accent`, while the mouse is
   over it, so that it shows a click would uncheck it as an unchecked one shows a click would check it.
 - `scrollbar` keyword of `text_area!` and `selectable_text!`: `:auto` (the default) for scroll bars only

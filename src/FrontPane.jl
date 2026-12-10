@@ -59,7 +59,7 @@ export open_window, begin_drawing!, end_drawing!, Commands, begin_commands!, beg
        use_button!, use_checkbox!, use_slider!, use_choice!, use_text_field!, use_text_area!, use_color_picker!,
        use_scroll!,
        use_file_picker!, use_file_dialog!,
-       screenshot,
+       screenshot, write_png,
        set_cursor!, start_text_input!, stop_text_input!, get_clipboard, set_clipboard!,
        get_clipboard_paths, set_clipboard_paths!,
        Cursor, Cursors, Gui,
@@ -99,6 +99,7 @@ end
 include("glsl.jl")
 include("renderer.jl")
 include("gui/layout.jl")
+include("png.jl")
 include("font/types.jl")
 include("font/api.jl")
 include("font/sfnt.jl")

@@ -884,6 +884,7 @@ window = open_window(headless = true, software = true, size = (400, 300))
 `headless = true` draws to an image, at scale 1, that `screenshot(window)`
 returns (`Matrix{RGBA{N0f8}}`, `image[row, column]`); the only input is what the test
 feeds, and the clock stands still until `feed_time!` moves it.
+`write_png("frame.png", screenshot(window))` saves it, to look at.
 `software = true` draws on the CPU, with no GPU needed.
 `validation = true` checks every Vulkan call with the validation layer and
 logs problems with `@error`; turn it on while you write Vulkan code.

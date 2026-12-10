@@ -1,32 +1,4 @@
-# Color glyphs that are PNG images ('CBLC' and 'CBDT'), and reading PNG.
-
-include("png_cases.jl")
-
-@testset "reading PNG images" begin
-    for (name, png, expected) in PNG_CASES
-        @test FrontPane._decode_png(png, 0, length(png)) == (expected, 7, 5)
-        # It can be anywhere in the file.
-        @test FrontPane._decode_png([zeros(UInt8, 3); png; 0x00], 3, length(png)) == (expected, 7, 5)
-    end
-    png = PNG_CASES[1][2]
-    @test FrontPane._decode_png(png, 0, length(png) - 1) !== nothing            # without its end
-    # Damaged ones are not read, and nothing is read outside them.
-    @test FrontPane._decode_png(png, 0, 20) === nothing                         # cut short
-    @test FrontPane._decode_png(png, 1, length(png) - 1) === nothing            # not a PNG image
-    @test FrontPane._decode_png(png, 0, length(png) + 1) === nothing            # past the end of the file
-    @test FrontPane._decode_png(png, -1, 8) === nothing
-    idat = findfirst(codeunits("IDAT"), png)[1]
-    damaged = copy(png); damaged[idat + 6] ⊻= 0xff                              # compressed data
-    @test FrontPane._decode_png(damaged, 0, length(damaged)) === nothing
-    huge = copy(png); huge[17:20] .= (0x00, 0x00, 0x10, 0x00)                    # 4096 pixels wide
-    @test FrontPane._decode_png(huge, 0, length(huge)) === nothing
-    narrow = copy(png); narrow[20] = 0x06                                       # 6 pixels wide, as data for 7
-    @test FrontPane._decode_png(narrow, 0, length(narrow)) === nothing
-    for (at, value) in ((25, 0x07), (26, 0x05), (27, 0x01), (28, 0x01), (29, 0x02))   # bad header fields
-        bad = copy(png); bad[at] = value
-        @test FrontPane._decode_png(bad, 0, length(bad)) === nothing
-    end
-end
+# Color glyphs that are PNG images ('CBLC' and 'CBDT').
 
 const NOTO_SUBSET = Font(cbdt_path("NotoColorEmoji.subset.ttf"))
 

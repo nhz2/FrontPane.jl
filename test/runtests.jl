@@ -48,6 +48,7 @@ with_logger(logger) do
             include("font/color.jl")
             include("font/bitmaps.jl")
         end
+        include("png.jl")
         include("drawing.jl")
         include("validation.jl")
         include("text.jl")
