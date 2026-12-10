@@ -628,6 +628,16 @@ const PICTURE_FRAGMENT = compile_glsl("""
                                in_uv * constants.scale, constants.level);
     }
     """, :frag)
+# Integers, for a pipeline that draws to an integer format.
+const ID_FRAGMENT = compile_glsl("""
+    #version 450
+    layout(location = 0) in vec2 in_uv;
+    layout(location = 0) out uvec4 out_id;
+
+    void main() {
+        out_id = uvec4(in_uv * 255.0, 0, 1);
+    }
+    """, :frag)
 struct PictureConstants
     picture::UInt32
     level::Float32
@@ -850,10 +860,11 @@ end
     @test_throws "VK_FORMAT_R32G32B32A32_SFLOAT => VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT" GPUPipeline(
         window, PICTURE_VERTEX, PICTURE_FRAGMENT; blend = true, color_format = target.format,
         depth_format = VK_FORMAT_UNDEFINED)
-    @test GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; depth = false,
+    # An integer format is written integers: a shader's floats would be undefined there.
+    @test GPUPipeline(window, PICTURE_VERTEX, ID_FRAGMENT; depth = false,
                       color_format = VK_FORMAT_R8G8B8A8_UINT, depth_format = VK_FORMAT_UNDEFINED) isa GPUPipeline
     @test_throws "VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT" GPUPipeline(
-        window, PICTURE_VERTEX, PICTURE_FRAGMENT; blend = true, color_format = VK_FORMAT_R8G8B8A8_UINT,
+        window, PICTURE_VERTEX, ID_FRAGMENT; blend = true, color_format = VK_FORMAT_R8G8B8A8_UINT,
         depth_format = VK_FORMAT_UNDEFINED)
     @test_throws "VK_FORMAT_D24_UNORM_S8_UINT" GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT;
                                                            depth_format = VK_FORMAT_D24_UNORM_S8_UINT)
