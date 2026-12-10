@@ -13,7 +13,7 @@ using FrontPane.LibVulkan
 vkCmdDraw(window, command_buffer, 3, 1, 0, 0)
 ```
 
-Its types come in four kinds:
+Its types come in five kinds:
 
 - **Handles**, such as `VkBuffer` and `VkDevice`: a struct of its own for each
   kind of object, around the driver's `Ptr{Cvoid}`. `VkBuffer(C_NULL)` is a
