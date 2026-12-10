@@ -30,7 +30,8 @@ kerning, and combining marks go where the faces' 'GPOS' tables attach them,
 so that an accent sits on a capital as it does on a lowercase letter. A mark
 at the start of the text is drawn on a dotted circle. Emoji sequences can
 form a single glyph. Other ligatures, right-to-left text and scripts that
-need contextual forms are not handled.
+need contextual forms are not handled. Color glyphs, such as emoji, are not
+drawn yet; their room is left blank.
 
 Glyphs are rendered the first time they are drawn and kept in the window's
 atlas (see [`clear_atlas!`](@ref)). The whole of `text` is laid out, but a

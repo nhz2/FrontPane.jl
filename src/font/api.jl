@@ -36,7 +36,8 @@ Create fonts once and reuse them. They need no closing and can be shared
 between windows and tasks.
 
 See also [`JULIAMONO`](@ref), [`DEJAVU_SANS`](@ref), [`font_metrics`](@ref),
-[`measure_text`](@ref), [`measure_ink`](@ref), [`layout_text`](@ref).
+[`measure_text`](@ref), [`measure_ink`](@ref), [`layout_text`](@ref),
+[`islinebreak`](@ref), [`GlyphBitmaps`](@ref), [`ColorGlyphBitmaps`](@ref).
 """
 Font
 
@@ -185,10 +186,10 @@ Positions, dimensions and pen advances are whole pixels. The bitmap bounds
 match the rendering functions at the same size, so space can be allocated
 before rendering.
 
-The second form also calls `pen_at(pen::Int, joined::Bool)` for every
-character, including those with no visible glyph. `pen` is its position
-before drawing; `joined` means it belongs with the preceding character and
-has no separate caret stop. See [`text_pens!`](@ref).
+The second form also calls `pen_at(pen::Int, joined::Bool)` once for every
+character, in order, including those with no visible glyph. `pen` is its
+position before drawing; `joined` means it belongs with the preceding
+character and has no separate caret stop. See [`text_pens!`](@ref).
 
 Face selection follows [`Font`](@ref). Supported emoji sequences, such as
 flags, keycaps and joined emoji, use one color glyph from the first face
@@ -238,9 +239,9 @@ control characters are recorded before any kerning of the following letter.
 
 The second form also fills `joined` with one Boolean per character. A true
 entry means there is no separate caret stop before that character: it is
-an attached combining mark, part of an emoji sequence, an invisible character
-after another character, or the line feed in `"\\r\\n"`. Missing or unattached
-combining marks are not joined.
+an attached combining mark, a later character of an emoji sequence drawn as
+one glyph, an invisible character after another character, or the line feed
+in `"\\r\\n"`. Missing or unattached combining marks are not joined.
 """
 function text_pens!(pens::Vector{Float64}, font::Font, text::StringOrView, size_key::Int32,
                     options::LayoutOptions = LayoutOptions())
@@ -500,8 +501,9 @@ The `color` flag from [`layout_text`](@ref) selects this function or
 
 Supports layered color glyphs (COLR version 0/CPAL, using the first palette)
 and embedded PNG glyphs (CBDT/CBLC), scaled to the requested size.
-Glyphs with layers that require the text color use their plain outline
-instead. Unreadable images render as transparent pixels.
+Layered glyphs that use the text color are plain glyphs, which
+[`render_glyphs!`](@ref) draws from their outline. Unreadable images render as
+transparent pixels.
 """
 function render_color_glyphs!(out::ColorGlyphBitmaps, face::FontFace, size_key::Int32,
                               glyphs::AbstractVector{UInt32})
