@@ -15,6 +15,6 @@ function label!(window::Window, rect::Rect, text::String;
     align in (:left, :center, :right) ||
         throw(ArgumentError("`align` must be :left, :center or :right, got :$align"))
     window.gui.used = true
-    _draw_label!(window, text, pixel_rect(window, rect), convert(RGBA{Float32}, color); align)
+    _draw_label!(window, text, pixel_rect(window, rect), _rgba8(color); align)
     return
 end

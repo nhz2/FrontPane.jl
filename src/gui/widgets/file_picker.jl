@@ -23,7 +23,7 @@ const _NO_FILTERS = Pair{String,Vector{String}}[]
 const _FILE_DIALOG_PANEL = Rect(0.1, 0.1, 0.8, 0.8)
 
 # The color of what the panel says about a path it did not take.
-const _FILE_PICKER_NOTICE = RGBA{Float32}(0.96, 0.70, 0.36, 1)
+const _FILE_PICKER_NOTICE = RGBA{N0f8}(0.96, 0.70, 0.36, 1)
 
 """
     FileDialogResult
@@ -658,9 +658,9 @@ function _draw_file_picker!(window::Window, options::FileDialogOptions, panel::P
     gui = window.gui
     style = gui.style
     edge = max(1.0, _px(window, 1))
-    draw_rect!(window, PixelRect(0, 0, window.size[1], window.size[2]), RGBA{Float32}(0, 0, 0, 0.5))
+    draw_rect!(window, PixelRect(0, 0, window.size[1], window.size[2]), RGBA{N0f8}(0, 0, 0, 0.5))
     draw_rect!(window, panel, style.border)
-    draw_rect!(window, inset(panel, edge), RGBA{Float32}(style.panel.r, style.panel.g, style.panel.b, 1))
+    draw_rect!(window, inset(panel, edge), RGBA{N0f8}(style.panel.r, style.panel.g, style.panel.b, 1))
     _draw_label!(window, options.title, heading, style.text)
 
     # The room to drop on, outlined in the accent color while something that

@@ -156,16 +156,17 @@ end
 # ---------------------------------------------------------------------------
 # Rendering.
 
-# Render bitmap glyph `b` of `strike` of `face` at `size_key` into `pixels`, as
-# premultiplied RGBA, `width` by `height` pixels whose top-left corner is
-# `left` right of the pen and `top` above the baseline: its box (see
-# `_glyph_box`), which the image is scaled into. Its pixels are all zero
-# already. An image that cannot be read draws nothing.
-function _render_bitmap_glyph!(pixels::AbstractVector{UInt8}, face::FontFace, strike::BitmapStrike,
+# Render bitmap glyph `b` of `strike` of `face` at `size_key` into `colors`,
+# four numbers a pixel, in linear light with alpha multiplied in, `width` by
+# `height` pixels whose top-left corner is `left` right of the pen and `top`
+# above the baseline: its box (see `_glyph_box`), which the image is scaled
+# into. They are all zero already. An image that cannot be read draws
+# nothing.
+function _render_bitmap_glyph!(colors::Vector{Float32}, face::FontFace, strike::BitmapStrike,
                                b::BitmapGlyph, size_key::Int64, left::Int, top::Int, width::Int, height::Int)
     image = _decode_png(face.data, b.png, b.png_length)
     image === nothing && return
-    rgba, image_width, image_height = image
+    straight, image_width, image_height = image
     # Where the image goes, in pixels of the text: the pixels of its size,
     # scaled by how much bigger the text is. Its columns and rows are spread
     # over that evenly.
@@ -176,27 +177,31 @@ function _render_bitmap_glyph!(pixels::AbstractVector{UInt8}, face::FontFace, st
     per_y = image_height / (b.height * scale_y)
     columns = _resampling_weights(width, (left - image_left) * per_x, per_x, image_width)
     rows = _resampling_weights(height, (image_top - top) * per_y, per_y, image_height)
-    # The rows of the image that are used, scaled across, and then down.
+    # The rows of the image that are used, in linear light with alpha
+    # multiplied in, scaled across, and then down.
     across = zeros(Float32, 4width, image_height)
     used = falses(image_height)
     foreach(row -> foreach(r -> used[r[1] + 1] = true, row), rows)
+    linear = zeros(Float32, 4image_width)
     for r in 1:image_height
         used[r] || continue
-        for (x, column) in enumerate(columns), (c, weight) in column
+        for c in 0:image_width - 1
             from = 4(image_width * (r - 1) + c)
-            for k in 1:4
-                across[4(x - 1) + k, r] += weight * rgba[from + k]
+            a = straight[from + 4] / 255.0f0
+            for k in 1:3
+                linear[4c + k] = SRGB_DECODED[straight[from + k] + 1] * a
             end
+            linear[4c + 4] = a
+        end
+        for (x, column) in enumerate(columns), (c, weight) in column, k in 1:4
+            across[4(x - 1) + k, r] += weight * linear[4c + k]
         end
     end
     for (y, row) in enumerate(rows), x in 1:width
-        value = ntuple(k -> sum(weight * across[4(x - 1) + k, r + 1] for (r, weight) in row; init = 0.0f0), 4)
-        alpha = round(UInt8, clamp(value[4], 0, 255))
         to = 4(width * (y - 1) + x - 1)
-        for k in 1:3
-            pixels[to + k] = min(alpha, round(UInt8, clamp(value[k], 0, 255)))
+        for k in 1:4
+            colors[to + k] = sum(weight * across[4(x - 1) + k, r + 1] for (r, weight) in row; init = 0.0f0)
         end
-        pixels[to + 4] = alpha
     end
     return
 end
@@ -238,8 +243,9 @@ _be32(data::Vector{UInt8}, at::Int) =
     Int(data[at + 1]) << 24 | Int(data[at + 2]) << 16 | Int(data[at + 3]) << 8 | Int(data[at + 4])
 
 # The PNG image of `length` bytes from `start` (counting from 0) of `data`, as
-# premultiplied RGBA, 4 bytes a pixel row by row, with its width and height;
-# or `nothing` if it is damaged, too big, or not a PNG image.
+# RGBA, sRGB-encoded with straight alpha, as PNG has it, 4 bytes a pixel row
+# by row, with its width and height; or `nothing` if it is damaged, too big,
+# or not a PNG image.
 function _decode_png(data::Vector{UInt8}, start::Int, png_length::Int)
     stop = start + png_length
     (0 <= start && stop <= length(data) && png_length >= 8 &&
@@ -319,11 +325,9 @@ function _png_pixels(compressed::Vector{UInt8}, format::PngFormat, passes::Vecto
             for column in 0:w - 1
                 pixel = _png_pixel(line, column, format)
                 to = 4(width * y + x0 + column * dx)
-                alpha = pixel[4]
-                for k in 1:3
-                    rgba[to + k] = UInt8(div(Int(pixel[k]) * alpha + 127, 255))
+                for k in 1:4
+                    rgba[to + k] = pixel[k]
                 end
-                rgba[to + 4] = alpha
             end
             at += 1 + bytes
         end

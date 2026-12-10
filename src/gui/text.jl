@@ -30,8 +30,8 @@ kerning, and combining marks go where the faces' 'GPOS' tables attach them,
 so that an accent sits on a capital as it does on a lowercase letter. A mark
 at the start of the text is drawn on a dotted circle. Emoji sequences can
 form a single glyph. Other ligatures, right-to-left text and scripts that
-need contextual forms are not handled. Color glyphs, such as emoji, are not
-drawn yet; their room is left blank.
+need contextual forms are not handled. Color glyphs, such as emoji, are
+drawn in their own colors, at the opacity of `color`.
 
 Glyphs are rendered the first time they are drawn and kept in the window's
 atlas (see [`clear_atlas!`](@ref)). The whole of `text` is laid out, but a
@@ -41,12 +41,15 @@ glyph that cannot be seen, because it is outside the window or the clip
 This must be called between `begin_drawing!` and `end_drawing!`.
 """
 function draw_text!(window::Window, text::StringOrView, x::Real, y::Real; size::Real,
-                    color::Colorant = RGBA{Float32}(1, 1, 1, 1), font::Font = window.gui.font)
+                    color::Colorant = RGBA{N0f8}(1, 1, 1, 1), font::Font = window.gui.font)
     _check_drawing(window)
     atlas = window.gui.atlas
     key = font_size_key(size)
     metrics = font_metrics(font, size)
-    rgba = convert(RGBA{Float32}, color)
+    # Plain glyphs are white in the atlas, and take the text's color from
+    # their vertices; color glyphs are drawn as they are, at its opacity.
+    plain = _rgba8(color)
+    opacity = RGBA{N0f8}(1, 1, 1, plain.alpha)
     placed = empty!(atlas.placed)
     # Snap the origin; the pen moves by whole pixels from there, so a string
     # is the same pixels wherever it is drawn.
@@ -56,13 +59,10 @@ function draw_text!(window::Window, text::StringOrView, x::Real, y::Real; size::
     # `push_clip!`) are rendered and drawn: of a long line scrolled sideways,
     # most cannot.
     clip_x, clip_y, clip_width, clip_height = _current_clip(window)
-    width = layout_text(font, text, key) do face, glyph, color, left, top, w, h
-        # Color glyphs take their room, but are not drawn yet: the atlas has
-        # no colors.
-        color && return
+    width = layout_text(font, text, key) do face, glyph, in_color, left, top, w, h
         seen = origin_x + left < clip_x + clip_width && origin_x + left + w > clip_x &&
                baseline - top < clip_y + clip_height && baseline - top + h > clip_y
-        seen && push!(placed, PlacedGlyph(face, glyph, left, top, w, h))
+        seen && push!(placed, PlacedGlyph(face, glyph, in_color, left, top, w, h))
         return
     end
     _add_glyphs!(atlas, font, key, placed)
@@ -74,6 +74,7 @@ function draw_text!(window::Window, text::StringOrView, x::Real, y::Real; size::
         right, bottom = left + p.width, top + p.height
         u0, v0 = glyph.u, glyph.v
         u1, v1 = u0 + p.width, v0 + p.height
+        rgba = p.color ? opacity : plain
         a = Vertex(left, top, u0, v0, rgba)
         b = Vertex(right, top, u1, v0, rgba)
         c = Vertex(right, bottom, u1, v1, rgba)

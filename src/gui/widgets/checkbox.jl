@@ -54,7 +54,7 @@ function checkbox!(window::Window, id::ID, rect::Rect, label::String, checked::B
         mark = _check_mark(gui.atlas, Int(side))
         shape = empty!(gui.shape)
         _quad!(shape, box.x, box.y, box.x + side, box.y + side,
-               mark.u, mark.v, mark.u + side, mark.v + side, text)
+               mark.u, mark.v, mark.u + side, mark.v + side, _rgba8(text))
         draw_tri!(window, shape)
     end
     _, beside = cut_left(rect, side; gap = _px(window, style.padding) + 2)

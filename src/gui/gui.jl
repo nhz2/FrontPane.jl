@@ -20,25 +20,32 @@ can be assigned.
   `widget`, `hover`, `accent`, `accent_hover` (in place of `accent` under the
   mouse, as on a checked checkbox), `selection` (behind selected text),
   `field`, `border`, `text`, `dim_text`. A widget given `enabled = false` draws its
-  text in `dim_text`, and `disabled` where it would use `accent`.
+  text in `dim_text`, and `disabled` where it would use `accent`. Each is an
+  `RGBA{N0f8}`, 8-bit sRGB with straight alpha, as a [`Vertex`](@ref) holds
+  its color, so widgets draw them as they are; any `Colors.jl` color
+  assigned is converted to one.
 """
 Base.@kwdef mutable struct Style
     font_size::Float64 = 14
     padding::Float64 = 6
     scrollbar_width::Float64 = 10
     line_spacing::Float64 = 1.2
-    panel::RGBA{Float32} = RGBA{Float32}(0.11, 0.12, 0.15, 0.94)
-    widget::RGBA{Float32} = RGBA{Float32}(0.22, 0.24, 0.29, 1)
-    hover::RGBA{Float32} = RGBA{Float32}(0.29, 0.32, 0.39, 1)
-    accent::RGBA{Float32} = RGBA{Float32}(0.20, 0.44, 0.82, 1)
-    accent_hover::RGBA{Float32} = RGBA{Float32}(0.29, 0.53, 0.90, 1)
-    selection::RGBA{Float32} = RGBA{Float32}(0.20, 0.44, 0.82, 0.55)
-    field::RGBA{Float32} = RGBA{Float32}(0.06, 0.07, 0.09, 1)
-    border::RGBA{Float32} = RGBA{Float32}(0.36, 0.39, 0.46, 1)
-    text::RGBA{Float32} = RGBA{Float32}(0.93, 0.94, 0.96, 1)
-    dim_text::RGBA{Float32} = RGBA{Float32}(0.62, 0.65, 0.71, 1)
-    disabled::RGBA{Float32} = RGBA{Float32}(0.33, 0.36, 0.43, 1)
+    panel::RGBA{N0f8} = RGBA{N0f8}(0.11, 0.12, 0.15, 0.94)
+    widget::RGBA{N0f8} = RGBA{N0f8}(0.22, 0.24, 0.29, 1)
+    hover::RGBA{N0f8} = RGBA{N0f8}(0.29, 0.32, 0.39, 1)
+    accent::RGBA{N0f8} = RGBA{N0f8}(0.20, 0.44, 0.82, 1)
+    accent_hover::RGBA{N0f8} = RGBA{N0f8}(0.29, 0.53, 0.90, 1)
+    selection::RGBA{N0f8} = RGBA{N0f8}(0.20, 0.44, 0.82, 0.55)
+    field::RGBA{N0f8} = RGBA{N0f8}(0.06, 0.07, 0.09, 1)
+    border::RGBA{N0f8} = RGBA{N0f8}(0.36, 0.39, 0.46, 1)
+    text::RGBA{N0f8} = RGBA{N0f8}(0.93, 0.94, 0.96, 1)
+    dim_text::RGBA{N0f8} = RGBA{N0f8}(0.62, 0.65, 0.71, 1)
+    disabled::RGBA{N0f8} = RGBA{N0f8}(0.33, 0.36, 0.43, 1)
 end
+
+# A color assigned to a field is converted as a `Vertex` converts its color:
+# clamped to 0 to 1 and rounded to 8 bits.
+Base.setproperty!(style::Style, name::Symbol, color::Colorant) = setfield!(style, name, _rgba8(color))
 
 # FrontPane's own IDs (see `ID`, in `events.jl`) have a fourth number that is
 # not 0: 1 for "no widget", 2 for the parts of popups.

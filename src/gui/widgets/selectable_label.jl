@@ -46,6 +46,6 @@ function selectable_label!(window::Window, id::ID, rect::Rect, text::String;
     _take_use!(window.gui, id, :selectable_label)   # only to reject another widget's
     _, focused = _line_input!(window, id, rect, text, hovered, held; editable = false, align)
     _draw_line!(window, rect, text, focused; editable = false,
-                color = convert(RGBA{Float32}, color), align)
+                color = _rgba8(color), align)
     return
 end

@@ -123,28 +123,42 @@ end
 end
 
 @testset "text with color glyphs" begin
-    # Color glyphs take their room, but are not drawn yet: the letters after
-    # one are where they would be after a space as wide.
+    # Color glyphs are drawn in their own colors, in their room: the letters
+    # after one are where they would be after it.
     black = colorant"black"
     font = Font(JULIAMONO, TWEMOJI)
-    emoji = measure_text(TWEMOJI, "😀"; size = 24)[1]
-    with_emoji = render() do window
-        @test draw_text!(window, "a😀b", 20, 20; size = 24, color = black, font)[1] ==
+    emoji = Int(measure_text(TWEMOJI, "😀"; size = 24)[1])
+    a = Int(measure_text(JULIAMONO, "a"; size = 24)[1])
+    text(color) = render() do window
+        @test draw_text!(window, "a😀b", 20, 20; size = 24, color, font)[1] ==
               measure_text(font, "a😀b"; size = 24)[1]
     end
-    a = measure_text(JULIAMONO, "a"; size = 24)[1]
+    with_emoji = text(black)
     letters = render() do window
         draw_text!(window, "a", 20, 20; size = 24, color = black)
         draw_text!(window, "b", 20 + a + emoji, 20; size = 24, color = black)
     end
-    @test with_emoji == letters
+    room = 21 + a:20 + a + emoji                     # the emoji's columns
+    others = setdiff(axes(letters, 2), room)
+    @test with_emoji[:, others] == letters[:, others]
+    @test all(==(PAPER), letters[:, room]) && count(!=(PAPER), with_emoji[:, room]) > 100
+    # Twemoji's grinning face is yellow, #FFCC4D, in the middle of its upper half.
+    ascent = FrontPane.font_metrics(font, 24).ascent
+    middle = with_emoji[round(Int, 20 + ascent - 0.6 * 24), round(Int, 20 + a + emoji / 2)]
+    @test close_to(middle, RGB(1, 0.8, 0.302))
+    # The text's color does not tint it; its opacity is the emoji's.
+    @test text(colorant"red")[:, room] == with_emoji[:, room]
+    faded = text(RGBA(0, 0, 0, 0.5))[round(Int, 20 + ascent - 0.6 * 24), round(Int, 20 + a + emoji / 2)]
+    @test close_to(faded, RGB(1, 0.907, 0.759))      # halfway to white, in linear light
 end
 
 @testset "glyph atlas" begin
     black = colorant"black"
     window = headless(size = (300, 80), background = colorant"white")
     atlas = window.gui.atlas
-    @test size(atlas.pixels) == (256, 1024) && all(==(0xff), atlas.pixels[1:3, 1:3])
+    white = FrontPane.OPAQUE_WHITE
+    @test size(atlas.pixels) == (1024, 256) && all(==(white), atlas.pixels[1:3, 1:3])
+    uploaded() = atlas.dirty_top >= atlas.dirty_bottom && !window.atlas_lost
     @test sprint(show, atlas) == "GlyphAtlas(1024×256, 0 glyphs)"
     function frame()
         begin_drawing!(window)
@@ -154,8 +168,8 @@ end
     end
     before = frame()
     version = atlas.version
-    @test window.atlas_version == version
-    @test frame() == before && atlas.version == version && !window.texture_dirty   # no new upload
+    @test uploaded()
+    @test frame() == before && atlas.version == version && uploaded()   # nothing new to upload
 
     # Glyphs that are already there keep their place when the atlas grows.
     # A glyph that cannot be seen is not rendered: outside the window, or outside the clip.
@@ -177,16 +191,24 @@ end
         draw_text!(window, string(character), 0, 0; size)
     end
     end_drawing!(window)
-    @test size(atlas.pixels, 1) > 256 && atlas.version > version
-    @test frame() == before && window.atlas_version == atlas.version
-    @test all(==(0xff), atlas.pixels[1:3, 1:3])
+    @test size(atlas.pixels, 2) > 256 && atlas.version > version
+    @test frame() == before && uploaded()
+    @test all(==(white), atlas.pixels[1:3, 1:3])
+
+    # Only the rows that change are uploaded.
+    rows = FrontPane._used_rows(atlas)
+    begin_drawing!(window)
+    draw_text!(window, "Ω", 0, 0; size = 31)
+    @test atlas.dirty_bottom - atlas.dirty_top <= 40 && atlas.dirty_bottom <= rows + 40
+    end_drawing!(window)
+    @test uploaded() && frame() == before
 
     # Glyphs do not touch: every one has an empty texel around it.
     for glyph in values(atlas.glyphs)
         glyph.width == 0 && continue
         x, y = Int(glyph.u), Int(glyph.v)
-        @test all(iszero, atlas.pixels[y + glyph.height + 1, x + 1:x + glyph.width])
-        @test all(iszero, atlas.pixels[y + 1:y + glyph.height, x + glyph.width + 1])
+        @test all(iszero, atlas.pixels[x + 1:x + glyph.width, y + glyph.height + 1])
+        @test all(iszero, atlas.pixels[x + glyph.width + 1, y + 1:y + glyph.height])
     end
 
     # Glyphs are kept by face, so a font made again from the same file shares
@@ -203,7 +225,7 @@ end
     @test draw_abc(Font(Font(dejavu("DejaVuSerif")), JULIAMONO)) == count_before + 3
 
     # An image added to the texture can be drawn in the same frame as text.
-    block = add_to_atlas!(window, fill(0xff, 4, 4))
+    block = add_to_atlas!(window, fill(white, 4, 4))
     begin_drawing!(window)
     draw_text!(window, "Sphinx of black quartz", 5, 5; size = 18, color = black)
     rect!(window, 250, 40, 20, 20, black; u = block.x + 2, v = block.y + 2)
@@ -230,15 +252,15 @@ end
         draw_text!(window, string(character), 0, 0; size)
     end
     end_drawing!(window)
-    @test size(atlas.pixels, 1) > 256
+    @test size(atlas.pixels, 2) > 256
     version = atlas.version
     clear_atlas!(window)
-    @test size(atlas.pixels) == (256, 1024) && isempty(atlas.glyphs) && isempty(atlas.discs)
-    @test all(==(0xff), atlas.pixels[1:3, 1:3]) && count(!iszero, atlas.pixels) == 9
+    @test size(atlas.pixels) == (1024, 256) && isempty(atlas.glyphs) && isempty(atlas.discs)
+    @test all(==(FrontPane.OPAQUE_WHITE), atlas.pixels[1:3, 1:3]) && count(!iszero, atlas.pixels) == 9
     @test atlas.version > version
     # Everything is drawn again as it was.
     @test frame() == before
-    @test !isempty(atlas.glyphs) && window.atlas_version == atlas.version
+    @test !isempty(atlas.glyphs) && atlas.dirty_top >= atlas.dirty_bottom
     # Not in the middle of a frame.
     begin_drawing!(window)
     @test_throws ArgumentError clear_atlas!(window)

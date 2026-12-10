@@ -1925,6 +1925,11 @@ end
     @test all(==(RGBA{N0f8}(1, 0, 0, 1)), screenshot(window)[21:50, 21:120])
     window.gui.style = Style(font_size = 20)
     @test window.gui.style.font_size == 20
+    # Colors are kept as a vertex keeps its color: 8-bit sRGB, clamped.
+    window.gui.style.accent = RGB(1.5, 0.5, NaN)
+    @test window.gui.style.accent === RGBA{N0f8}(1, 0.502, 0, 1)
+    window.gui.style.text = colorant"orange"
+    @test window.gui.style.text === RGBA{N0f8}(1, 0.647, 0, 1)
 
     # When widgets stop being drawn, nothing stays pressed, focused or in text input.
     text = Ref("")

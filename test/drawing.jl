@@ -10,6 +10,11 @@
     @test_throws ArgumentError draw_tri!(window, Vertex(0, 0, 0, 0, WHITE),
                                          Vertex(1, 0, 0, 0, WHITE), Vertex(0, 1, 0, 0, WHITE))
     @test_throws ArgumentError push_clip!(window, PixelRect(0, 0, 1, 1))
+    # A vertex's color is 8-bit sRGB with straight alpha: clamped, rounded,
+    # NaN taken as 0.
+    @test sizeof(Vertex) == 20
+    @test Vertex(0, 0, 0, 0, RGBA(2, NaN, 0.5, -1)).color == RGBA{N0f8}(1, 0, 0.502, 0)
+    @test Vertex(0, 0, 0, 0, RGB(0.2, 0.4, 0.6)).color == RGBA{N0f8}(0.2, 0.4, 0.6, 1)
 
     # An empty frame is the background.
     @test begin_drawing!(window) === nothing
@@ -97,11 +102,12 @@ end
 
 @testset "texture" begin
     window = headless(size = (40, 20))
-    # Column 1 is opaque, column 2 is transparent; row 2 is half.
-    image = UInt8[0xff 0x00; 0x80 0x80]
+    # White masks: column 1 is opaque, column 2 is transparent; row 2 is half.
+    mask = FrontPane._coverage_texel
+    image = [mask(0xff) mask(0x00); mask(0x80) mask(0x80)]
     where = add_to_atlas!(window, image)
     @test where isa PixelRect && (where.width, where.height) == (2, 2)
-    image .= 0x00                                         # the image was copied
+    image .= mask(0x00)                                   # the image was copied
     function draw()
         begin_drawing!(window)
         x, y = where.x, where.y
@@ -120,8 +126,8 @@ end
     @test draw() == shot                                  # it stays in the texture
 
     # Images do not disturb each other, plain shapes, or text, in one frame.
-    ramp = add_to_atlas!(window, [0.0 1.0])
-    solid = add_to_atlas!(window, fill(Gray{N0f8}(1), 3, 5))
+    ramp = add_to_atlas!(window, [mask(0x00) mask(0xff)])
+    solid = add_to_atlas!(window, fill(mask(0xff), 3, 5))
     @test (ramp.width, ramp.height) == (2, 1) && (solid.width, solid.height) == (5, 3)
     @test draw() == shot
     begin_drawing!(window)
@@ -146,14 +152,25 @@ end
     @test all(==(RGBA{N0f8}(1, 0, 0, 1)), shot[11:20, 21:40])
 
     # Many images: the atlas grows and earlier rectangles stay valid.
-    rects = [add_to_atlas!(window, fill(UInt8(i), 40, 100)) for i in 1:60]
+    rects = [add_to_atlas!(window, fill(mask(UInt8(i)), 40, 100)) for i in 1:60]
     @test allunique((r.x, r.y) for r in rects)
-    @test size(window.gui.atlas.pixels, 1) > 256
-    @test all(window.gui.atlas.pixels[Int(r.y) + 20, Int(r.x) + 50] == i for (i, r) in enumerate(rects))
+    @test size(window.gui.atlas.pixels, 2) > 256
+    @test all(window.gui.atlas.pixels[Int(r.x) + 50, Int(r.y) + 20] == mask(UInt8(i)) for (i, r) in enumerate(rects))
     @test draw()[:, 1:10] == fill(RGBA{N0f8}(1, 1, 1, 1), 20, 10)
 
-    @test_throws ArgumentError add_to_atlas!(window, zeros(UInt8, 0, 4))
-    @test_throws ArgumentError add_to_atlas!(window, zeros(UInt8, 4, 2000))
+    # A color image is drawn in its colors, times the vertex color: half
+    # transparent full red is sRGB-encoded half red in linear light.
+    half_red = add_to_atlas!(window, fill(RGBA{N0f8}(0.737, 0, 0, 0.5), 2, 2))
+    begin_drawing!(window)
+    rect!(window, 0, 0, 20, 20, WHITE; u = half_red.x + 1, v = half_red.y + 1)
+    rect!(window, 20, 0, 20, 20, RGBA(1, 1, 1, 0.5); u = half_red.x + 1, v = half_red.y + 1)
+    end_drawing!(window)
+    shot = screenshot(window)
+    @test all(pixel -> close_to(pixel, RGB(0.737, 0, 0)), shot[:, 1:20])          # over black
+    @test all(pixel -> close_to(pixel, RGB(0.537, 0, 0)), shot[:, 21:40])         # a quarter of it
+
+    @test_throws ArgumentError add_to_atlas!(window, zeros(RGBA{N0f8}, 0, 4))
+    @test_throws ArgumentError add_to_atlas!(window, zeros(RGBA{N0f8}, 4, 2000))
     close(window)
     @test_throws ArgumentError add_to_atlas!(window, image)
 end
