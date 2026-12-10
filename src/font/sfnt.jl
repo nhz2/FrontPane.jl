@@ -222,6 +222,91 @@ function _read_name(t::SfntTable, id::Int)
 end
 
 # ---------------------------------------------------------------------------
+# Color glyphs, from the 'COLR' table: version 0, which makes a glyph of
+# layers, each a glyph of its own in one of the colors of the 'CPAL' table.
+# (Version 1 keeps such layers too, and adds gradients, transforms and more,
+# which are not read.) The layers are blended when the glyph is rendered (see
+# `_render_layers!`).
+
+# The palette index that stands for the color of the text.
+const TEXT_COLOR = 0xffff
+
+# The colors of the first palette of 'CPAL', as `ColorLayer` has them; none
+# if it is damaged, as FreeType has none then either.
+function _first_palette(cpal::SfntTable)
+    entries, palettes, records = Int(_u16(cpal, 2)), Int(_u16(cpal, 4)), Int(_u16(cpal, 6))
+    first = palettes > 0 ? Int(_u16(cpal, 12)) : records
+    first + entries <= records || return NTuple{4,UInt8}[]
+    at = Int(_u32(cpal, 8)) + 4first
+    return [(_u8(cpal, at + 4k + 2), _u8(cpal, at + 4k + 1), _u8(cpal, at + 4k), _u8(cpal, at + 4k + 3))
+            for k in 0:entries - 1]         # stored as blue, green, red, alpha
+end
+
+# Which glyphs are drawn in color, by glyph, or an empty vector if none are,
+# and the layers of each. The box in `boxes` of each one becomes the box
+# around its layers': the glyph's own outline is what is drawn where color is
+# not, and in many emoji fonts it is nothing. A face whose 'COLR' or 'CPAL' is
+# damaged is read as if it had neither, with `boxes` as they were.
+#
+# A glyph is not drawn in color if a layer of it is in the color of the text:
+# that layer is meant to match the text, so the bitmap would depend on the text
+# color. It is drawn as its own outline instead, as a face without colors would
+# draw it. Neither is a glyph whose layers are glyphs the face does not have,
+# are in colors the palette does not have, or have nothing to draw. Of two
+# records of a glyph, the first is read.
+function _color_layers(tables::Dict{String,SfntTable}, boxes::Vector{NTuple{4,Int32}})
+    none = (Bool[], Dict{UInt32,Vector{ColorLayer}}())
+    colr, cpal = get(tables, "COLR", nothing), get(tables, "CPAL", nothing)
+    (colr === nothing || cpal === nothing) && return none
+    try
+        _u16(colr, 0) <= 1 || return none
+        palette = _first_palette(cpal)
+        base_count, bases = Int(_u16(colr, 2)), Int(_u32(colr, 4))
+        layers, layer_count = Int(_u32(colr, 8)), Int(_u16(colr, 12))
+        glyph_count = length(boxes)
+        found = Dict{UInt32,Vector{ColorLayer}}()
+        found_boxes = Dict{UInt32,NTuple{4,Int32}}()
+        for b in 0:base_count - 1
+            record = bases + 6b
+            glyph, first, count = Int(_u16(colr, record)), Int(_u16(colr, record + 2)), Int(_u16(colr, record + 4))
+            # Glyph 0, the "missing glyph" box, is what is drawn when nothing
+            # else is, so it is always one that can be.
+            (0 < glyph < glyph_count && count > 0 && first + count <= layer_count &&
+             !haskey(found, UInt32(glyph))) || continue
+            left = bottom = typemax(Int32)
+            right = top = typemin(Int32)
+            glyph_layers = ColorLayer[]
+            for l in first:first + count - 1
+                layer, index = Int(_u16(colr, layers + 4l)), Int(_u16(colr, layers + 4l + 2))
+                # A palette has at most 65535 colors, so this refuses the text color too.
+                if layer >= glyph_count || index == TEXT_COLOR || index >= length(palette)
+                    empty!(glyph_layers)
+                    break
+                end
+                x0, y0, x1, y1 = boxes[layer + 1]   # its outline's, as `boxes` are not changed yet
+                x0 == x1 && continue                # a layer with nothing to draw
+                left, bottom = min(left, x0), min(bottom, y0)
+                right, top = max(right, x1), max(top, y1)
+                push!(glyph_layers, ColorLayer(layer, palette[index + 1]))
+            end
+            isempty(glyph_layers) && continue
+            found[glyph] = glyph_layers
+            found_boxes[glyph] = (left, bottom, right, top)
+        end
+        isempty(found) && return none
+        color = fill(false, glyph_count)
+        for (glyph, box) in found_boxes
+            color[glyph + 1] = true
+            boxes[glyph + 1] = box
+        end
+        return color, found
+    catch e
+        e isa ArgumentError || rethrow()
+        return none
+    end
+end
+
+# ---------------------------------------------------------------------------
 # The face: everything layout needs from the file.
 
 function _face_id(data::Vector{UInt8}, index::Int)
@@ -281,10 +366,14 @@ function FontFace(data::Vector{UInt8}, index::Int)
     gpos_kerning, glyph_classes, mark_classes, mark_sets, lookups, script_lookups = _read_positioning(tables, Int(glyph_count))
     # The outlines are read by FreeType, which reads them as it renders them.
     boxes = _outline_boxes(data, index, glyph_count)
+    color_glyphs, color_layers = _color_layers(tables, boxes)
+    bitmaps = _read_color_bitmaps(tables, Int(glyph_count))
+    color_glyphs = _add_bitmap_glyphs!(color_glyphs, boxes, bitmaps, units_per_em)
+    ligatures = _read_ligatures(tables, Int(glyph_count), color_glyphs)
     kern_lookups = [filter(i -> lookups[i].type == 2, indices) for indices in script_lookups]
     mark_lookups = _mark_lookups(glyph_classes, mark_classes, mark_sets, lookups, script_lookups)
     return FontFace(data, Int32(index), _face_id(data, index), family, style, units_per_em,
                     ascender, descender, line_gap, glyph_count, charmap, _low_glyphs(charmap), advances, boxes,
-                    kerning, gpos_kerning, glyph_classes, mark_classes, mark_sets, lookups, script_lookups,
+                    color_glyphs, color_layers, bitmaps, ligatures, kerning, gpos_kerning, glyph_classes, mark_classes, mark_sets, lookups, script_lookups,
                     kern_lookups, mark_lookups)
 end

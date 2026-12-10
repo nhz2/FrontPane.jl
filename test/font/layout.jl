@@ -8,7 +8,7 @@ const HAN = string(Char(0x4e2d))     # the CJK ideograph "middle", which no Deja
 # have nothing to draw. What face a space takes shows in a neutral character
 # after it, which stays in that face.
 faces_of(font, text) =
-    (out = Int[]; FrontPane.layout_text((face, glyph, pen, _...) -> push!(out, face),
+    (out = Int[]; FrontPane.layout_text((face, glyph, _...) -> push!(out, face),
                                           font, text, Int32(64 * 20)); out)
 
 @testset "measuring text" begin
@@ -45,7 +45,7 @@ end
     # face's missing glyph.
     @test measure_text(font, String(UInt8[0xff]); size = 20)[1] == missing_box
     glyphs = UInt32[]
-    FrontPane.layout_text((face, glyph, pen, _...) -> push!(glyphs, glyph), font,
+    FrontPane.layout_text((face, glyph, _...) -> push!(glyphs, glyph), font,
                             "a$(HAN)" * String(UInt8[0xff]), Int32(64 * 20))
     @test glyphs[1] != 0 && glyphs[2:3] == [0, 0]
     @test faces_of(Font(Font(dejavu("DejaVuSans-ExtraLight")), font), HAN) == [1]
@@ -170,7 +170,7 @@ end
     # The same pens as the letters `layout_text` places: a letter's bitmap is
     # where its box is from the pen.
     origins = Int[]
-    FrontPane.layout_text(font, "AVa b", key) do face, glyph, x, y, w, h
+    FrontPane.layout_text(font, "AVa b", key) do face, glyph, _, x, y, w, h
         push!(origins, x - FrontPane._glyph_box(font.faces[face], glyph, Int64(key))[1])
     end
     @test origins == pens("AVa b")[[1, 2, 3, 5]]

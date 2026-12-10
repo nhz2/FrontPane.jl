@@ -46,6 +46,49 @@ const JULIAMONO_PATH = joinpath(artifact_path(artifact_hash("JuliaMono", ARTIFAC
 const DEJAVU = joinpath(artifact_path(artifact_hash("DejaVu", ARTIFACTS_TOML)), "dejavu-fonts-ttf-2.37", "ttf")
 dejavu(name) = joinpath(DEJAVU, name * ".ttf")
 
+# Font files the package does not come with, downloaded the first time the
+# tests need them, checked, and kept as an artifact, whose tree hash is
+# `tree`, for the next time: a vector of (URL, name, SHA-256).
+function downloaded_artifact(tree::Base.SHA1, files)
+    if !artifact_exists(tree)
+        made = create_artifact() do dir
+            for (url, name, hash) in files
+                path = joinpath(dir, name)
+                download(url, path)
+                bytes2hex(open(sha256, path)) == hash || error("$url is not the file the tests know")
+                # The tree hash counts whether a file is executable. On
+                # Windows a downloaded file takes its folder's permissions,
+                # which can make it executable, so set them as Pkg does.
+                chmod(path, 0o644)
+            end
+        end
+        made == tree || error("the artifact of $(first.(files)) is $made, not $tree")
+    end
+    return artifact_path(tree)
+end
+
+# Mozilla's build of Twemoji, a font of color emoji ('COLR' version 0).
+twemoji_path() = joinpath(downloaded_artifact(Base.SHA1("cdb4ce20e074d6b6a67659a99b0721deb963a769"), [
+    ("https://github.com/mozilla/twemoji-colr/releases/download/v0.7.0/Twemoji.Mozilla.ttf",
+     "Twemoji.Mozilla.ttf", "6d90152ee0d29e82fe2a87793af5aa4b7ad13e6538360889e141e81ed299ee8e")]),
+    "Twemoji.Mozilla.ttf")
+
+# Small fonts of color bitmaps ('CBLC' and 'CBDT') from HarfBuzz's tests: a
+# few glyphs of Noto Color Emoji, kept with each kind of index of where the
+# images are, and in one or two sizes, and two fonts with the images' metrics
+# in the index.
+const CBDT_FONTS = [
+    ("NotoColorEmoji.subset.ttf", "67c04abfbef8f3a1102d21ae8112adeb4fed7e74a05dc1e40825d81b82086ab7"),
+    ("NotoColorEmoji.subset.index_format3.ttf", "eed4b14890a282e0dab6c3be5a4f11458c3fed5cf426aa249aadbf6ec7723236"),
+    ("NotoColorEmoji.subset.multiple_size_tables.ttf",
+     "b4a059c85eefc9cdd83fb568bf39ffdb9f4d7f7c028386e95abd19ec6a5469e9"),
+    ("cbdt-format19-index2.ttf", "4e959ee68990ecc98ca2ad9b26ef38dc0fa24df0c3b5b3cbfc864b8f8b20b4d6"),
+    ("cbdt-format19-index5.ttf", "384b177ed5fe227e74a3bcf3d234d3f4c020bdee549682c1b515084cb3bcda27"),
+]
+cbdt_path(name) = joinpath(downloaded_artifact(Base.SHA1("5ef5015b3d2730f81fd1032571bd6b174e98ff61"), [
+    ("https://raw.githubusercontent.com/harfbuzz/harfbuzz/15.2.0/test/api/fonts/$file", file, hash)
+    for (file, hash) in CBDT_FONTS]), name)
+
 # A font collection (a .ttc file) made of the given font files' bytes, in order.
 function font_collection(fonts::Vector{UInt8}...)
     u32(x) = reinterpret(UInt8, [hton(UInt32(x))])

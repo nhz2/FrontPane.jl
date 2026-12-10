@@ -16,7 +16,7 @@ glyphs_of(font, text) = UInt32[FrontPane._glyph_index(font.faces[1].charmap, UIn
     @test out.offsets[1] == 1 && out.offsets[2] == 1 + out.widths[1] * out.heights[1]
     # The H stands on the baseline, the g goes below it, the x is shorter.
     tops = Int[]
-    FrontPane.layout_text((f, glyph, x, y, w, h) -> push!(tops, y), font, "Hxg", Int32(24 * 64))
+    FrontPane.layout_text((f, glyph, _, x, y, w, h) -> push!(tops, y), font, "Hxg", Int32(24 * 64))
     @test tops[1] > tops[2] > 0
     @test tops[3] < out.heights[3]
     # Solid strokes reach full coverage.
@@ -50,7 +50,7 @@ end
         for size in (6, 9.5, 11, 12.5, 16, 23.75, 48, 200)
             key = FrontPane.font_size_key(size)
             placed = Tuple{UInt32,Int,Int}[]
-            FrontPane.layout_text(font, text, key) do f, glyph, x, y, w, h
+            FrontPane.layout_text(font, text, key) do f, glyph, _, x, y, w, h
                 push!(placed, (glyph, w, h))
             end
             out = render_glyphs!(GlyphBitmaps(), face, key, first.(placed))

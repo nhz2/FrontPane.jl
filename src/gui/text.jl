@@ -28,9 +28,10 @@ drawn as the first face's "missing glyph" box.
 Layout is simple: characters go left to right using the faces' advances and
 kerning, and combining marks go where the faces' 'GPOS' tables attach them,
 so that an accent sits on a capital as it does on a lowercase letter. A mark
-at the start of the text is drawn on a dotted circle. There
-is no shaping (substituting glyphs), so ligatures, right-to-left text and
-scripts that need contextual forms are not handled.
+at the start of the text is drawn on a dotted circle. Emoji sequences can
+form a single glyph. Other ligatures, right-to-left text and scripts that
+need contextual forms are not handled. Color glyphs, such as emoji, are not
+drawn yet; their room is left blank.
 
 Glyphs are rendered the first time they are drawn and kept in the window's
 atlas (see [`clear_atlas!`](@ref)). The whole of `text` is laid out, but a
@@ -55,7 +56,10 @@ function draw_text!(window::Window, text::StringOrView, x::Real, y::Real; size::
     # `push_clip!`) are rendered and drawn: of a long line scrolled sideways,
     # most cannot.
     clip_x, clip_y, clip_width, clip_height = _current_clip(window)
-    width = layout_text(font, text, key) do face, glyph, left, top, w, h
+    width = layout_text(font, text, key) do face, glyph, color, left, top, w, h
+        # Color glyphs take their room, but are not drawn yet: the atlas has
+        # no colors.
+        color && return
         seen = origin_x + left < clip_x + clip_width && origin_x + left + w > clip_x &&
                baseline - top < clip_y + clip_height && baseline - top + h > clip_y
         seen && push!(placed, PlacedGlyph(face, glyph, left, top, w, h))

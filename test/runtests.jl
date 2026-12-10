@@ -1,5 +1,8 @@
 using FrontPane
-using Artifacts: artifact_hash, artifact_path
+using Artifacts: artifact_hash, artifact_path, artifact_exists
+using Downloads: download
+using Pkg.Artifacts: create_artifact
+using SHA: sha256
 using Colors
 using Colors: N0f8
 using Logging
@@ -42,6 +45,8 @@ with_logger(logger) do
             include("font/layout.jl")
             include("font/gpos.jl")
             include("font/render.jl")
+            include("font/color.jl")
+            include("font/bitmaps.jl")
         end
         include("drawing.jl")
         include("validation.jl")

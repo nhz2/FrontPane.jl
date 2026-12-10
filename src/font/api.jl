@@ -12,34 +12,32 @@
     Font(bytes::AbstractVector{UInt8}; index = 0)
     Font(fonts::Font...)
 
-A font: one or more faces from TrueType or OpenType files, which is what
-[`draw_text!`](@ref) and [`measure_text`](@ref) take, and what
-`window.gui.font` holds.
+A font for drawing and measuring text, containing one or more TrueType or
+OpenType faces. The window's default font is `window.gui.font`.
 
-The first two read one face from a file, or from the bytes of one, which are
-copied. `index` chooses a face of a font collection (a `.ttc` file), counting
-from 0.
-
-The third combines fonts into one whose faces are theirs, in order. Each
-character is drawn with the first face that has it, so later faces fill in
-what earlier ones lack:
+Load a face from a file or a byte vector (which is copied). For a font
+collection (`.ttc`), `index` selects the face, counting from 0.
+Combine fonts to provide fallback faces in order:
 
 ```julia
 font = Font(Font("Inter.ttf"), Font("NotoSansCJK.ttc"; index = 2), JULIAMONO)
 ```
 
-Spaces, punctuation, numbers, symbols and combining marks stay in the face of
-the text around them if it has them, so that a space between two Chinese
-words is the Chinese face's space. A character that no face has is drawn as
-the first face's "missing glyph" box.
+Each character uses the first face that has it. Spaces, punctuation, numbers,
+symbols and combining marks prefer the preceding text's face when possible.
+Most emoji (pictographs from U+1F000 onward) always follow face order.
+Color glyphs do not change the preferred face for the text after them.
 
-A font is plain data: it holds no resources, needs no closing, and can be
-shared between windows and tasks. Making one reads and checks the whole file,
-so make each font once and keep it, rather than making it every frame.
+Blank glyphs are skipped when another face can draw the character, except
+for spaces. Characters absent from every face use the first face's missing
+glyph.
 
-See also [`JULIAMONO`](@ref), [`DEJAVU_SANS`](@ref), [`font_metrics`](@ref), [`measure_ink`](@ref),
-[`font_size_key`](@ref), [`measure_text`](@ref), [`layout_text`](@ref),
-[`text_pens!`](@ref), [`islinebreak`](@ref), [`GlyphBitmaps`](@ref), [`render_glyphs!`](@ref).
+Create fonts once and reuse them. They need no closing and can be shared
+between windows and tasks.
+
+See also [`JULIAMONO`](@ref), [`DEJAVU_SANS`](@ref), [`font_metrics`](@ref),
+[`measure_text`](@ref), [`measure_ink`](@ref), [`layout_text`](@ref),
+[`islinebreak`](@ref), [`GlyphBitmaps`](@ref), [`ColorGlyphBitmaps`](@ref).
 """
 Font
 
@@ -112,10 +110,9 @@ end
 """
     font_size_key(size::Real) -> Int32
 
-A font size in pixels as a whole number of 1/64 pixels, the unit FreeType
-takes sizes in. Glyphs are kept in the atlas by it, so sizes that round to
-the same 1/64 pixel share glyphs. Throws an `ArgumentError` unless `size` is
-between 1 and 2000.
+Convert a font size in pixels to an integer number of 1/64 pixels.
+Sizes that round to the same key share cached glyphs.
+Throws an `ArgumentError` unless `size` is finite and between 1 and 2000.
 """
 function font_size_key(size::Real)
     (isfinite(size) && 1 <= size <= 2000) ||
@@ -129,15 +126,14 @@ end
 """
     measure_text(font::Font, text::Union{String,StringView}; size::Real) -> (width::Float64, height::Float64)
 
-The size in pixels that `text` takes up when drawn with [`draw_text!`](@ref)
-in `font` at `size` pixels: the width is how far the pen moves, and the
-height is the font's line height, so it does not depend on which characters
-the text happens to contain. Glyphs can reach a little past either, as
-italics, accents and letters such as 'j' do.
+Return the layout width and line height in pixels for `text` at `size`.
+The width is how far the pen moves; the height is independent of the text.
+Glyphs may extend beyond these bounds; use [`measure_ink`](@ref) for their
+bounding rectangle.
 
-Text is laid out on one line. Line breaks are laid out as spaces.
-A tab moves to the next tab stop; they are four spaces apart,
-counted from the start of the text. Other control characters take no room.
+Text occupies one line. Line breaks count as spaces, with `"\\r\\n"` counting
+as one. Tabs advance to stops four spaces apart from the start of the text.
+Other control characters take no room.
 """
 function measure_text(font::Font, text::StringOrView; size::Real)
     width = layout_text(Returns(nothing), Returns(nothing), font, text, font_size_key(size))
@@ -147,23 +143,19 @@ end
 """
     measure_ink(font::Font, text::Union{String,StringView}; size::Real) -> PixelRect
 
-The rectangle the glyphs of `text` cover when drawn with [`draw_text!`](@ref)
-in `font` at `size` pixels, relative to the text's top-left corner: drawn at
-whole pixels `(x, y)`, the ink is within `x + box.x` to
-`x + box.x + box.width`, and likewise down from `y`. Unlike
-[`measure_text`](@ref), this depends on the characters: it is usually shorter
-than the line, starts a little right of the pen, and reaches below the
-baseline for letters such as 'g'. Text with no ink, such as `""` or spaces,
-gives `PixelRect(0, 0, 0, 0)`.
+Return the glyphs' bounding rectangle at `size` pixels, relative to the
+text's top-left corner. For text placed at whole pixels `(x, y)`, the
+rectangle starts at `(x + box.x, y + box.y)`.
 
-Use it to center text by how it looks rather than by its line, or to fit a
-frame tightly around it. All four values are whole pixels.
+Unlike [`measure_text`](@ref), the bounds depend on the characters, including accents
+and descenders. All four values are whole pixels. Empty text and text with
+no ink return `PixelRect(0, 0, 0, 0)`.
 """
 function measure_ink(font::Font, text::StringOrView; size::Real)
     left = top = typemax(Int)
     right = bottom = typemin(Int)
     ascent = Int(font_metrics(font, size).ascent)
-    layout_text(Returns(nothing), font, text, font_size_key(size)) do _, _, x, y, w, h
+    layout_text(Returns(nothing), font, text, font_size_key(size)) do _, _, _, x, y, w, h
         left, right = min(left, x), max(right, x + w)
         top, bottom = min(top, ascent - y), max(bottom, ascent - y + h)
         return
@@ -173,93 +165,112 @@ function measure_ink(font::Font, text::StringOrView; size::Real)
 end
 
 """
-    layout_text(place, font::Font, text::Union{String,StringView}, size_key::Int32) -> width::Float64
-    layout_text(place, pen_at, font::Font, text::Union{String,StringView}, size_key::Int32) -> width::Float64
+    layout_text(place, font::Font, text::Union{String,StringView}, size_key::Int32, options = LayoutOptions()) -> width::Float64
+    layout_text(place, pen_at, font::Font, text::Union{String,StringView}, size_key::Int32, options = LayoutOptions()) -> width::Float64
 
-Lay out `text` on one line in `font` at `size_key` (see `font_size_key`),
-calling `place(face::Int, glyph::UInt32, x::Int, y::Int, width::Int, height::Int)`
-for every glyph with something to draw, in order, all in whole pixels:
+Lay out text on one line and return its width in pixels. Use
+[`font_size_key`](@ref) to convert a pixel size to `size_key`.
 
-- `face`: the number in `font.faces` of the face the glyph is in.
-- `glyph`: the glyph in that face; glyph 0 is the face's "missing glyph" box.
-- `x`, `y`: the top-left corner of the glyph's bitmap: `x` to the right of
-  the start of the text, `y` up from the baseline.
-- `width`, `height`: the size of the glyph's bitmap, both above zero.
+For each visible glyph, call
+`place(face::Int, glyph::UInt32, color::Bool, x::Int, y::Int, width::Int, height::Int)`:
 
-The bitmap is exactly what [`render_glyphs!`](@ref) renders for the glyph at
-`size_key`, so text can be placed, measured to the pixel and given room in an
-atlas before any of it is rendered.
+- `face`: index into `font.faces`.
+- `glyph`: glyph number within that face; 0 is its missing glyph.
+- `color`: use [`render_color_glyphs!`](@ref) when true, or
+  [`render_glyphs!`](@ref) when false. Always false with `options.color = false`.
+- `x`, `y`: bitmap top-left corner, measured right from the text's start
+  and up from the baseline.
+- `width`, `height`: bitmap dimensions, both positive.
 
-Returns the width: where the pen ends, in pixels.
+Positions, dimensions and pen advances are whole pixels. The bitmap bounds
+match the rendering functions at the same size, so space can be allocated
+before rendering.
 
-Line breaks are laid out as spaces, as described for [`measure_text`](@ref).
-Spaces, tabs, other control characters and the line feed of a `"\\r\\n"`
-draw nothing, so `place` is not called for them. The second form also calls
-`pen_at(pen::Int, joined::Bool)` once for every character, these included, in
-order, with where the pen is before it, and whether the character is laid out
-as part of the one before it: a combining mark, which is drawn on its letter,
-or the line feed of a `"\\r\\n"`. This is what [`text_pens!`](@ref) uses.
+The second form also calls `pen_at(pen::Int, joined::Bool)` once for every
+character, in order, including those with no visible glyph. `pen` is its
+position before drawing; `joined` means it belongs with the preceding
+character and has no separate caret stop. See [`text_pens!`](@ref).
 
-A combining mark with nothing before it, as at the start of the text or
-after a tab, is drawn on a dotted circle (U+25CC) of its face, which `place`
-is called for and which takes room as a letter does. The mark
-is then not joined to the character before it. If the face has no dotted
-circle the mark is drawn at the pen and takes no room.
+Face selection follows [`Font`](@ref). Supported emoji sequences, such as
+flags, keycaps and joined emoji, use one color glyph from the first face
+that supports the sequence. Unsupported sequences are laid out character by
+character. U+FE0E requests a plain glyph using normal fallback; U+FE0F
+requests a color glyph from the first face that has one. If the requested
+form is unavailable, normal fallback applies.
 
-Glyphs are placed on whole pixels and each advances the pen by a whole number
-of them, so the same letters are evenly spaced and a string is the same
-pixels wherever it is drawn.
+Combining marks attach to the preceding letter when possible. A leading
+mark, or one after a tab, uses its face's dotted circle (U+25CC). Without a
+dotted circle, it is placed at the pen with no advance.
 
-Measuring, drawing and the caret positions of text fields all come from the
-same layout, so they agree to the pixel.
+Line breaks, tabs and controls follow [`measure_text`](@ref). Invisible
+formatting characters, such as variation selectors and zero-width joiners,
+draw nothing and take no room.
+
+Use the same [`LayoutOptions`](@ref) for measuring, drawing and caret
+positions, since options can change the width.
 """
-layout_text(place::F, font::Font, text::StringOrView, size_key::Int32) where {F} =
-    layout_text(place, Returns(nothing), font, text, size_key)
+layout_text(place::F, font::Font, text::StringOrView, size_key::Int32,
+            options::LayoutOptions = LayoutOptions()) where {F} =
+    layout_text(place, Returns(nothing), font, text, size_key, options)
 
 """
-    text_pens!(pens::Vector{Float64}, font::Font, text::Union{String,StringView}, size_key::Int32) -> pens
-    text_pens!(pens::Vector{Float64}, joined::Vector{Bool}, font::Font, text, size_key::Int32) -> pens
+    LayoutOptions(; color::Bool = true)
 
-Replace the contents of `pens` with where the pen is before each character of
-`text`, and then where it ends, as [`layout_text`](@ref) lays `text` out:
-`length(text) + 1` positions in whole pixels from the start of the text, so
-`pens[i + 1]` is where a caret after `i` characters goes.
+Options for [`layout_text`](@ref) and [`text_pens!`](@ref).
 
-A character that takes no room has the same position as the one after it:
-a combining mark on a letter, a control character, or the line feed of a
-`"\\r\\n"`. A
-letter's position is after any kerning with the letter before it, so it is
-the left of the letter, and a control character's is before that kerning.
-
-The second form also replaces the contents of `joined` with whether each
-character of `text` is laid out as part of the one before it, `length(text)`
-of them: a combining mark that `font` has, which is drawn on its letter, and
-the line feed of a `"\\r\\n"`. A caret has no place of its own before such a
-character, so a text field does not put it there. A mark that the font does
-not have, or one with nothing before it, is drawn by itself, and is not
-joined.
+Set `color = false` when rendering plain glyphs only. Color glyphs are
+excluded from fallback, so characters use an available plain glyph or the
+first face's missing glyph. Emoji sequences are laid out character by
+character.
 """
-function text_pens!(pens::Vector{Float64}, font::Font, text::StringOrView, size_key::Int32)
+LayoutOptions
+
+"""
+    text_pens!(pens::Vector{Float64}, font::Font, text::Union{String,StringView}, size_key::Int32, options = LayoutOptions()) -> pens
+    text_pens!(pens::Vector{Float64}, joined::Vector{Bool}, font::Font, text, size_key::Int32, options = LayoutOptions()) -> pens
+
+Replace `pens` with the pen position before each character and the final
+position: `length(text) + 1` entries in whole pixels from the text's start.
+`pens[i + 1]` is the position after `i` characters. Layout uses the given
+`options`, as in [`layout_text`](@ref).
+
+Positions include kerning. Characters with no advance can share a position;
+control characters are recorded before any kerning of the following letter.
+
+The second form also fills `joined` with one Boolean per character. A true
+entry means there is no separate caret stop before that character: it is
+an attached combining mark, a later character of an emoji sequence drawn as
+one glyph, an invisible character after another character, or the line feed
+in `"\\r\\n"`. Missing or unattached combining marks are not joined.
+"""
+function text_pens!(pens::Vector{Float64}, font::Font, text::StringOrView, size_key::Int32,
+                    options::LayoutOptions = LayoutOptions())
     empty!(pens)
-    width = layout_text(Returns(nothing), (pen, _) -> push!(pens, pen), font, text, size_key)
+    width = layout_text(Returns(nothing), (pen, _) -> push!(pens, pen), font, text, size_key, options)
     return push!(pens, width)
 end
-function text_pens!(pens::Vector{Float64}, joined::Vector{Bool}, font::Font, text::StringOrView, size_key::Int32)
+function text_pens!(pens::Vector{Float64}, joined::Vector{Bool}, font::Font, text::StringOrView, size_key::Int32,
+                    options::LayoutOptions = LayoutOptions())
     empty!(pens)
     empty!(joined)
     width = layout_text(Returns(nothing), (pen, joins) -> (push!(joined, joins); push!(pens, pen)), font, text,
-                        size_key)
+                        size_key, options)
     return push!(pens, width)
 end
 
 # What a combining mark with no letter before it is drawn on.
 const DOTTED_CIRCLE = '\u25cc'
 
-function layout_text(place::F, pen_at::G, font::Font, text::StringOrView, size_key::Int32) where {F,G}
+function layout_text(place::F, pen_at::G, font::Font, text::StringOrView, size_key::Int32,
+                     options::LayoutOptions = LayoutOptions()) where {F,G}
+    color = options.color
+    ligatures = color && any(face -> !isempty(face.ligatures), font.faces)
     key = Int64(size_key)
     pen = 0
     tab = 0                            # the distance between tab stops, once needed
-    current = 0                         # the face of the text so far
+    current = 0                         # the face of the last glyph
+    text_face = 0                       # the face of the text so far: of the last glyph not in
+                                        # color, as emoji are pictures in the text, not its letters
     script = SCRIPT_DEFAULT             # the script of the text so far, which chooses lookups
     previous = UInt32(0)                # the last letter (a glyph not a mark), for kerning and
                                         # marks; 0 for none
@@ -267,7 +278,18 @@ function layout_text(place::F, pen_at::G, font::Font, text::StringOrView, size_k
     after = 0                           # the pen from there, in design units
     recent = NO_MARKS                   # the marks placed after it
     after_return = false                # whether the character before was '\r'
-    for character in text
+    at_start = true                     # whether it is the first character
+    skip = 0                            # how many characters are left of an emoji sequence
+    next = iterate(text)
+    while next !== nothing
+        character, state = next
+        next = iterate(text, state)
+        first_character, at_start = at_start, false
+        if skip > 0                     # drawn already, as part of the first
+            skip -= 1
+            pen_at(pen, true)
+            continue
+        end
         # Most text is the ASCII that is printed, which is none of what is
         # looked for first.
         if !(' ' <= character <= '~')
@@ -285,6 +307,13 @@ function layout_text(place::F, pen_at::G, font::Font, text::StringOrView, size_k
                 pen = (fld(pen, tab) + 1) * tab
                 previous = UInt32(0)
                 continue
+            elseif _is_ignorable(character)
+                # Invisible, and part of the character before it: a joiner
+                # of a sequence that no face has, say, or a variation
+                # selector, which says how to draw the character before it,
+                # and that is drawn so already (see `_choose_presented`).
+                pen_at(pen, !first_character)
+                continue
             elseif isvalid(character) && iscntrl(character)
                 # Invisible, and the letters on either side are still kerned.
                 pen_at(pen, false)
@@ -294,8 +323,21 @@ function layout_text(place::F, pen_at::G, font::Font, text::StringOrView, size_k
             after_return = false
         end
         letter = _is_letter(character)
-        number, glyph = _choose_glyph(font, current, character, letter)
+        # An emoji sequence is one glyph, and every sequence starts with
+        # the character before something that is not ASCII.
+        following = next === nothing ? nothing : next[1]
+        number, glyph = 0, UInt32(0)
+        if ligatures && following !== nothing && !(' ' <= following <= '~') && following !== TEXT_PRESENTATION
+            number, glyph, skip = _match_ligature(font, character, text, state)
+        end
+        if number != 0
+        elseif following === TEXT_PRESENTATION || following === EMOJI_PRESENTATION
+            number, glyph = _choose_presented(font, text_face, character, letter, color, following)
+        else
+            number, glyph = _choose_glyph(font, text_face, character, letter, color)
+        end
         face = font.faces[number]
+        _is_color(face, glyph) || (text_face = number)
         unit = _pixel_unit(face)
         own_script = _script(character, letter)
         own_script == 0 || (script = own_script)
@@ -309,7 +351,7 @@ function layout_text(place::F, pen_at::G, font::Font, text::StringOrView, size_k
                 after += units
             end
         end
-        if glyph != 0 && _is_mark(face, glyph)
+        if glyph != 0 && skip == 0 && _is_mark(face, glyph)
             joined = previous != 0
             if !joined
                 # A mark with nothing before it, as at the start of the
@@ -317,7 +359,7 @@ function layout_text(place::F, pen_at::G, font::Font, text::StringOrView, size_k
                 # dotted circle instead, which takes room as a letter does,
                 # if its face has one. After a space it is on the space.
                 pen_at(pen, false)
-                circle = _glyph_of(face, UInt32(DOTTED_CIRCLE))
+                circle = _glyph_of(face, UInt32(DOTTED_CIRCLE), color)
                 if circle != 0
                     _place_glyph(place, face, number, circle, pen, 0, 0, key)
                     letter_pen = pen
@@ -370,7 +412,7 @@ function _place_glyph(place::F, face::FontFace, number::Int, glyph::UInt32, pen:
                       dx::Int, dy::Int, size_key::Int64) where {F}
     left, top, width, height = _glyph_box(face, glyph, size_key)
     width == 0 && return
-    return place(number, glyph, pen + dx + left, dy + top, width, height)
+    return place(number, glyph, _is_color(face, glyph), pen + dx + left, dy + top, width, height)
 end
 
 # `measure_text` needs no boxes.
@@ -396,13 +438,12 @@ islinebreak(character::Char) = character in LINE_BREAKS
 """
     GlyphBitmaps()
 
-Rendered glyphs, as `render_glyphs!` fills them in. `GlyphBitmaps()` is an
-empty one, to be reused from one call to the next.
+Reusable storage filled by [`render_glyphs!`](@ref).
 
-Glyph `i`'s bitmap is `widths[i] * heights[i]` bytes of coverage (0 to 255)
-in `pixels`, from `offsets[i]` on, row after row from the top. It is drawn
-where [`layout_text`](@ref) places it. A glyph with nothing to draw, such as
-a space, has a width and height of zero.
+Bitmap `i` contains `widths[i] * heights[i]` coverage bytes (0–255), starting
+at `pixels[offsets[i]]`, in rows from top to bottom. Place it at the position
+reported by [`layout_text`](@ref). Empty glyphs, such as spaces, have zero
+width and height.
 """
 GlyphBitmaps
 
@@ -411,17 +452,16 @@ GlyphBitmaps() = GlyphBitmaps(UInt8[], Int[], Int32[], Int32[])
 """
     render_glyphs!(out::GlyphBitmaps, face::FontFace, size_key::Int32, glyphs::AbstractVector{UInt32}) -> out
 
-Replace the contents of `out` with the bitmaps of `glyphs`, glyph numbers of
-`face`, at `size_key` (see `font_size_key`), in the same order. Throws an
-`ArgumentError` for a glyph number the face does not have.
+Replace `out` with coverage bitmaps for `glyphs` in `face`, in the given
+order. Use [`font_size_key`](@ref) to obtain `size_key`.
+
+Throws an `ArgumentError` for invalid glyph numbers or color glyphs.
+Use [`render_color_glyphs!`](@ref) for color glyphs.
 """
 function render_glyphs!(out::GlyphBitmaps, face::FontFace, size_key::Int32,
                         glyphs::AbstractVector{UInt32})
     empty!(out)
-    for glyph in glyphs
-        glyph < face.glyph_count || throw(ArgumentError(
-            "glyph $glyph is not in the face, which has $(face.glyph_count)"))
-    end
+    foreach(glyph -> _check_glyph(face, glyph, false), glyphs)
     key = Int64(size_key)
     if all(glyph -> _glyph_box(face, glyph, key)[3] == 0, glyphs)
         foreach(_ -> _push_bitmap!(out, 0, 0), glyphs)
@@ -433,4 +473,64 @@ function render_glyphs!(out::GlyphBitmaps, face::FontFace, size_key::Int32,
         end
     end
     return out
+end
+
+"""
+    ColorGlyphBitmaps()
+
+Reusable storage filled by [`render_color_glyphs!`](@ref).
+
+Bitmap `i` contains `widths[i] * heights[i]` pixels, starting at byte
+`offsets[i]` in `pixels`, in rows from top to bottom. Each pixel is four bytes
+of premultiplied sRGB RGBA: full red at half opacity is `(128, 0, 0, 128)`.
+Place it at the position reported by [`layout_text`](@ref).
+"""
+ColorGlyphBitmaps
+
+ColorGlyphBitmaps() = ColorGlyphBitmaps(UInt8[], Int[], Int32[], Int32[])
+
+"""
+    render_color_glyphs!(out::ColorGlyphBitmaps, face::FontFace, size_key::Int32, glyphs::AbstractVector{UInt32}) -> out
+
+Replace `out` with color bitmaps for `glyphs` in `face`, in the given order.
+Use [`font_size_key`](@ref) to obtain `size_key`.
+
+Throws an `ArgumentError` for invalid glyph numbers or plain glyphs.
+The `color` flag from [`layout_text`](@ref) selects this function or
+[`render_glyphs!`](@ref).
+
+Supports layered color glyphs (COLR version 0/CPAL, using the first palette)
+and embedded PNG glyphs (CBDT/CBLC), scaled to the requested size.
+Layered glyphs that use the text color are plain glyphs, which
+[`render_glyphs!`](@ref) draws from their outline. Unreadable images render as
+transparent pixels.
+"""
+function render_color_glyphs!(out::ColorGlyphBitmaps, face::FontFace, size_key::Int32,
+                              glyphs::AbstractVector{UInt32})
+    empty!(out)
+    foreach(glyph -> _check_glyph(face, glyph, true), glyphs)
+    isempty(glyphs) && return out
+    key = Int64(size_key)
+    coverage = UInt8[]
+    if all(glyph -> _is_bitmap(face, glyph), glyphs)        # FreeType is not needed
+        foreach(glyph -> _render_color_glyph!(out, coverage, FT.FT_Library(C_NULL), FT.FT_Face(C_NULL), face,
+                                              glyph, key), glyphs)
+        return out
+    end
+    _with_ft_face(face.data, face.index) do library, handle
+        for glyph in glyphs
+            _render_color_glyph!(out, coverage, library, handle, face, glyph, key)
+        end
+    end
+    return out
+end
+
+# Throw unless `face` has `glyph`, and it is drawn in color or not as `color` says.
+function _check_glyph(face::FontFace, glyph::UInt32, color::Bool)
+    glyph < face.glyph_count || throw(ArgumentError(
+        "glyph $glyph is not in the face, which has $(face.glyph_count)"))
+    _is_color(face, glyph) == color || throw(ArgumentError(color ?
+        "glyph $glyph is not drawn in color; `render_glyphs!` renders it" :
+        "glyph $glyph is drawn in color; `render_color_glyphs!` renders it"))
+    return
 end

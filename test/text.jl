@@ -122,6 +122,24 @@ end
     close(window)
 end
 
+@testset "text with color glyphs" begin
+    # Color glyphs take their room, but are not drawn yet: the letters after
+    # one are where they would be after a space as wide.
+    black = colorant"black"
+    font = Font(JULIAMONO, TWEMOJI)
+    emoji = measure_text(TWEMOJI, "😀"; size = 24)[1]
+    with_emoji = render() do window
+        @test draw_text!(window, "a😀b", 20, 20; size = 24, color = black, font)[1] ==
+              measure_text(font, "a😀b"; size = 24)[1]
+    end
+    a = measure_text(JULIAMONO, "a"; size = 24)[1]
+    letters = render() do window
+        draw_text!(window, "a", 20, 20; size = 24, color = black)
+        draw_text!(window, "b", 20 + a + emoji, 20; size = 24, color = black)
+    end
+    @test with_emoji == letters
+end
+
 @testset "glyph atlas" begin
     black = colorant"black"
     window = headless(size = (300, 80), background = colorant"white")
