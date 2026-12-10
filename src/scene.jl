@@ -826,7 +826,23 @@ belong to the window, which destroys them with itself; they are not to be
 changed.
 """
 pipeline_layout(window::Window) = (_check_open(window); window.graphics.pipeline_layout)
+
+"""
+    FrontPane.texture_set_layout(window) -> VkDescriptorSetLayout
+
+The layout of the window's descriptor set of textures and samplers, set 0 of
+[`FrontPane.pipeline_layout`](@ref), which says how to use it: first in the
+`pSetLayouts` of a pipeline layout that has descriptor sets of its own.
+"""
 texture_set_layout(window::Window) = (_check_open(window); window.graphics.texture_layout)
+
+"""
+    FrontPane.texture_set(window) -> VkDescriptorSet
+
+The window's descriptor set of textures and samplers, which
+[`begin_commands!`](@ref) binds as set 0 for the whole frame. Bind it again
+with [`FrontPane.pipeline_layout`](@ref), which says when that is needed.
+"""
 texture_set(window::Window) = (_check_open(window); window.graphics.texture_set)
 
 """

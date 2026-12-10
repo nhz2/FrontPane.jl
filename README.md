@@ -23,13 +23,17 @@ Vulkan** and put a **2D user interface** over it. It gives you:
 [🔁 How a frame works](#-how-a-frame-works) · [🎛️ Building the interface](#️-building-the-interface) ·
 [✏️ Drawing shapes, images and text](#️-drawing-shapes-images-and-text) ·
 [🧊 Adding a 3D scene](#-adding-a-3d-scene) · [🖼️ Textures](#️-textures) ·
-[🎚️ Render passes](#️-render-passes) · [🔧 Vulkan from Julia](#-vulkan-from-julia) ·
+[🎨 Colors](#-colors) · [🎚️ Render passes](#️-render-passes) · [🔧 Vulkan from Julia](#-vulkan-from-julia) ·
 [🎮 Controlling the 3D view](#-controlling-the-3d-view) · [📨 Events](#-events) ·
 [🧪 Testing and precompiling](#-testing-and-precompiling) · [💻 Platforms and threads](#-platforms-and-threads)
 
 Two complete applications are in [`examples`](examples):
-- A [TriangleDemo](examples/TriangleDemo) simple getting started demo.
+- [TriangleDemo](examples/TriangleDemo), a simple getting-started demo.
 - A [Gallery](examples/Gallery) of every widget and drawing function.
+
+This guide covers the application workflow. For full signatures, options
+and examples, use Julia's help mode (`?GPUTexture`, for example), or
+`@doc GPUTexture` in a script or REPL tool.
 
 ## 📦 Install
 
@@ -43,7 +47,7 @@ pkg> add https://github.com/nhz2/FrontPane.jl
 using FrontPane, Colors
 
 function main()
-    speed, paused = 1.0, false
+    speed = 1.0
     open_window(title = "Hello", size = (800, 600)) do window    # closed when this ends
         while !should_close(window)              # true once the user closes the window
             wait_events!(window)                 # sleep until something happens
@@ -284,15 +288,11 @@ color, blended in linear light.
 | `push_clip!(window, rect)` / `pop_clip!(window)` | Nested clip rectangles. |
 | `add_to_atlas!(window, image)` | Add a small image to the window's atlas; returns its `PixelRect`. |
 
-**Which picture function?** `draw_image!` copies its image every frame, for
-pictures that change. A picture that stays the same is cheaper as a
-`GPUTexture`, made once and drawn with `draw_texture!`. `add_to_atlas!` is
-for small images such as icons: it adds the image to the window's **atlas**,
-which holds the glyphs too, so they are drawn together; use the rectangle it
-returns as the `u, v` texel coordinates of `draw_tri!` vertices, whose color
-multiplies it. Its colors have their alpha multiplied in, in linear light,
-and are then sRGB-encoded (see [Colors](#-colors)); a white image with alpha
-is a mask in the vertex color.
+**Which picture function?** `draw_image!` copies an image every frame.
+For a picture that stays the same, make a `GPUTexture` once and use
+`draw_texture!`. For small icons drawn together with text, `add_to_atlas!`
+adds them to the font atlas; its docstring explains the color encoding and
+how to use the returned coordinates with `draw_tri!`.
 
 ### 🔤 Text and fonts
 
@@ -315,10 +315,10 @@ so ligatures and right-to-left scripts are not supported.
 
 ## 🧊 Adding a 3D scene
 
-An application with a scene ends the frame with `begin_commands!` instead of
-`end_drawing!`. That returns the frame's **`Commands`**, whose
-`command_buffer` takes any Vulkan command, and you decide which render passes
-there are and where the interface is drawn:
+For a scene, replace `end_drawing!` with the command sequence below.
+`begin_commands!` returns the frame's **`Commands`**, whose `command_buffer`
+takes any Vulkan command. You choose the render passes and where the
+interface is drawn; `submit_commands!` finishes the frame:
 
 ```julia
 begin_drawing!(window)
@@ -362,7 +362,12 @@ const VERTEX_SHADER = compile_glsl("""
         out_color = v.color;
     }
     """, :vert)
-const FRAGMENT_SHADER = @glsl_file "shaders/cube.frag"    # or in a file of its own
+const FRAGMENT_SHADER = compile_glsl("""
+    #version 450
+    layout(location = 0) in vec4 in_color;
+    layout(location = 0) out vec4 out_color;
+    void main() { out_color = in_color; }
+    """, :frag)
 
 corners = GPUBuffer(window, CORNERS)                       # a Vector{Corner}, copied to the GPU
 pipeline = GPUPipeline(window, VERTEX_SHADER, FRAGMENT_SHADER)
@@ -372,12 +377,12 @@ draw_pipeline!(commands.command_buffer, pipeline, Constants(transform, corners.a
 
 | | |
 |---|---|
-| `compile_glsl(source, :vert)` | GLSL compiled to SPIR-V; in a `const`, with your code. The stage is `:vert`, `:frag`, `:comp`, `:geom`, `:tesc` or `:tese`. A mistake throws a `GLSLError`. |
+| `compile_glsl(source, :vert)` | GLSL compiled to SPIR-V; use `:vert` for a vertex shader and `:frag` for a fragment shader. |
 | `@glsl_file "path.frag"` | A GLSL file, relative to the Julia file, compiled with your code; the extension is the stage. |
 | `GPUBuffer(window, data)`, `GPUBuffer(window, bytes)` | A copy of an array of plain data, or empty. `buffer.address` goes to shaders. |
 | `write_buffer!(buffer, data)` | New contents, read by the draws of the frame it is next submitted in; fine every frame. |
 | `GPUPipeline(window, vertex, fragment; depth = true, blend = false)` | `depth`: nearer hides farther. `blend`: lay colors over what is there by their alpha, which must be multiplied in. |
-| `draw_pipeline!(command_buffer, pipeline, constants; vertices, instances = 1)` | Draw `vertices` corners, three to a triangle. `constants`, up to 128 bytes, are the push constants of both shaders, which declare the same block. |
+| `draw_pipeline!(command_buffer, pipeline, constants; vertices, instances = 1)` | Draw `vertices` corners, three to a triangle. `constants`, up to 128 bytes, must match the push-constant layout declared by the shaders that use them. |
 
 - **Memory layout.** With `std430`, a `vec4` starts at a multiple of 16
   bytes, so pad before one (as with `padding::UInt64` after an address).
@@ -392,166 +397,59 @@ draw_pipeline!(commands.command_buffer, pipeline, Constants(transform, corners.a
 
 ## 🖼️ Textures
 
-Every shader sees a window's **array of images**, its textures, and its
-**array of samplers**. A texture is known by
-its **`index`**, passed with the draw call; a shader
-pairs it with a sampler. There is nothing to bind: both arrays are bound once
-for the frame, whichever pipelines draw in it:
-
-```glsl
-#extension GL_EXT_nonuniform_qualifier : require
-layout(set = 0, binding = 0) uniform texture2D images[];       // the window's textures
-layout(set = 0, binding = 1) uniform sampler samplers[];       // ... and samplers
-layout(push_constant) uniform Constants { mat4 transform; uint picture; } constants;
-layout(location = 0) in vec2 in_uv;
-layout(location = 0) out vec4 out_color;
-
-void main() {
-    out_color = texture(sampler2D(images[constants.picture], samplers[2]), in_uv);  // SAMPLER_ANISOTROPIC
-}
-```
+Make a `GPUTexture` once for an image that stays on the GPU, then draw it
+in the interface or sample it in a shader:
 
 ```julia
-wood = GPUTexture(window, load("wood.png"))     # any matrix of colors
-draw_pipeline!(commands.command_buffer, pipeline, Constants(transform, wood.index); vertices = 36)
+picture = GPUTexture(window, image)             # once; a matrix of Colors.jl colors
+# Each frame, between begin_drawing! and the end of the frame:
+draw_texture!(window, picture, PixelRect(20, 20, 256, 256))
 ```
 
-The index is a `UInt32` (`uint` in GLSL). `image[1, 1]` is the top-left
-texel; texture coordinates run from `(0, 0)` there to `(1, 1)`. An index that
-varies within one draw is written `images[nonuniformEXT(i)]`. The interface
-draws any texture with `draw_texture!(window, texture, rect; sampler = SAMPLER_LINEAR)`.
+Shaders use `texture.index`, a `UInt32` passed as a push constant, to look
+up the window's arrays of images and samplers. There is nothing to bind.
+See `?GPUTexture` for the GLSL declarations and sampling example.
 
-| Sampler (index) | Looks up |
+| You need... | Use |
 |---|---|
-| `SAMPLER_NEAREST` (0) | The nearest texel: pixels that show, and integers |
-| `SAMPLER_LINEAR` (1) | Texels mixed, mipmaps used: for pictures seen flat, as in the interface |
-| `SAMPLER_ANISOTROPIC` (2) | The same, kept sharp where a surface is seen at a slant: for 3D scenes |
-| `SAMPLER_NEAREST_REPEAT` (3), `SAMPLER_LINEAR_REPEAT` (4), `SAMPLER_ANISOTROPIC_REPEAT` (5) | The same three, repeating outside 0 to 1; the others clamp |
-| `SAMPLER_SHADOW` (6) | Depths compared (`LESS_OR_EQUAL`), for `sampler2DShadow` |
-| `SamplerSlot(window, my_vk_sampler).index` | Your own `VkSampler`: a border color, mirroring, ... |
+| A picture | `GPUTexture(window, image)` |
+| Filtered data, such as heights or a simulation field | `GPUTexture(window, data)`; prefer `Float16` for portable filtering |
+| Data read by index, such as an array of structs | `GPUBuffer(window, data)`; no texture format restrictions |
+| A render target | `GPUTexture(window, width, height; format)`; see [Render passes](#️-render-passes) |
+| An image view or sampler you made with Vulkan | `TextureSlot` or `SamplerSlot`; you retain ownership of the Vulkan object |
 
-There are two kinds of thing in the array. A **`GPUTexture`** is an image
-that the window makes and destroys, with a view of the whole of it in the
-array. A **`TextureSlot`** is a place in the array for an image view that you
-made with Vulkan; a `SamplerSlot` is the same for a sampler.
+`write_texture!` replaces a texture's contents but waits for the GPU.
+For an image that changes every frame, use `draw_image!`; for an array of
+shader data, `write_buffer!` is suitable every frame.
 
-| You have... | Use |
-|---|---|
-| A picture (a PNG, a `Matrix{<:Colorant}`) | `GPUTexture(window, image)` |
-| Numbers: heights, lookup tables, simulation data | `GPUTexture(window, data)` with `Float16`, `Float32`, `UInt8`, ... elements |
-| Data a shader reads by index, unmixed: tables, grids, structs | [`GPUBuffer(window, data)`](#which-formats-to-count-on) |
-| Something the GPU should draw | `GPUTexture(window, width, height; format)` |
-| An image view you made with Vulkan | `TextureSlot(window, view, width, height)` |
+Texture formats differ in whether they support filtering, blending and
+rendering. FrontPane enforces a portable baseline on every device, including
+the software renderer. `?GPUTexture` explains the data types and conversions;
+`?SAMPLER_LINEAR` lists the samplers; `?open_window` lists format capabilities
+and how to request more with `device_formats`.
 
-The `VK_FORMAT_...` constants come from `using FrontPane.LibVulkan`.
+## 🎨 Colors
 
-### Pictures
+Widgets, drawing functions and `window.background` take `Colors.jl` colors:
+sRGB with straight alpha. FrontPane converts them for rendering. Screenshots,
+widget styles and color-picker results use `RGBA{N0f8}`, where `N0f8` is
+`Colors.N0f8`, an 8-bit fixed-point number from 0 to 1.
 
-`GPUTexture(window, image; mipmaps = true, srgb = true, premultiplied = false, format)`
-stores colors as 8-bit sRGB, and shaders get them in linear light with alpha
-multiplied in. `srgb = false` is for pictures of numbers, such as normal
-maps; `premultiplied = true` for images with alpha multiplied in (Cairo's).
-`format` can also be `VK_FORMAT_R16G16B16A16_SFLOAT`
-floats in linear light, not clamped to 1. `write_texture!(texture, image)`
-replaces the contents; it waits for the GPU, so for a picture that changes
-every frame use `draw_image!` or a texture that is drawn to.
+Your fragment shaders work in **linear light**, with alpha multiplied into
+the color for blending. A `GPUTexture` made from colors supplies that
+encoding automatically; numbers passed in buffers or push constants do not
+get converted. `add_to_atlas!` also expects a specific encoding: alpha
+multiplied in linear light, then sRGB-encoded. See `?GPUTexture` and
+`?add_to_atlas!` for conversion options and examples.
 
-### Numbers, and Float16 textures
+## 🎚️ Render passes
 
-A matrix of plain numbers, or of tuples of 2 or 4 of them, makes a texture
-whose texels reach the shader bit for bit, with no mipmaps unless asked for
-(`mipmaps = true`). The element type picks the format:
+A frame can contain multiple passes, with copies or compute between them.
+`begin_commands!` starts outside a pass; `end_pass!` ends one before another
+begins, and `submit_commands!` ends the last. `draw_gui!` draws the interface
+in the pass in progress.
 
-```julia
-heights = GPUTexture(window, Float16.(terrain))                 # VK_FORMAT_R16_SFLOAT
-flow    = GPUTexture(window, map(v -> Float16.((v[1], v[2])), field))   # VK_FORMAT_R16G16_SFLOAT
-light   = GPUTexture(window, fill(Float16.((r, g, b, 1)), h, w)) # VK_FORMAT_R16G16B16A16_SFLOAT
-ids     = GPUTexture(window, labels::Matrix{UInt32})            # VK_FORMAT_R32_UINT
-write_texture!(heights, Float16.(new_terrain))                  # same size and element type
-```
-
-| Element type (or `NTuple{2,…}`, `NTuple{4,…}` of it) | Format | Read in GLSL with |
-|---|---|---|
-| `Float16`, `Float32` | `R16_SFLOAT`, `R32G32_SFLOAT`, ... | `texture2D` |
-| `N0f8`, `N0f16` | `R8_UNORM`, `R16G16B16A16_UNORM`, ...: 0 to 1 | `texture2D` |
-| `UInt8`, `UInt16`, `UInt32` | `R8_UINT`, ... | `utexture2D` |
-| `Int8`, `Int16`, `Int32` | `R8_SINT`, ... | `itexture2D` |
-
-There are no three-channel formats (devices rarely offer them): pad to four.
-One- and two-channel textures read as `vec4(r, 0, 0, 1)` and
-`vec4(r, g, 0, 1)`. Integers cannot be mixed: read them with
-`SAMPLER_NEAREST`, from an array declared with their type at the same binding:
-
-```glsl
-layout(set = 0, binding = 0) uniform utexture2D uimages[];
-uint id = texelFetch(usampler2D(uimages[constants.ids], samplers[0]), ivec2(x, y), 0).r;
-```
-
-`format` may name another format with texels of the elements' size, such as
-`VK_FORMAT_B10G11R11_UFLOAT_PACK32` for `UInt32`s.
-
-### Which formats to count on
-
-Graphics devices differ in what they can do with a format, and the software
-renderer that tests run on can do nearly everything. So a window takes a
-format only for **what every device can do with it**, on every device
-alike: what works in a test works on a user's GPU. Any other use is an
-`ArgumentError` that says what to ask for.
-
-| Format | Elements | In every window |
-|---|---|---|
-| `R8G8B8A8_SRGB`, `R8G8B8A8_UNORM`, `R8_UNORM`, `R8G8_UNORM`, `window.color_format` | Colors, `N0f8` | Everything: looked up, mixed, mipmaps, drawn to, blended |
-| `R16_SFLOAT`, `R16G16_SFLOAT`, `R16G16B16A16_SFLOAT` | `Float16` | Everything |
-| `R16_UNORM`, `R16G16_UNORM`, `R16G16B16A16_UNORM` | `N0f16` | Looked up unmixed, drawn to, blended |
-| `R32_SFLOAT`, `R32G32_SFLOAT`, `R32G32B32A32_SFLOAT` | `Float32` | Looked up unmixed, drawn to |
-| `R8_UINT`, ..., `R32G32B32A32_SINT` | `UInt8` to `Int32` | Looked up, drawn to (integers are never mixed or blended) |
-| `window.depth_format` (`D32_SFLOAT`), `D16_UNORM` | | The depths of a pass; looked up unmixed, or compared with `SAMPLER_SHADOW` |
-| Others, such as `R16_SNORM` or the three-channel `R8G8B8_UNORM` | | Nothing |
-
-"Mixed" is `SAMPLER_LINEAR` and `SAMPLER_ANISOTROPIC`; "unmixed" is
-`SAMPLER_NEAREST` and `texelFetch`. This is what Vulkan requires of every
-device, and a little more that desktop GPUs and nearly all phones have, such
-as `N0f16`; `?open_window` has the whole list. In practice:
-
-- **Numbers that are mixed** (heights, fields, lookup tables read between
-  texels): `Float16`, or `N0f8` where 256 steps do.
-- **`Float32`**: make the texture with `mipmaps = false`, read it with
-  `SAMPLER_NEAREST` or `texelFetch`, and draw to it with `blend = false`.
-- **`N0f16`**: the same, but it can be blended into.
-- **Depths**: `window.depth_format`, the same on every device.
-
-Desktop GPUs mix `Float32` and `N0f16` and blend into `Float32`, so it works
-on the machine the code is written on; many phones cannot. A window that
-needs more than the table is opened for it, and then only a graphics device
-that has it is used:
-
-```julia
-window = open_window(; device_formats = (
-    VK_FORMAT_R32_SFLOAT => VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT,))   # single floats, mixed
-```
-
-What you make with Vulkan itself is held to the same under
-`validation = true`: the validation layer is told that the device has no
-more than the window's formats, so it reports an image, a pipeline or a
-descriptor set of your own that goes beyond them, on the software renderer
-too. One thing nobody checks: a shader of your own that looks a texture up
-in the window's array with a sampler that mixes texels. Keep to the table there.
-
-**Data that a shader reads by index needs no texture.** A
-[`GPUBuffer`](#-adding-a-3d-scene) holds an array of any plain numbers or
-structs, the same on every device, with no format to choose and nothing
-mixed. `write_buffer!` is fine every frame, where `write_texture!` waits for
-the GPU:
-
-Keep textures for what only they do: mixing between texels, mipmaps,
-repeating or clamping at the edges, being drawn to, and `draw_texture!`.
-
-### Drawing to a texture: a 3D view in a panel
-
-`GPUTexture(window, width, height)` makes a texture with nothing in it, and
-`begin_pass!(commands, texture)` begins a render pass that draws to it;
-after `end_pass!`, shaders and the interface can look it up. That puts a 3D
-view in a panel:
+To put a 3D view in a panel, render to a texture before drawing the window:
 
 ```julia
 view = GPUTexture(window, 512, 512)                                   # once
@@ -570,242 +468,39 @@ if commands !== nothing
 end
 ```
 
-`GPUTexture(window, width, height; format = window.color_format, usage)`
-has the window's color format by default, so pipelines made for the window
-draw to it too. The depth image of a pass is a texture as well, of the same
-size and a depth format, given as `depth`; without one, the pass has none,
-and its pipelines are made with `depth_format = VK_FORMAT_UNDEFINED`.
-`draw_pipeline!` throws for a pipeline that was made for other formats than
-those of the pass, and `draw_gui!` draws for the pass it is in.
-`begin_pass!(commands, texture; depth, background)` clears to a color, by
-default `window.background`, or with `nothing` keeps what is there; the
-depths start at 1. Outside its passes a texture's image (`texture.handle`)
-is in `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`. A pass must not read a
-texture it draws to. To resize, `close` it and make another.
+The default texture format matches the window, so the same pipeline draws
+to both. For another format, make the pipeline with matching `color_format`
+and `depth_format`; a pass without a depth texture needs
+`depth_format = VK_FORMAT_UNDEFINED`. A pass must not sample a texture it
+is drawing to. To resize a texture, close it and make another.
 
-- **HDR, post-processing, data.** Give another format and make its pipelines
-  with `GPUPipeline(...; color_format = texture.format)`: say, the scene to
-  a `R16G16B16A16_SFLOAT` texture, then a pass to the window that reads
-  `images[hdr.index]` and tone-maps it.
-- **Depths.** After the pass, the depth texture is looked up like any other,
-  in its red channel with `SAMPLER_NEAREST`, or compared with
-  `sampler2DShadow(images[depth.index], samplers[6])`.
-- **Other uses.** `usage` takes Vulkan's `VK_IMAGE_USAGE_...` flags for
-  commands of your own, such as `VK_IMAGE_USAGE_STORAGE_BIT` for an image a
-  compute shader writes; move it back to the layout above afterwards.
-
-### Your own Vulkan images
-
-For anything else (many samples per pixel, layers, a format with a stencil)
-make the image with Vulkan ([example](#-vulkan-from-julia)) and give its view
-an index with `TextureSlot(window, view, width, height)`. The same goes for
-another view of a `GPUTexture`'s image (`texture.handle`), such as one of its
-smaller copies. The image needs `VK_IMAGE_USAGE_SAMPLED_BIT` and must be in
-`VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL` (or the `layout` you give) whenever
-a shader reads it: you record the barriers. The view stays yours, as does a
-`SamplerSlot`'s `VkSampler`: `close` frees only the index, so close the slot
-first.
-
-## 🎨 Colors
-
-Colors come in three encodings. FrontPane converts between them for you
-everywhere except in your own shaders and in images for the atlas:
-
-- **sRGB-encoded, straight alpha** (alpha not multiplied in): what
-  `Colors.jl` colors, color pickers, PNG files and hex codes hold. Steps in
-  it look even to the eye, so it is how colors are chosen and stored.
-- **Linear light, alpha multiplied in**: what shaders compute with. Light
-  adds up and mixes correctly only here, so lighting, blending, filtering
-  and mipmaps all work in it.
-- **Alpha multiplied in, in linear light, then sRGB-encoded**: how 8-bit
-  textures of colors store them: the window's atlas, with its glyphs and
-  the images of `add_to_atlas!`, and a `GPUTexture` of colors. An sRGB
-  texture format (`VK_FORMAT_R8G8B8A8_SRGB`) decodes the color channels and
-  leaves alpha as it is, so a shader reads the second encoding, and filtering
-  mixes texels correctly. Stored so, the dark colors that translucent edges
-  have keep the 8-bit precision that sRGB gives them.
-
-The third is not what Cairo, FreeType and most image libraries call
-premultiplied: they multiply alpha into the sRGB-encoded values. Half
-transparent pure red is, in each:
-
-| Encoding | Half-transparent red |
-|---|---|
-| sRGB, straight alpha | `RGBA(1, 0, 0, 0.5)` |
-| Linear light, alpha multiplied in | `(0.5, 0, 0, 0.5)` |
-| Linear light, alpha multiplied in, then sRGB-encoded | `RGBA{N0f8}(0.737, 0, 0, 0.5)` |
-| Cairo's: sRGB, then alpha multiplied in | `(0.5, 0, 0, 0.5)` |
-
-An opaque color is the same in all of them but the second, and transparent
-black is zeros in all four.
-
-| Where the color is | What it is |
-|---|---|
-| `draw_rect!`, `draw_text!`, `Vertex`, `window.background`, `color_picker!`'s `color` | Any `Colors.jl` color, sRGB, straight alpha; FrontPane converts it |
-| `draw_image!(window, image, x, y)` | A matrix of any `Colors.jl` colors, sRGB, straight alpha |
-| What `color_picker!` returns, `screenshot(window)`, a `Vertex`'s `color`, the colors of `window.gui.style` | `RGBA{N0f8}`: sRGB, 8 bits a channel, straight alpha |
-| `add_to_atlas!(window, image)` | `RGBA{N0f8}`: linear light, alpha multiplied in, then sRGB-encoded |
-| The atlas, `FrontPane.GlyphBitmaps` | The same |
-| `GPUTexture(window, image)` of colors | Converted from sRGB, straight alpha (Cairo's with `premultiplied = true`) to the same; a shader reads linear light, alpha multiplied in |
-| `GPUTexture(window, data)` of numbers, or colors with `srgb = false` | The numbers as they are |
-| What a fragment shader writes; a texture that is drawn to; `FrontPane.clear_value(r, g, b, a)` | Linear light, alpha multiplied in |
-| Numbers you pass in push constants or buffers | Whatever you send: convert them |
-
-**The interface's look** is a `Style` of `RGBA{N0f8}` colors, the type a
-`Vertex` holds, assignable at any time with any `Colors.jl` color, which is
-converted: `window.gui.style.accent = colorant"orange"`. Its fields are
-`panel`, `widget`, `hover`, `accent`, `accent_hover`, `selection`, `field`,
-`border`, `text` and `dim_text`.
-
-## 🎚️ Render passes
-
-Between `begin_commands!` and `submit_commands!` no render pass is in
-progress unless you begin one, so a frame can hold anything: copies and
-compute, shadow maps, passes to your own images, and a final pass of your
-own to the window's image. Passes use Vulkan's dynamic rendering, so there
-are no render pass or framebuffer objects.
-
-| | |
-|---|---|
-| `begin_pass!(commands)` | The window's pass: its image and depth image, cleared to `window.background`. |
-| `begin_pass!(commands, texture::GPUTexture; depth, background)` | A pass to a texture, with another for its depths. |
-| `begin_pass!(commands, info)` | A pass of your own, from a `VkRenderingInfo` made with `@vkstruct`. |
-| `end_pass!(commands)` | Needed between passes, and before commands that cannot be in one. `submit_commands!` ends the last. |
-| `draw_gui!(commands; color_format, depth_format, samples)` | The interface, in the pass in progress. The keywords are for a pass of your own `VkRenderingInfo`; otherwise the formats are the pass's. |
-| `GPUPipeline(...; color_format, depth_format, samples)` | A pipeline for a pass of other formats; `depth_format = VK_FORMAT_UNDEFINED` for none. |
-
-`commands.image` and `commands.view` are the window's image, of
-`window.color_format`, in `VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL`
-throughout the frame; `commands.depth_view` is its depth image. They change
-when the window is resized: remake what you made for their size when
-`commands.width` or `commands.height` changes.
-
-For example, four samples per pixel, resolved into the window's image:
-
-```julia
-using FrontPane: @vkstruct, clear_value
-
-begin_pass!(commands, @vkstruct VkRenderingInfo(
-    renderArea = VkRect2D(VkOffset2D(0, 0), VkExtent2D(commands.width, commands.height)), layerCount = 1,
-    pColorAttachments = VkRenderingAttachmentInfo(imageView = my_multisampled_view,
-        imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT, resolveImageView = commands.view,
-        resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-        clearValue = clear_value(0, 0, 0))))
-# A pass of your own sets no viewport or scissor: vkCmdSetViewport, vkCmdSetScissor.
-# ... draws with pipelines made with `samples = VK_SAMPLE_COUNT_4_BIT, depth_format = VK_FORMAT_UNDEFINED` ...
-draw_gui!(commands; depth_format = VK_FORMAT_UNDEFINED, samples = VK_SAMPLE_COUNT_4_BIT)
-end_pass!(commands)
-```
+For clearing or preserving contents, depth textures and custom attachments,
+see `?begin_pass!`. For multisampling or a custom Vulkan pass, see
+`?GPUPipeline` and `?draw_gui!` for the matching formats and sample count.
 
 ## 🔧 Vulkan from Julia
 
-What FrontPane's helpers do not cover is done with Vulkan's C API directly.
-`using FrontPane.LibVulkan` gives the `vk...` functions, `Vk...` structures
-and `VK_...` constants of the Vulkan specification, so its documentation and
-C tutorials apply. **Each function takes one extra first argument**, the
-window or the frame's `Commands`, which says whose driver the call goes to:
-`vkCmdDraw(commands, commands.command_buffer, 3, 1, 0, 0)`.
-
-**The handles** are on the window (`instance`, `physical_device`, `device`,
-`queue`, `queue_family_index`, `color_format`, `depth_format`), the frame
-(`commands.command_buffer` and its images) and FrontPane's objects
-(`buffer.handle`, `pipeline.handle`, `pipeline.layout`, `texture.handle`,
-`texture.view`). What you create from `window.device` is not garbage
-collected: destroy it before closing the window.
-
-**Four macros** remove the repetition (`using FrontPane: @vkstruct, @vkout, @vkcheck, @vklist`):
+For compute or rendering beyond the helpers, `FrontPane.LibVulkan` exposes
+Vulkan's C API. Each function takes one extra first argument, the window or
+frame's `Commands`, which selects the driver:
 
 ```julia
-# A structure from the fields that matter: the rest are zero, `sType` and the
-# counts of arrays are filled in, and a misspelled field is a compile-time error.
-info = @vkstruct VkBufferCreateInfo(size = 1024, usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
-buffer = @vkout VkBuffer vkCreateBuffer(window, window.device, info, C_NULL)   # returned through the last argument
-@vkcheck vkDeviceWaitIdle(window, window.device)                              # throws if it fails
-devices = @vklist VkPhysicalDevice vkEnumeratePhysicalDevices(window, window.instance)   # a list
+using FrontPane.LibVulkan
+vkCmdDraw(commands, commands.command_buffer, 3, 1, 0, 0)
 ```
 
-**Vulkan's types in Julia.** Handles (`VkBuffer`, ...) are typed:
-`VkBuffer(C_NULL)` is null and `isnull(handle)` tests it. Enumerations and
-flags are integers, combined with `|`. Plain structures (`VkExtent2D`,
-`VkViewport`) are ordinary structs, passed by pointer as `Ref(x)`; their
-fixed-size arrays are tuples. Structures with pointers or `sType` are made
-with `@vkstruct`, which lays them out as C would with everything they point
-at, as a `VkChain` to pass where Vulkan wants a pointer. In it, a pointer
-field takes what to point at: a structure written in place
-(`VkFoo(field = ...)`), a `Vector` or tuple for an array, a `String`, the
-bytes of plain data for `pData`, structures for `pNext`, `nothing` for null.
-`module` is spelled `_module`. What Vulkan writes into a chain is read
-through it, chained structures by their type:
-`features[VkPhysicalDeviceVulkan12Features].shaderFloat16`. Where a function
-takes a count and an array separately, pass `length(array)` yourself.
+Vulkan handles are available on the window, commands and GPU objects.
+**Destroy objects you create with Vulkan before closing the window**;
+they are not garbage collected.
 
-**An image of your own**, here a Float16 image that a compute shader writes
-and the scene then samples:
-
-```julia
-using FrontPane: @vkstruct, @vkout, @vkcheck
-image = @vkout VkImage vkCreateImage(window, window.device, @vkstruct(VkImageCreateInfo(
-    imageType = VK_IMAGE_TYPE_2D, format = VK_FORMAT_R16G16B16A16_SFLOAT,
-    extent = VkExtent3D(w, h, 1), mipLevels = 1, arrayLayers = 1, samples = VK_SAMPLE_COUNT_1_BIT,
-    tiling = VK_IMAGE_TILING_OPTIMAL, usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)), C_NULL)
-requirements = @vkout VkMemoryRequirements vkGetImageMemoryRequirements(window, window.device, image)
-memory = @vkout VkDeviceMemory vkAllocateMemory(window, window.device, @vkstruct(VkMemoryAllocateInfo(
-    allocationSize = requirements.size,
-    memoryTypeIndex = FrontPane.memory_type(window, requirements.memoryTypeBits,
-                                            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))), C_NULL)
-@vkcheck vkBindImageMemory(window, window.device, image, memory, 0)
-view = @vkout VkImageView vkCreateImageView(window, window.device, @vkstruct(VkImageViewCreateInfo(
-    image = image, viewType = VK_IMAGE_VIEW_TYPE_2D, format = VK_FORMAT_R16G16B16A16_SFLOAT,
-    subresourceRange = VkImageSubresourceRange(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1))), C_NULL)
-field = TextureSlot(window, view, w, h; layout = VK_IMAGE_LAYOUT_GENERAL)
-# In the first frame, move it to VK_IMAGE_LAYOUT_GENERAL with a barrier.
-# When done: close(field), then vkDestroyImageView, vkDestroyImage and vkFreeMemory.
-```
-
-**Pipelines of your own** (compute, vertex input, other state) take the
-SPIR-V of `compile_glsl` as `@vkstruct VkShaderModuleCreateInfo(pCode = SHADER)`.
-Made with `FrontPane.pipeline_layout(window)`, the one layout of every
-`GPUPipeline` and of the interface, they see the window's textures and
-samplers with nothing to bind: `begin_commands!` binds them once for the
-frame, to draw and to compute. Its 128 bytes of push constants are for every
-stage, so `vkCmdPushConstants` takes `VK_SHADER_STAGE_ALL`.
-
-A pipeline with descriptor sets of its own has its own layout, which begins
-as the window's does: then the window's set stays bound, and only yours are
-bound, from set 1:
-
-```julia
-layout = @vkout VkPipelineLayout vkCreatePipelineLayout(window, window.device,
-    @vkstruct(VkPipelineLayoutCreateInfo(
-        pSetLayouts = (FrontPane.texture_set_layout(window), my_set_layout),   # the window's is set 0
-        pPushConstantRanges = VkPushConstantRange(VK_SHADER_STAGE_ALL, 0, 128))), C_NULL)   # as the window's
-vkCmdBindDescriptorSets(commands, commands.command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, layout,
-                        1, 1, Ref(my_set), 0, C_NULL)   # in a frame
-```
-
-Binding sets with a layout that begins otherwise unbinds the window's: bind
-`FrontPane.texture_set(window)` again, as set 0 with
-`FrontPane.pipeline_layout(window)`, before the next `draw_pipeline!` or
-`draw_gui!`.
-
-**Device features.** Every device has Vulkan 1.3 with dynamic rendering,
-`synchronization2`, buffer device addresses, `scalarBlockLayout`,
-`timelineSemaphore`, `samplerAnisotropy` and descriptor indexing, and the
-[formats above](#which-formats-to-count-on); a GPU without them is not used,
-and an on-screen window is drawn by the software renderer instead, with a
-warning. Ask for anything else in `open_window`, with `device_features`,
-`device_extensions`, `device_formats`, or `configure_device`, which decides
-once it sees the device:
-
-```julia
-open_window(; device_features = (@vkstruct(VkPhysicalDeviceVulkan12Features(shaderFloat16 = true)),),
-    configure_device = (vk, physical_device) ->       # optional extras: `nothing` to do without
-        "VK_EXT_mesh_shader" in FrontPane.device_extension_names(vk, physical_device) ?
-        (extensions = ["VK_EXT_mesh_shader"],
-         features = @vkstruct(VkPhysicalDeviceMeshShaderFeaturesEXT(meshShader = true))) : nothing)
-```
+| For... | Read the docstring |
+|---|---|
+| C types and handles in Julia | `?FrontPane.LibVulkan` |
+| Structures, pointer fields and chains | `?FrontPane.@vkstruct` |
+| Output arguments, errors and enumeration | `?FrontPane.@vkout`, `?FrontPane.@vkcheck`, `?FrontPane.@vklist` |
+| Pipeline layouts, additional descriptor sets and rebinding | `?FrontPane.pipeline_layout` |
+| Registering your own images and samplers | `?TextureSlot`, `?SamplerSlot` |
+| Device features, extensions and format capabilities | `?open_window` |
 
 ## 🎮 Controlling the 3D view
 
