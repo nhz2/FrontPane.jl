@@ -54,3 +54,24 @@ jobs:
       # workspace, which takes the place of their [sources].
       - name: Test the example apps
         run: julia --color=yes --check-bounds=yes --project=examples -e 'using Pkg; Pkg.test(["Gallery", "TriangleDemo"])'
+
+  static:
+    # That the examples can be compiled by `juliac --trim`: JET for dynamic
+    # dispatch in FrontPane and their code, then trimmed builds of them.
+    name: JET and juliac --trim
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1'
+          show-versioninfo: true
+      - uses: julia-actions/cache@v3
+      - uses: julia-actions/julia-buildpkg@v1
+      - name: Install JET and juliac
+        run: |
+          julia --color=yes --project=test -e 'using Pkg; Pkg.instantiate()'
+          julia --color=yes -e 'using Pkg; Pkg.Apps.add("JuliaC")'
+      - name: Check the examples
+        run: test/static/check.sh

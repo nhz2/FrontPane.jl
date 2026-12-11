@@ -438,6 +438,16 @@ function _classes_by_glyph(classes::ClassDef, glyph_count::Int, ::Type{T} = UInt
     return by_glyph
 end
 
+# The language system for script `tag` among the `systems` that
+# `_read_positioning` gathers, as HarfBuzz chooses: the script's own, else the
+# default one, else Latin, which some fonts use for everything; 0 for none.
+function _language_system(systems::Dict{String,Int}, tag::String)
+    for t in (tag, "DFLT", "dflt", "latn")
+        haskey(systems, t) && return systems[t]
+    end
+    return 0
+end
+
 # What `FontFace` keeps of the 'GDEF' and 'GPOS' tables: for each script
 # whether 'GPOS' has its kerning, the glyph classes, mark classes and mark
 # sets, the lookups, and which of them each script uses. A face whose 'GDEF' or
@@ -479,11 +489,7 @@ function _read_positioning(tables::Dict{String,SfntTable}, glyph_count::Int)
         end
         kept = Dict{Int,Int32}()        # lookup index in the file => index in `lookups`, or 0
         for (n, tag) in enumerate(SCRIPT_TAGS)
-            # As HarfBuzz chooses: the script's own, else the default one,
-            # else Latin, which some fonts use for everything.
-            chosen = findfirst(t -> haskey(systems, t), (tag, "DFLT", "dflt", "latn"))
-            chosen === nothing && continue
-            system = systems[(tag, "DFLT", "dflt", "latn")[chosen]]
+            system = _language_system(systems, tag)
             system == 0 && continue
             features = [Int(_u16(gpos, system + 6 + 2k)) for k in 0:Int(_u16(gpos, system + 4)) - 1]
             required = Int(_u16(gpos, system + 2))

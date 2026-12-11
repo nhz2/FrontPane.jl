@@ -323,7 +323,7 @@ _scroll_room(view_rows::Float64, overscroll::Bool) = overscroll ? max(0.0, view_
 
 function _check_scrollbar(scrollbar::Symbol)
     scrollbar in (:auto, :always, :never) || throw(ArgumentError(
-        "`scrollbar` is `:auto`, `:always` or `:never`, not `$(repr(scrollbar))`"))
+        "`scrollbar` is `:auto`, `:always` or `:never`, not `:$scrollbar`"))
     return
 end
 
@@ -896,7 +896,7 @@ function _draw_text_area!(window::Window, id::ID, field::PixelRect, area::TextAr
     push_clip!(window, PixelRect(view.x, view.y, parts.column.x + parts.column.width - view.x, view.height))
     from, to = minmax(area.anchor, area.caret)
     highlight = focused ? style.selection :
-                RGBA{N0f8}(style.selection.r, style.selection.g, style.selection.b, style.selection.alpha / 2)
+                _with_alpha(style.selection, style.selection.alpha / 2)
     # A selected line break is shown as wide as a digit.
     for row in shown
         bytes, start, _, _ = _shown_piece!(area, row.piece)

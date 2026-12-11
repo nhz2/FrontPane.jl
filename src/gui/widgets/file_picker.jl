@@ -660,7 +660,7 @@ function _draw_file_picker!(window::Window, options::FileDialogOptions, panel::P
     edge = max(1.0, _px(window, 1))
     draw_rect!(window, PixelRect(0, 0, window.size[1], window.size[2]), RGBA{N0f8}(0, 0, 0, 0.5))
     draw_rect!(window, panel, style.border)
-    draw_rect!(window, inset(panel, edge), RGBA{N0f8}(style.panel.r, style.panel.g, style.panel.b, 1))
+    draw_rect!(window, inset(panel, edge), _with_alpha(style.panel, 1))
     _draw_label!(window, options.title, heading, style.text)
 
     # The room to drop on, outlined in the accent color while something that
