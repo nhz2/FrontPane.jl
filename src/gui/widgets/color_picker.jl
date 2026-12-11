@@ -301,7 +301,7 @@ function _color_popup!(window::Window, id::ID, anchor::PixelRect, current::RGBA{
     square = PixelRect(round(cx - side / 2), round(cy - side / 2), side, side)
     bar = PixelRect(x + pad, y + pad + diameter + gap, diameter, bar_height)
     preview, field = cut_left(PixelRect(x + pad, y + under, diameter, row), _px(window, 64); gap = gap)
-    background = RGBA{N0f8}(style.panel.r, style.panel.g, style.panel.b, 1)
+    background = _with_alpha(style.panel, 1)
 
     # A press outside the popup, or Escape, closes it, and then it is not
     # drawn, so that the next frame's input is not kept from what is under

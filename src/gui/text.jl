@@ -49,7 +49,7 @@ function draw_text!(window::Window, text::StringOrView, x::Real, y::Real; size::
     # Plain glyphs are white in the atlas, and take the text's color from
     # their vertices; color glyphs are drawn as they are, at its opacity.
     plain = _rgba8(color)
-    opacity = RGBA{N0f8}(1, 1, 1, plain.alpha)
+    opacity = _opacity(plain.alpha)
     placed = empty!(atlas.placed)
     # Snap the origin; the pen moves by whole pixels from there, so a string
     # is the same pixels wherever it is drawn.
