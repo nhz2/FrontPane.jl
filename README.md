@@ -20,10 +20,10 @@ Vulkan** and put a **2D user interface** over it. It gives you:
   drag and drop, file dialogs.
 
 **Contents:** [📦 Install](#-install) · [🚀 Your first window](#-your-first-window) ·
-[🔁 How a frame works](#-how-a-frame-works) · [🎛️ Building the interface](#️-building-the-interface) ·
-[✏️ Drawing shapes, images and text](#️-drawing-shapes-images-and-text) ·
-[🧊 Adding a 3D scene](#-adding-a-3d-scene) · [🖼️ Textures](#️-textures) ·
-[🎨 Colors](#-colors) · [🎚️ Render passes](#️-render-passes) · [🔧 Vulkan from Julia](#-vulkan-from-julia) ·
+[🔁 How a frame works](#-how-a-frame-works) · [🧰 Building the interface](#-building-the-interface) ·
+[🔺 Drawing shapes, images and text](#-drawing-shapes-images-and-text) ·
+[🧊 Adding a 3D scene](#-adding-a-3d-scene) · [🌄 Textures](#-textures) ·
+[🎨 Colors](#-colors) · [🎬 Render passes](#-render-passes) · [🔧 Vulkan from Julia](#-vulkan-from-julia) ·
 [🎮 Controlling the 3D view](#-controlling-the-3d-view) · [📨 Events](#-events) ·
 [🧪 Testing and precompiling](#-testing-and-precompiling) · [💻 Platforms and threads](#-platforms-and-threads)
 
@@ -111,7 +111,7 @@ the system's units, so at scale 2 `window.size` is `(1600, 1200)`.
 (held), `visible`, `focused`, `background` (assignable) and `gui` (`font`,
 `style`). `open_window` also takes `maximized`, `background` and `font`.
 
-## 🎛️ Building the interface
+## 🧰 Building the interface
 
 A widget is a function called every frame with an **`ID`**, a **`Rect`** and
 its current value. It draws itself, reacts to this frame's input, and returns
@@ -125,7 +125,7 @@ paused = checkbox!(window, PAUSED, rect2, "Paused", paused)[]
 button!(window, RESET, rect3, "Reset") && reset!(camera)
 ```
 
-### 📐 Layout
+### Layout
 
 Widget rectangles are **relative to the window**: `Rect(x, y, width, height)`
 in fractions of the window's width and height, so the layout follows a
@@ -154,7 +154,7 @@ speed = slider!(window, SPEED, control, speed, 0:0.25:4; name = "Speed")[]
 **Text keeps its size** while rectangles follow the window, so size rows to
 it: `max(0.05, text_box(window, ""; padding = window.gui.style.padding).height)`.
 
-### 🧩 The widgets
+### The widgets
 
 | | |
 |---|---|
@@ -214,7 +214,7 @@ fields have selection and the clipboard. **Looks:** assign the fields of
 `window.gui.style`: colors (`panel`, `widget`, `hover`, `accent`, `text`,
 ...), `font_size`, `padding`, `line_spacing`.
 
-### 📝 Text of many lines
+### Text of many lines
 
 The text of a `text_area!` or `selectable_text!`, with its caret, scrolling
 and undo history, is a `TextArea` that you make once and keep:
@@ -240,7 +240,7 @@ height = text_area_height(window, message, box; max_rows = 10)   # as wide as `b
 selectable_text!(window, ID(MESSAGE), Rect(box.x, box.y, box.width, height), message)
 ```
 
-### 📂 Choosing files
+### Choosing files
 
 `file_picker!` is a button that asks for files, a folder (`folders = true`)
 or where to save (`save = true`). Its value is the paths it was given, or in
@@ -257,7 +257,7 @@ in every frame while it should be open; its result has `chosen`, `paths`,
 `canceled` and `open`. The user answers in the system's dialog or in a panel
 over the window. Nothing waits: frames go on being drawn.
 
-### 🫳 Drag and drop
+### Drag and drop
 
 Say where files or text from other programs can be dropped, every frame:
 
@@ -272,7 +272,7 @@ end
 A drop target draws nothing and can share its widget's ID; the last one
 given wins where they overlap.
 
-## ✏️ Drawing shapes, images and text
+## 🔺 Drawing shapes, images and text
 
 Between `begin_drawing!` and the end of the frame, these draw in pixels, in
 the order they are called, over the 3D scene. Colors are any `Colors.jl`
@@ -284,7 +284,7 @@ color, blended in linear light.
 | `draw_tri!(window, a, b, c)` | A triangle of `Vertex(x, y, u, v, color)`, or a vector of vertices. `u, v = 0, 0` for a plain color. |
 | `draw_text!(window, text, x, y; size, color, font)` | One line of text, top-left at `(x, y)`. Returns its `(width, height)`. |
 | `draw_image!(window, image, x, y; opacity)` | A matrix of colors, one element per pixel, copied for this frame only. |
-| `draw_texture!(window, texture, rect; crop, opacity)` | A texture on the GPU, stretched over `rect`; see [Textures](#️-textures). |
+| `draw_texture!(window, texture, rect; crop, opacity)` | A texture on the GPU, stretched over `rect`; see [Textures](#-textures). |
 | `push_clip!(window, rect)` / `pop_clip!(window)` | Nested clip rectangles. |
 | `add_to_atlas!(window, image)` | Add a small image to the window's atlas; returns its `PixelRect`. |
 
@@ -294,7 +294,7 @@ For a picture that stays the same, make a `GPUTexture` once and use
 adds them to the font atlas; its docstring explains the color encoding and
 how to use the returned coordinates with `draw_tri!`.
 
-### 🔤 Text and fonts
+### Text and fonts
 
 ```julia
 w, h = draw_text!(window, "Hello, αβγ ∫∂x ≤ ∞", 20, 20; size = 18window.scale, color = colorant"white")
@@ -395,7 +395,7 @@ draw_pipeline!(commands.command_buffer, pipeline, Constants(transform, corners.a
   window, or earlier with `close`. When `submit_commands!` returns, the GPU
   is done with the frame, so anything can be changed or closed.
 
-## 🖼️ Textures
+## 🌄 Textures
 
 Make a `GPUTexture` once for an image that stays on the GPU, then draw it
 in the interface or sample it in a shader:
@@ -415,7 +415,7 @@ See `?GPUTexture` for the GLSL declarations and sampling example.
 | A picture | `GPUTexture(window, image)` |
 | Filtered data, such as heights or a simulation field | `GPUTexture(window, data)`; prefer `Float16` for portable filtering |
 | Data read by index, such as an array of structs | `GPUBuffer(window, data)`; no texture format restrictions |
-| A render target | `GPUTexture(window, width, height; format)`; see [Render passes](#️-render-passes) |
+| A render target | `GPUTexture(window, width, height; format)`; see [Render passes](#-render-passes) |
 | An image view or sampler you made with Vulkan | `TextureSlot` or `SamplerSlot`; you retain ownership of the Vulkan object |
 
 `write_texture!` replaces a texture's contents but waits for the GPU.
@@ -442,7 +442,7 @@ get converted. `add_to_atlas!` also expects a specific encoding: alpha
 multiplied in linear light, then sRGB-encoded. See `?GPUTexture` and
 `?add_to_atlas!` for conversion options and examples.
 
-## 🎚️ Render passes
+## 🎬 Render passes
 
 A frame can contain multiple passes, with copies or compute between them.
 `begin_commands!` starts outside a pass; `end_pass!` ends one before another
@@ -642,7 +642,7 @@ using Base.ScopedValues: @with
 @with FrontPane.HEADLESS => true FrontPane.SOFTWARE => true FrontPane.FRAME_LIMIT => 3 main()
 ```
 
-### ⚡ Precompiling
+### Precompiling
 
 Without it, the first frame waits a second or more for the compiler. Make
 the application a package, and if `main` is type-stable end the module with
