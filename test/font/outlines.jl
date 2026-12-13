@@ -133,6 +133,71 @@ end
     @test differ <= glyphs ÷ 1000
 end
 
+# `font`, with its 'glyf' and 'loca' tables replaced by ones of `glyphs`, each
+# a glyph's bytes, from glyph 0; the glyphs after those are empty.
+function with_glyphs(font::Vector{UInt8}, glyphs::Vector{Vector{UInt8}})
+    u16(x) = reinterpret(UInt8, [hton(UInt16(x))])
+    u32(x) = reinterpret(UInt8, [hton(UInt32(x))])
+    data = copy(font)
+    tables = FrontPane._sfnt_tables(data, 0)
+    glyph_count = Int(ntoh(reinterpret(UInt16, data[tables["maxp"].offset .+ (5:6)])[1]))
+    glyf, loca = UInt8[], UInt8[]
+    for i in 0:glyph_count
+        append!(loca, u32(length(glyf)))
+        i < length(glyphs) && append!(glyf, glyphs[i + 1], zeros(UInt8, mod(-length(glyphs[i + 1]), 4)))
+    end
+    data[tables["head"].offset .+ (51:52)] = u16(1)                # 'loca' of 32-bit offsets
+    for (tag, bytes) in (("glyf", glyf), ("loca", loca))
+        append!(data, zeros(UInt8, mod(-length(data), 4)))
+        for i in 0:Int(ntoh(reinterpret(UInt16, data[5:6])[1])) - 1
+            entry = 12 + 16i
+            String(data[entry .+ (1:4)]) == tag || continue
+            data[entry .+ (9:16)] = vcat(u32(length(data)), u32(length(bytes)))
+        end
+        append!(data, bytes)
+    end
+    return data
+end
+
+# A glyph of one triangle, and one made of `count` of glyph `of`, each moved.
+triangle_glyph() = UInt8[0x00, 0x01, zeros(UInt8, 8)..., 0x00, 0x02, 0x00, 0x00, 0x01, 0x01, 0x01,
+                         0x00, 0x00, 0x00, 0x64, 0x00, 0x64, 0x00, 0x00, 0x00, 0x64, 0xff, 0x9c]
+function composite_glyph(of::Int, count::Int)
+    bytes = UInt8[0xff, 0xff, zeros(UInt8, 8)...]
+    for k in 1:count
+        flags = 0x0002 | (k < count ? 0x0020 : 0x0000)              # x and y bytes; more after
+        append!(bytes, reinterpret(UInt8, hton.(UInt16[flags, of])), UInt8[k % 7, 0x00])
+    end
+    return bytes
+end
+
+@testset "glyphs made of too many components" begin
+    # Each glyph is 100 of the one before. An outline has at most 65535
+    # points, as in FreeType: glyph 2 has 30000, glyph 3 would have 3000000.
+    glyphs = [triangle_glyph(), [composite_glyph(i - 1, 100) for i in 1:5]...]
+    face = only(Font(with_glyphs(read(dejavu("DejaVuSans")), glyphs)).faces)
+    outline = FrontPane.Outline()
+    @test [FrontPane._load_outline!(outline, face.outlines, g) for g in 0:5] == [true, true, true, false, false, false]
+    with_freetype_face(face) do handle
+        @test all(Tuple(Int.(face.boxes[g + 1])) == freetype_box(handle, g) for g in 0:5)
+    end
+    # Of glyphs with nothing to draw, a glyph can be made of at most 65535,
+    # counting those its components are made of, so that reading one ends
+    # soon: 10000 for glyph 2, 1000000 for glyph 3.
+    glyphs = [UInt8[], [composite_glyph(i - 1, 100) for i in 1:5]...]
+    face = only(Font(with_glyphs(read(dejavu("DejaVuSans")), glyphs)).faces)
+    @test [FrontPane._load_outline!(outline, face.outlines, g) for g in 0:5] == [true, true, true, false, false, false]
+end
+
+@testset "each charstring has its own transient array" begin
+    # What a glyph puts there (with `put`) is not there for the next one.
+    face = only(Font(cff_path("SourceSansPro-Regular.otf")).faces)
+    outline = FrontPane.Outline()
+    fill!(outline.transient, Int32(7) << 16)
+    @test FrontPane._load_outline!(outline, face.outlines, 5)
+    @test all(iszero, outline.transient)
+end
+
 # The files of the system's fonts that fontconfig lists, but for Type 1 and
 # bitmap fonts, which FrontPane does not read.
 function system_font_files()

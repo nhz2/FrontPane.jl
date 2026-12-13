@@ -197,6 +197,7 @@ struct Outline
     tags::Vector{UInt8}                 # by point: POINT_ON, POINT_CUBIC, or 0 for a control
                                         # point of a quadratic Bézier curve
     ends::Vector{Int32}                 # by contour: its last point
+    components::Base.RefValue{Int}      # glyf: how many components of the glyph have been read
     stack::CffStack                     # CFF: a charstring's operands
     calls::Vector{Int}                  # CFF: where to return to from each subroutine called
     transient::Vector{Int32}            # CFF: the charstrings' "transient array"

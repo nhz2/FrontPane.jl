@@ -22,14 +22,22 @@ const OUTLINES_CFF2 = Int8(3)
 const POINT_ON = 0x01           # on the outline
 const POINT_CUBIC = 0x02        # off it: a control point of a cubic Bézier curve
 
-Outline() = Outline(Int32[], Int32[], UInt8[], Int32[], CffStack(), Int[], zeros(Int32, CFF_STORAGE))
+Outline() = Outline(Int32[], Int32[], UInt8[], Int32[], Ref(0), CffStack(), Int[], zeros(Int32, CFF_STORAGE))
 
 function Base.empty!(o::Outline)
     foreach(empty!, (o.xs, o.ys, o.tags, o.ends))
+    o.components[] = 0
     return o
 end
 
 _damaged() = _bad_font("a glyph's outline is damaged")
+
+# The most points, and contours, that an outline can have, as FreeType has
+# it; and the most components a glyph can be made of, counting those of its
+# components, which keeps a small damaged font from taking forever.
+const OUTLINE_POINTS = 0xffff
+const OUTLINE_CONTOURS = 0xffff
+const OUTLINE_COMPONENTS = 0xffff
 
 # Read `glyph`'s outline into `outline`, which is left empty if the glyph has
 # nothing to draw. Returns false, with `outline` empty, if it is damaged.
@@ -182,6 +190,7 @@ const GLYF_Y_SAME = 0x20
 
 function _read_simple_glyph!(o::Outline, data::Vector{UInt8}, at::Int, limit::Int, contours::Int)
     base = length(o.xs)
+    length(o.ends) + contours <= OUTLINE_CONTOURS || _damaged()
     previous = -1
     for c in 0:contours - 1
         last = Int(_short(data, at + 2c, limit))
@@ -191,6 +200,7 @@ function _read_simple_glyph!(o::Outline, data::Vector{UInt8}, at::Int, limit::In
     end
     at += 2contours
     count = previous + 1
+    base + count <= OUTLINE_POINTS || _damaged()
     at += 2 + Int(_word(data, at, limit))       # past the instructions
     at <= limit || _damaged()
     xs, ys, tags = o.xs, o.ys, o.tags
@@ -289,6 +299,7 @@ function _read_composite_glyph!(o::Outline, s::GlyphOutlines, at::Int, limit::In
         end
         scaled = flags & (COMPONENT_SCALE | COMPONENT_XY_SCALE | COMPONENT_2X2) != 0
         component = length(o.xs)
+        (o.components[] += 1) <= OUTLINE_COMPONENTS || _damaged()
         component_shift = _read_glyf!(o, s, glyph, depth + 1)
         flags & COMPONENT_MY_METRICS != 0 && (shift = component_shift)
         xs, ys = o.xs, o.ys
@@ -517,6 +528,7 @@ function _read_cff(data::Vector{UInt8}, t::SfntTable, glyph_count::Int, cff2::Bo
     end
     get(top, 1206, [2.0]) == [2.0] || _bad_font("its CFF glyphs are not of charstring type 2")
     matrix = get(top, 1207, [0.001, 0.0, 0.0, 0.001, 0.0, 0.0])
+    length(matrix) == 6 || _bad_cff()
     matrix[1:4] == [matrix[4], 0.0, 0.0, matrix[4]] && matrix[5:6] == [0, 0] ||
         _bad_font("its CFF glyphs are transformed")
     charstrings, _ = _read_cff_index(t, _dict_int(top, 17), cff2)
@@ -544,7 +556,7 @@ function _read_cff(data::Vector{UInt8}, t::SfntTable, glyph_count::Int, cff2::Bo
     end
     regions = cff2 && haskey(top, 24) ? _read_regions(t, _dict_int(top, 24)) : Vector{Bool}[]
     standard_glyphs = cff2 ? Int32[] :
-                      _standard_glyphs(t, get(top, 15, [0.0]), length(charstrings) - 1)
+                      _standard_glyphs(t, haskey(top, 15) ? _dict_int(top, 15) : 0, length(charstrings) - 1)
     return GlyphOutlines(cff2 ? OUTLINES_CFF2 : OUTLINES_CFF, data, glyph_count, 0, 0, 0, 0, 0, UInt32[], charstrings,
                          global_subrs, local_subrs, font_dicts, vsindex, regions,
                          cff2 ? CFF2_STACK : CFF_STACK, standard_glyphs)
@@ -563,12 +575,10 @@ const STANDARD_ENCODING = let sids = zeros(UInt16, 256)
 end
 
 # The glyph of each code of the standard encoding (see `standard_glyphs` of
-# `GlyphOutlines`): the first whose name, in the charset at `charset`, is the
+# `GlyphOutlines`): the first whose name, in the charset at `at`, is the
 # code's; in a CID-keyed font, whose CID is, as FreeType has it. The charsets
 # that CFF predefines for expert fonts are not read.
-function _standard_glyphs(t::SfntTable, charset::Vector{Float64}, glyph_count::Int)
-    isempty(charset) && return Int32[]
-    at = round(Int, charset[1])
+function _standard_glyphs(t::SfntTable, at::Int, glyph_count::Int)
     sids = zeros(UInt16, glyph_count)
     if at == 0                                              # ISOAdobe: each glyph's SID is its number
         glyph_count <= 229 || return Int32[]
@@ -620,6 +630,7 @@ const CFF2_STACK = 513
 _cff_units(v::Int32) = Int32(_mul_fix(Int64(v), Int64(1024)) >> 10)
 
 function _push_point!(o::Outline, x::Int32, y::Int32, tag::UInt8)
+    length(o.xs) < OUTLINE_POINTS || _damaged()
     push!(o.xs, _cff_units(x)); push!(o.ys, _cff_units(y)); push!(o.tags, tag)
     return
 end
@@ -677,6 +688,7 @@ function _close_contour!(o::Outline, p::CffPath)
         pop!(o.xs); pop!(o.ys); pop!(o.tags)
         last -= 1
     end
+    length(o.ends) < OUTLINE_CONTOURS || _damaged()
     push!(o.ends, last)
     return CffPath(false, p.stems, p.masked, p.fresh, p.mapped)
 end
@@ -823,6 +835,7 @@ function _run_charstring!(o::Outline, s::GlyphOutlines, glyph::Int, x::Int32, y:
     data, stack, calls, limit = s.data, o.stack, o.calls, s.stack_limit
     values = stack.values
     _clear!(stack); empty!(calls)
+    fill!(o.transient, 0)                   # FreeType's is new for each charstring, even a component's
     at, stop = Int(charstrings[glyph + 1]), Int(charstrings[glyph + 2])
     path = CffPath()
     while true
