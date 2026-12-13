@@ -84,16 +84,17 @@ end
 
 function _dbus_connect_unix(path::Vector{UInt8}, abstract::Bool)
     # struct sockaddr_un { sa_family_t sun_family; char sun_path[108]; };
-    # an abstract name starts with a zero byte and has none at its end.
-    name = abstract ? vcat(0x00, path) : vcat(path, 0x00)
-    length(name) <= 108 || return Cint(-1)
+    # A path ends with a zero byte, counted in the length; an abstract name
+    # starts with one, and is exactly as long as the length says.
+    used = length(path) + 1                                 # of sun_path
+    used <= 108 || return Cint(-1)
     address = zeros(UInt8, 110)
     address[1:2] .= reinterpret(UInt8, [UInt16(1)])         # AF_UNIX
-    address[3:2+length(name)] .= name
+    copyto!(address, abstract ? 4 : 3, path, 1, length(path))
     # SOCK_STREAM, close-on-exec and non-blocking.
     socket = ccall(:socket, Cint, (Cint, Cint, Cint), 1, 1 | 0o2000000 | 0o4000, 0)
     socket < 0 && return Cint(-1)
-    if ccall(:connect, Cint, (Cint, Ptr{UInt8}, UInt32), socket, address, 2 + length(name)) != 0
+    if ccall(:connect, Cint, (Cint, Ptr{UInt8}, UInt32), socket, address, 2 + used) != 0
         ccall(:close, Cint, (Cint,), socket)
         return Cint(-1)
     end
