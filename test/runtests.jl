@@ -5,6 +5,7 @@ using Pkg.Artifacts: create_artifact
 using SHA: sha256
 using Colors
 using Colors: N0f8
+using FreeType: FreeType
 using Logging
 using Random
 using Test
@@ -17,6 +18,9 @@ using FrontPane: @vkout, @vkstruct, @vkcheck, @vklist, VkChain, VkView, VkCView,
 # Set FRONTPANE_TEST_DISPLAY=true to also open real windows.
 # Set FRONTPANE_TEST_GPU=true to draw the headless windows with the GPU driver
 # (KosmicKrisp on macOS, the system's on Linux and Windows) instead of Lavapipe.
+# Set FRONTPANE_TEST_SYSTEM_FONTS=true to also check the outlines and rendering
+# of every glyph of the system's fonts (those fontconfig lists) against
+# FreeType's; faster with threads (julia -t).
 get(ENV, "FRONTPANE_TEST_MAIN_THREAD_DRIVER", "false") == "true" && (FrontPane.MAIN_THREAD_DRIVER[] = true)
 const VALIDATION = get(ENV, "FRONTPANE_TEST_VALIDATION", "false") == "true"
 const GPU = get(ENV, "FRONTPANE_TEST_GPU", "false") == "true"
@@ -44,6 +48,7 @@ with_logger(logger) do
             include("font/sfnt.jl")
             include("font/layout.jl")
             include("font/gpos.jl")
+            include("font/outlines.jl")
             include("font/render.jl")
             include("font/color.jl")
             include("font/bitmaps.jl")

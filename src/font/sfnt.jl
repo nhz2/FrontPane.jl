@@ -1,8 +1,8 @@
 # Reading TrueType and OpenType files ("sfnt", the container both use): the
 # table directory, and the tables that layout needs. Everything is read once,
 # when a `Font` is made, into plain Julia arrays; layout never reads the file.
-# The boxes of the glyphs' outlines come from FreeType (see render.jl), which
-# reads the same bytes on its own again when it renders glyphs.
+# The outlines of glyphs are read from the file again each time they are
+# rendered (see outlines.jl).
 
 _bad_font(what::String) = throw(ArgumentError("not a usable TrueType or OpenType font: $what"))
 
@@ -364,8 +364,8 @@ function FontFace(data::Vector{UInt8}, index::Int)
         isempty(style) && (style = _read_name(names, 2))
     end
     gpos_kerning, glyph_classes, mark_classes, mark_sets, lookups, script_lookups = _read_positioning(tables, Int(glyph_count))
-    # The outlines are read by FreeType, which reads them as it renders them.
-    boxes = _outline_boxes(data, index, glyph_count)
+    outlines = GlyphOutlines(data, tables, Int(glyph_count))
+    boxes = _outline_boxes(outlines)
     color_glyphs, color_layers = _color_layers(tables, boxes)
     bitmaps = _read_color_bitmaps(tables, Int(glyph_count))
     color_glyphs = _add_bitmap_glyphs!(color_glyphs, boxes, bitmaps, units_per_em)
@@ -373,7 +373,7 @@ function FontFace(data::Vector{UInt8}, index::Int)
     kern_lookups = [filter(i -> lookups[i].type == 2, indices) for indices in script_lookups]
     mark_lookups = _mark_lookups(glyph_classes, mark_classes, mark_sets, lookups, script_lookups)
     return FontFace(data, Int32(index), _face_id(data, index), family, style, units_per_em,
-                    ascender, descender, line_gap, glyph_count, charmap, _low_glyphs(charmap), advances, boxes,
+                    ascender, descender, line_gap, glyph_count, charmap, _low_glyphs(charmap), advances, outlines, boxes,
                     color_glyphs, color_layers, bitmaps, ligatures, kerning, gpos_kerning, glyph_classes, mark_classes, mark_sets, lookups, script_lookups,
                     kern_lookups, mark_lookups)
 end

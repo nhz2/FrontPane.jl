@@ -1,9 +1,8 @@
 # Color glyphs that are PNG images, from the 'CBLC' and 'CBDT' tables, as
-# Noto Color Emoji has them. FreeType reads PNG images only when it is built
-# with libpng, which FreeType2_jll is not, so they are read here: where each
-# glyph's image is, when the face is loaded, and the image itself when the
-# glyph is rendered, scaled from the size it was made at to the size of the
-# text (see `_render_bitmap_glyph!`). PNG itself is read in png.jl.
+# Noto Color Emoji has them: where each glyph's image is, when the face is
+# loaded, and the image itself when the glyph is rendered, scaled from the
+# size it was made at to the size of the text (see `_render_bitmap_glyph!`).
+# PNG itself is read in png.jl.
 #
 # A face can have them in several sizes. Each glyph is drawn from the size
 # HarfBuzz would choose: the smallest that is not smaller than the text, else

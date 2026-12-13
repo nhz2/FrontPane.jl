@@ -2,7 +2,8 @@
 # and laying out text, and rendering glyphs. The rest of the files here
 # are their helpers: reading font files (sfnt.jl), kerning and marks from
 # their 'GPOS' tables (gpos.jl), choosing glyphs and advancing the pen
-# (layout.jl), and FreeType (render.jl).
+# (layout.jl), reading outlines (outlines.jl), and rendering them (render.jl,
+# raster.jl).
 
 # ---------------------------------------------------------------------------
 # Fonts.
@@ -479,16 +480,8 @@ function render_glyphs!(out::GlyphBitmaps, face::FontFace, size_key::Int32,
     foreach(glyph -> _check_glyph(face, glyph), glyphs)
     key = Int64(size_key)
     scratch = RenderScratch()
-    # FreeType is needed for outlines, not for blank glyphs and images.
-    if !any(glyph -> _glyph_box(face, glyph, key)[3] != 0 && !_is_bitmap(face, glyph), glyphs)
-        foreach(glyph -> _render_glyph!(out, scratch, FT.FT_Library(C_NULL), FT.FT_Face(C_NULL), face, glyph,
-                                        key), glyphs)
-        return out
-    end
-    _with_ft_face(face.data, face.index) do library, handle
-        for glyph in glyphs
-            _render_glyph!(out, scratch, library, handle, face, glyph, key)
-        end
+    for glyph in glyphs
+        _render_glyph!(out, scratch, face, glyph, key)
     end
     return out
 end

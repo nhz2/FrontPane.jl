@@ -45,7 +45,7 @@ end
     # The emoji of this font have no outlines of their own: their boxes are
     # those around their layers.
     smile = emoji_glyph('😀')
-    @test FrontPane._outline_boxes(face.data, 0, face.glyph_count)[smile + 1] == (0, 0, 0, 0)
+    @test FrontPane._outline_boxes(face.outlines)[smile + 1] == (0, 0, 0, 0)
     @test face.boxes[smile + 1] != (0, 0, 0, 0)
 end
 
@@ -289,14 +289,13 @@ end
     end
 
     # At 32 pixels, 512 units to the em scale by exactly 4, FreeType's way
-    # and this one's, so each glyph has FreeType's coverage where FreeType
-    # puts it. FreeType blends the layers' colors in sRGB, not in linear
+    # and this one's, so each glyph has nearly FreeType's coverage where
+    # FreeType puts it. FreeType blends the layers' colors in sRGB, not in linear
     # light, so only where an opaque layer covers what is below it whole are
     # the colors the same.
     key = FrontPane.font_size_key(32)
     out = render_glyphs!(GlyphBitmaps(), face, key, glyphs)
-    FT = FrontPane.FT
-    differ = FrontPane._with_ft_face(face.data, face.index) do library, handle
+    differ = with_freetype_face(face) do handle
         FT.FT_Set_Char_Size(handle, 0, 32 * 64, 72, 72)
         count(enumerate(glyphs)) do (i, glyph)
             left, top, w, h = FrontPane._glyph_box(face, glyph, Int64(key))
@@ -317,8 +316,10 @@ end
                 end
             end
             got = reshape(out.pixels[out.offsets[i] .+ (0:w * h - 1)], w, h)
-            # FreeType rounds down at each layer.
-            all(abs(Int(reinterpret(got[x, y].alpha)) - Int(expected[4, x, y])) <= 3 for x in 1:w, y in 1:h) ||
+            # FreeType rounds down at each layer, and its coverage of each
+            # layer is within two levels of this one's (see outlines.jl),
+            # which add up where the edges of layers meet.
+            all(abs(Int(reinterpret(got[x, y].alpha)) - Int(expected[4, x, y])) <= 8 for x in 1:w, y in 1:h) ||
                 return true
             all(layer -> layer.color[4] == 0xff, face.color_layers[glyph]) || return false
             # Opaque, among opaque pixels of the same color: inside a layer.

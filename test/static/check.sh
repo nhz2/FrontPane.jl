@@ -37,9 +37,9 @@ done
 [ ${#checks[@]} -gt 0 ] || checks=(jet trim)
 [ ${#examples[@]} -gt 0 ] || examples=(TriangleDemo Gallery)
 
-# Versions to pin in the copy for the trimmed build, until they compile trimmed.
-# Bzip2_jll 1.0.10 (LazyJLLWrappers) reads an untyped global in `__init__`.
-pins=("Bzip2_jll@1.0.9")
+# Versions to pin in the copy for the trimmed build, until they compile
+# trimmed, as name@version.
+pins=()
 
 status=0
 
