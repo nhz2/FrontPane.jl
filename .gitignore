@@ -33,3 +33,7 @@ JuliaLocalPreferences.toml
 
 agent-depot/
 agent-logs/
+
+# The font archives that font-artifacts/make.jl writes; its Manifest is kept.
+font-artifacts/build/
+!font-artifacts/Manifest.toml
