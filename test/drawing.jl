@@ -1701,6 +1701,20 @@ end
         end
     end
     @test settings.device_formats == [VK_FORMAT_R16_SNORM => UInt32(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)]
+
+    # The icon is copied, in one type, and the window systems get it square.
+    picture = [RGBA(1, 0, 0, 0.5) RGB(0, 1, 0) Gray(0.5)]
+    settings = WindowSettings(; icon = picture)
+    @test settings.icon isa Matrix{RGBA{N0f8}} && WindowSettings().icon === nothing
+    @test settings.icon == RGBA{N0f8}[RGBA(1, 0, 0, 0.5) RGBA(0, 1, 0, 1) RGBA(0.5, 0.5, 0.5, 1)]
+    square = FrontPane._square_icon(settings.icon)
+    @test size(square) == (3, 3) && square[2, :] == settings.icon[1, :] && all(iszero, square[[1, 3], :])
+    @test FrontPane._square_icon(square) === square
+    @test FrontPane._square_icon(permutedims(settings.icon))[:, 2] == settings.icon[1, :]
+    @test_throws "icon must have pixels" WindowSettings(; icon = zeros(RGBA{N0f8}, 0, 4))
+    @test size(WindowSettings(; icon = zeros(RGBA{N0f8}, 1024, 1)).icon) == (1024, 1)
+    @test_throws "at most 1024 pixels" WindowSettings(; icon = zeros(RGBA{N0f8}, 1, 1025))
+    close(headless(; size = (16, 8), icon = picture))          # it has nowhere to be shown
 end
 
 @testset "the frame's time" begin

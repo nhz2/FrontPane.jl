@@ -109,7 +109,8 @@ the system's units, so at scale 2 `window.size` is `(1600, 1200)`.
 
 **The window also has** `mouse` (`(x, y)`, `NaN` when outside), `buttons`
 (held), `visible`, `focused`, `background` (assignable) and `gui` (`font`,
-`style`). `open_window` also takes `maximized`, `background` and `font`.
+`style`). `open_window` also takes `maximized`, `icon` (an image for the
+taskbar), `background` and `font`.
 
 ## 🧰 Building the interface
 

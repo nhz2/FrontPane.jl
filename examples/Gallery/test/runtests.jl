@@ -34,6 +34,12 @@ global_logger(logs)
         end
     end
 
+    @testset "the icon" begin
+        icon = Gallery.ICON
+        @test size(icon) == (256, 256)
+        @test icon[1, 1].alpha == 0 && icon[128, 128].alpha == 1     # transparent around the disc
+    end
+
     @testset "the cube in a panel" begin
         show!(:drawing)
         image = screenshot(window)

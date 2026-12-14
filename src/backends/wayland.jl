@@ -161,7 +161,8 @@ const WL_COMPOSITOR_CREATE_SURFACE = 0
 const WL_SURFACE_DESTROY, WL_SURFACE_ATTACH, WL_SURFACE_DAMAGE, WL_SURFACE_FRAME = 0, 1, 2, 3
 const WL_SURFACE_COMMIT, WL_SURFACE_SET_BUFFER_SCALE = 6, 8
 const WL_SHM_CREATE_POOL, WL_SHM_POOL_CREATE_BUFFER, WL_SHM_POOL_DESTROY, WL_BUFFER_DESTROY = 0, 0, 1, 0
-const WL_SHM_FORMAT_XRGB8888 = 1        # B G R X in memory; every compositor has it
+const WL_SHM_FORMAT_ARGB8888 = 0        # B G R A in memory, A multiplied in; every compositor has it
+const WL_SHM_FORMAT_XRGB8888 = 1        # B G R X in memory; every compositor has it too
 const WL_SEAT_GET_POINTER, WL_SEAT_GET_KEYBOARD = 0, 1
 const WL_POINTER_SET_CURSOR, WL_POINTER_RELEASE, WL_KEYBOARD_RELEASE = 0, 1, 0
 const WL_DATA_DEVICE_MANAGER_CREATE_DATA_SOURCE, WL_DATA_DEVICE_MANAGER_GET_DATA_DEVICE = 0, 1
@@ -190,6 +191,8 @@ const ZWP_TEXT_INPUT_MANAGER_GET_TEXT_INPUT = 1
 const ZWP_TEXT_INPUT_ENABLE, ZWP_TEXT_INPUT_DISABLE, ZWP_TEXT_INPUT_SET_CONTENT_TYPE = 1, 2, 5
 const ZWP_TEXT_INPUT_SET_CURSOR_RECTANGLE, ZWP_TEXT_INPUT_COMMIT = 6, 7
 const ZXDG_EXPORTER_EXPORT_TOPLEVEL, ZXDG_EXPORTED_DESTROY = 1, 0
+const XDG_TOPLEVEL_ICON_MANAGER_CREATE_ICON, XDG_TOPLEVEL_ICON_MANAGER_SET_ICON = 1, 2
+const XDG_TOPLEVEL_ICON_DESTROY, XDG_TOPLEVEL_ICON_ADD_BUFFER = 0, 2
 const XDG_TOPLEVEL_STATE_MAXIMIZED, XDG_TOPLEVEL_STATE_FULLSCREEN = UInt32(1), UInt32(2)
 const XDG_TOPLEVEL_STATE_TILED_LEFT, XDG_TOPLEVEL_STATE_TILED_BOTTOM = UInt32(5), UInt32(8)
 const XDG_TOPLEVEL_STATE_SUSPENDED = UInt32(9)
@@ -337,6 +340,7 @@ mutable struct WaylandBackend <: Backend
     next_composing::String              # what the input method has said since its last `done`
     next_text::String
     exporter::Ptr{Cvoid}                # the zxdg_exporter_v2, which names windows for other programs, or null
+    icon_manager::Ptr{Cvoid}            # the xdg_toplevel_icon_manager_v1, which takes windows' icons, or null
 end
 
 # Events arrive with nothing but the object they are for. Platform thread only.
@@ -562,6 +566,9 @@ function _wl_global!(backend::WaylandBackend, name::UInt32, interface::String, v
         backend.text_input_manager = extension(1)
     elseif interface == "zxdg_exporter_v2"
         backend.exporter = extension(1)
+    elseif interface == "xdg_toplevel_icon_manager_v1"
+        # It says which sizes it would like icons in; it is given the one there is.
+        backend.icon_manager = extension(1)
     elseif interface == "wl_shm"
         backend.shm = bind(_wl_core_interface(:wl_shm_interface), 1)
     end
@@ -1021,6 +1028,11 @@ function _wayland_interfaces()
             request("destroy" => "", "export_toplevel" => "no"), none),
         "zxdg_exported_v2" => _wl_interface("zxdg_exported_v2", 1,
             request("destroy" => ""), request("handle" => "s")),
+        "xdg_toplevel_icon_manager_v1" => _wl_interface("xdg_toplevel_icon_manager_v1", 1,
+            request("destroy" => "", "create_icon" => "n", "set_icon" => "o?o"),
+            request("icon_size" => "i", "done" => "")),
+        "xdg_toplevel_icon_v1" => _wl_interface("xdg_toplevel_icon_v1", 1,
+            request("destroy" => "", "set_name" => "s", "add_buffer" => "oi"), none),
     )
 end
 
@@ -1051,7 +1063,7 @@ function _start_backend(::Type{WaylandBackend}, platform::Platform)
         C_NULL, C_NULL, 0, 0, 0, "", 0, 0,
         C_NULL, Dict{Ptr{Cvoid},Vector{String}}(), C_NULL, C_NULL, "", "", C_NULL, nothing, (NaN, NaN), UInt32(0), false, "", "", "", UInt32(0),
         zeros(UInt8, 256),
-        C_NULL, C_NULL, nothing, false, (Int32(0), Int32(0), Int32(0), Int32(0)), "", "", "", C_NULL)
+        C_NULL, C_NULL, nothing, false, (Int32(0), Int32(0), Int32(0), Int32(0)), "", "", "", C_NULL, C_NULL)
     WAYLAND[] = backend
     try
         backend.registry = _wl_listen(_wl_send(display, WL_DISPLAY_GET_REGISTRY, WL_NEW;
@@ -1197,6 +1209,9 @@ function _create_window!(backend::WaylandBackend, platform::Platform, request::R
     '\0' in title && (title = String(first(split(title, '\0'))))      # a C string ends at a NUL
     _wl_send(toplevel, XDG_TOPLEVEL_SET_TITLE, title)
     _wl_send(toplevel, XDG_TOPLEVEL_SET_APP_ID, name)
+    icon = _wl_icon(backend, request.icon)
+    icon === nothing || _wl_send(backend.icon_manager, XDG_TOPLEVEL_ICON_MANAGER_SET_ICON,
+                                 _wl_object(toplevel), _wl_object(icon.icon))
     # Asked before the first commit, the compositor's first configure has the
     # maximized size, and the first frame is drawn at it.
     request.maximized && _wl_send(toplevel, XDG_TOPLEVEL_SET_MAXIMIZED)
@@ -1210,6 +1225,8 @@ function _create_window!(backend::WaylandBackend, platform::Platform, request::R
     # A first commit with nothing to show asks the compositor how it wants the
     # window; its answer is waited for, so that the first frame fits.
     _wl_send(surface, WL_SURFACE_COMMIT)
+    # The icon is the window's from that commit on, and what it was made of can go.
+    icon === nothing || _wl_destroy_icon(icon)
     for _ in 1:10
         window.configured && break
         _wl_roundtrip(backend)
@@ -1312,6 +1329,22 @@ function _show_pixels!(backend::WaylandBackend, request::Request)
 end
 
 function _wl_create_frame(backend::WaylandBackend, width::Int, height::Int)
+    made = _wl_shm_buffer(backend, width, height, WL_SHM_FORMAT_XRGB8888)
+    made === nothing && return nothing
+    buffer, memory = made
+    return WaylandFrame(_wl_listen(buffer, WL_BUFFER), memory, width, height, false)
+end
+
+function _wl_destroy_frame(frame::WaylandFrame)
+    _wl_destroy(frame.buffer, WL_BUFFER_DESTROY)
+    ccall(:munmap, Cint, (Ptr{Cvoid}, Csize_t), frame.memory, 4 * frame.width * frame.height)
+    return
+end
+
+# A wl_buffer of `width` x `height` pixels of four bytes in `format`, in
+# shared memory, and the address of that memory, which starts out zeros; or
+# `nothing` if it cannot be made. The memory is unmapped with `munmap`.
+function _wl_shm_buffer(backend::WaylandBackend, width::Int, height::Int, format::Integer)
     size = 4 * width * height
     # A file with no name, where the compositor's socket is: what there is on
     # every system (`memfd_create` needs glibc 2.27).
@@ -1329,19 +1362,58 @@ function _wl_create_frame(backend::WaylandBackend, width::Int, height::Int)
         # libwayland sends a copy of the descriptor; this one is closed below.
         pool = _wl_send(backend.shm, WL_SHM_CREATE_POOL, WL_NEW, _wl_int(fd), _wl_int(size);
                         interface = _wl_core_interface(:wl_shm_pool_interface))
-        buffer = _wl_listen(_wl_send(pool, WL_SHM_POOL_CREATE_BUFFER, WL_NEW, _wl_int(0), _wl_int(width),
-            _wl_int(height), _wl_int(4 * width), _wl_uint(WL_SHM_FORMAT_XRGB8888);
-            interface = _wl_core_interface(:wl_buffer_interface)), WL_BUFFER)
+        buffer = _wl_send(pool, WL_SHM_POOL_CREATE_BUFFER, WL_NEW, _wl_int(0), _wl_int(width),
+            _wl_int(height), _wl_int(4 * width), _wl_uint(format);
+            interface = _wl_core_interface(:wl_buffer_interface))
         _wl_destroy(pool, WL_SHM_POOL_DESTROY)              # the buffer keeps the memory
-        return WaylandFrame(buffer, memory, width, height, false)
+        return buffer, memory
     finally
         ccall(:close, Cint, (Cint,), fd)
     end
 end
 
-function _wl_destroy_frame(frame::WaylandFrame)
-    _wl_destroy(frame.buffer, WL_BUFFER_DESTROY)
-    ccall(:munmap, Cint, (Ptr{Cvoid}, Csize_t), frame.memory, 4 * frame.width * frame.height)
+# A window's icon, on its way to the compositor (xdg-toplevel-icon): the
+# xdg_toplevel_icon_v1, and the one picture it has, in shared memory.
+struct WaylandIcon
+    icon::Ptr{Cvoid}
+    buffer::Ptr{Cvoid}
+    memory::Ptr{Cvoid}
+    side::Int
+end
+
+# The icon of `pixels`, which are square, as the protocol has it; `nothing`
+# if there are none or the compositor takes no icons. The compositor scales
+# it to the sizes it shows.
+function _wl_icon(backend::WaylandBackend, pixels::Matrix{RGBA{N0f8}})
+    (isempty(pixels) || backend.icon_manager == C_NULL || backend.shm == C_NULL) && return nothing
+    side = size(pixels, 1)
+    made = _wl_shm_buffer(backend, side, side, WL_SHM_FORMAT_ARGB8888)
+    made === nothing && return nothing
+    buffer, memory = made
+    bytes = Ptr{UInt8}(memory)
+    # Alpha multiplied in, in the sRGB encoding, as compositors blend.
+    premultiplied(channel::N0f8, alpha::UInt8) = UInt8((UInt16(reinterpret(channel)) * alpha + 0x7f) ÷ 0xff)
+    for y in 1:side, x in 1:side
+        color = pixels[y, x]
+        alpha = reinterpret(color.alpha)
+        at = 4 * ((y - 1) * side + x - 1)
+        unsafe_store!(bytes, premultiplied(color.b, alpha), at + 1)
+        unsafe_store!(bytes, premultiplied(color.g, alpha), at + 2)
+        unsafe_store!(bytes, premultiplied(color.r, alpha), at + 3)
+        unsafe_store!(bytes, alpha, at + 4)
+    end
+    icon = _wl_send(backend.icon_manager, XDG_TOPLEVEL_ICON_MANAGER_CREATE_ICON, WL_NEW;
+                    interface = backend.interfaces["xdg_toplevel_icon_v1"])
+    _wl_send(icon, XDG_TOPLEVEL_ICON_ADD_BUFFER, _wl_object(buffer), _wl_int(1))      # at scale 1
+    return WaylandIcon(icon, buffer, memory, side)
+end
+
+# Once the icon is set and committed: the toplevel keeps it, and the buffer
+# may go when the icon has.
+function _wl_destroy_icon(icon::WaylandIcon)
+    _wl_destroy(icon.icon, XDG_TOPLEVEL_ICON_DESTROY)
+    _wl_destroy(icon.buffer, WL_BUFFER_DESTROY)
+    ccall(:munmap, Cint, (Ptr{Cvoid}, Csize_t), icon.memory, 4 * icon.side * icon.side)
     return
 end
 

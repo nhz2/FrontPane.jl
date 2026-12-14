@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- `icon` keyword of `open_window` and `WindowSettings`: a matrix of colors, such as a `Matrix{RGBA{N0f8}}`
+  with straight alpha, shown for the window in the taskbar and the window switcher in place of the
+  desktop's placeholder. Under Wayland where the compositor has `xdg-toplevel-icon-v1` (KDE Plasma does),
+  under X11 and Windows; under macOS it is the application's icon in the Dock. One that is not square is
+  centered in a square. It is at most 1024 pixels on either side.
 - Environment variable `FRONTPANE_VALIDATION`: `open_window`'s `validation` defaults to
   `FrontPane.VALIDATION[]` or it. The README lists it with `FRONTPANE_BACKEND`, under Platforms.
 - `WindowSettings(; kwargs...)`: the keywords of `open_window` but `configure_device`, in one value, opened with

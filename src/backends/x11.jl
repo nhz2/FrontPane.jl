@@ -568,6 +568,7 @@ function _create_window!(backend::X11Backend, platform::Platform, request::Reque
     ccall((:XChangeProperty, libX11), Cint,
           (Ptr{Cvoid}, XID, XAtom, XAtom, Cint, Cint, Ptr{UInt8}, Cint),
           display, id, 67, 31, 8, 0, class, sizeof(class))
+    isempty(request.icon) || _x11_set_icon(display, id, request.icon)
     if request.maximized
         # Window managers take up the state a window has when it is mapped.
         # The size it was made with is the one it goes back to.
@@ -591,6 +592,24 @@ function _create_window!(backend::X11Backend, platform::Platform, request::Reque
     ccall((:XMapWindow, libX11), Cint, (Ptr{Cvoid}, XID), display, id)
     ccall((:XFlush, libX11), Cint, (Ptr{Cvoid},), display)
     request.handle = _handle(id)
+    return
+end
+
+# _NET_WM_ICON: CARDINALs (atom 6) of 32 bits, which Xlib takes as C longs:
+# the width, the height, then each pixel as 0xAARRGGBB, with straight alpha,
+# the top row first. Window managers scale it to the sizes they show.
+function _x11_set_icon(display::Ptr{Cvoid}, id::XID, pixels::Matrix{RGBA{N0f8}})
+    height, width = size(pixels)
+    data = Vector{Culong}(undef, 2 + width * height)
+    data[1], data[2] = width, height
+    for y in 1:height, x in 1:width
+        color = pixels[y, x]
+        data[2 + (y - 1) * width + x] = Culong(reinterpret(color.alpha)) << 24 |
+            Culong(reinterpret(color.r)) << 16 | Culong(reinterpret(color.g)) << 8 | Culong(reinterpret(color.b))
+    end
+    ccall((:XChangeProperty, libX11), Cint,
+          (Ptr{Cvoid}, XID, XAtom, XAtom, Cint, Cint, Ptr{Culong}, Cint),
+          display, id, _x11_atom(display, "_NET_WM_ICON"), 6, 32, 0, data, length(data))
     return
 end
 

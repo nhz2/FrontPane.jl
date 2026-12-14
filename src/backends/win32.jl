@@ -35,6 +35,7 @@ const WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE = 0x0231, 0x0232
 const WM_MOUSELEAVE, WM_DPICHANGED = 0x02a3, 0x02e0
 const WM_WAKE = 0x8000                  # WM_APP: ours, sent by `_wake`
 const WM_TIMER = 0x0113
+const WM_SETICON, ICON_SMALL, ICON_BIG = 0x0080, 0, 1
 
 const VK_SHIFT, VK_CONTROL, VK_MENU = 0x10, 0x11, 0x12
 const HTCLIENT = 1                      # "in the drawable area", for hit tests
@@ -115,6 +116,7 @@ mutable struct Win32Window
     const drop_target::Vector{Ptr{Cvoid}}
     drag_files::Bool                # what is dragged over it offers files
     drag_text::Bool                 # ... and text
+    const icon::Ptr{Cvoid}          # its HICON, destroyed with it; null for the class's
 end
 
 mutable struct Win32Backend <: Backend
@@ -576,10 +578,17 @@ function _create_window!(backend::Win32Backend, platform::Platform, request::Req
         0, backend.class, _wide(request.title), style, use_default, use_default,
         outer_width, outer_height, C_NULL, C_NULL, backend.instance, C_NULL)
     hwnd == C_NULL && error(_win32_error("creating a window"))
+    # The same icon for the taskbar and Alt+Tab as for the title bar; Windows
+    # scales it to each.
+    icon = isempty(request.icon) ? C_NULL : _win32_icon(request.icon)
+    if icon != C_NULL
+        ccall((:SendMessageW, user32), Int, (HWND, UInt32, UInt, Ptr{Cvoid}), hwnd, WM_SETICON, ICON_BIG, icon)
+        ccall((:SendMessageW, user32), Int, (HWND, UInt32, UInt, Ptr{Cvoid}), hwnd, WM_SETICON, ICON_SMALL, icon)
+    end
     inbox = request.inbox::Inbox
     window = Win32Window(hwnd, inbox, _win32_cursor(backend, Cursors.arrow), false, 0, 0,
                          false, false, false, false, (NaN, NaN),
-                         _win32_drop_target(backend, hwnd), false, false)
+                         _win32_drop_target(backend, hwnd), false, false, icon)
     backend.windows[hwnd] = window
 
     # Things can be dragged to it.
@@ -610,6 +619,7 @@ function _destroy_window!(backend::Win32Backend, platform::Platform, handle::Ptr
     _win32_unlock!(backend, window; warp = false)
     _win32_retire_drop_target!(backend, window.drop_target, handle)
     ccall((:DestroyWindow, user32), Cint, (HWND,), handle)
+    window.icon == C_NULL || ccall((:DestroyIcon, user32), Cint, (Ptr{Cvoid},), window.icon)
     return
 end
 
@@ -628,6 +638,57 @@ struct BITMAPINFOHEADER
     biYPelsPerMeter::Int32
     biClrUsed::UInt32
     biClrImportant::UInt32
+end
+
+# A bitmap of 32-bit pixels that says where its colors and alpha are: with
+# `BI_BITFIELDS` (3), B G R A in memory.
+struct BITMAPV5HEADER
+    header::BITMAPINFOHEADER
+    masks::NTuple{4,UInt32}         # red, green, blue, alpha
+    rest::NTuple{17,UInt32}         # the color space and what goes with it: none
+end
+
+struct ICONINFO
+    fIcon::Int32                    # an icon, not a cursor
+    xHotspot::UInt32
+    yHotspot::UInt32
+    hbmMask::Ptr{Cvoid}
+    hbmColor::Ptr{Cvoid}
+end
+
+# An HICON of `pixels`, with straight alpha as Windows has it, or null if it
+# cannot be made. (createIcon of GLFW)
+function _win32_icon(pixels::Matrix{RGBA{N0f8}})
+    height, width = size(pixels)
+    header = Ref(BITMAPV5HEADER(BITMAPINFOHEADER(124, width, -height, 1, 32, 3, 0, 0, 0, 0, 0),
+                                (0x00ff0000, 0x0000ff00, 0x000000ff, 0xff000000), ntuple(_ -> UInt32(0), 17)))
+    bits = Ref{Ptr{Cvoid}}(C_NULL)
+    dc = ccall((:GetDC, user32), Ptr{Cvoid}, (HWND,), C_NULL)
+    color = ccall((:CreateDIBSection, gdi32), Ptr{Cvoid},
+                  (Ptr{Cvoid}, Ptr{BITMAPV5HEADER}, UInt32, Ptr{Ptr{Cvoid}}, Ptr{Cvoid}, UInt32),
+                  dc, header, 0, bits, C_NULL, 0)                 # DIB_RGB_COLORS
+    ccall((:ReleaseDC, user32), Cint, (HWND, Ptr{Cvoid}), C_NULL, dc)
+    (color == C_NULL || bits[] == C_NULL) && return C_NULL
+    # The mask is not looked at where there is alpha, but there must be one.
+    mask = ccall((:CreateBitmap, gdi32), Ptr{Cvoid}, (Cint, Cint, UInt32, UInt32, Ptr{Cvoid}),
+                 width, height, 1, 1, C_NULL)
+    icon = C_NULL
+    if mask != C_NULL
+        bytes = Ptr{UInt8}(bits[])
+        for y in 1:height, x in 1:width
+            pixel = pixels[y, x]
+            at = 4 * ((y - 1) * width + x - 1)
+            unsafe_store!(bytes, reinterpret(pixel.b), at + 1)
+            unsafe_store!(bytes, reinterpret(pixel.g), at + 2)
+            unsafe_store!(bytes, reinterpret(pixel.r), at + 3)
+            unsafe_store!(bytes, reinterpret(pixel.alpha), at + 4)
+        end
+        info = Ref(ICONINFO(1, 0, 0, mask, color))
+        icon = ccall((:CreateIconIndirect, user32), Ptr{Cvoid}, (Ptr{ICONINFO},), info)
+        ccall((:DeleteObject, gdi32), Cint, (Ptr{Cvoid},), mask)
+    end
+    ccall((:DeleteObject, gdi32), Cint, (Ptr{Cvoid},), color)     # the icon has copies of both
+    return icon
 end
 
 # A frame of the software renderer is copied into the window's client area.

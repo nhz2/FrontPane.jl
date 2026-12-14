@@ -88,6 +88,29 @@ end
     begin_drawing!(maximized); end_drawing!(maximized)
     @test all(maximized.size .>= round.(Int, 100 .* maximized.scale))
     close(maximized)
+    # An icon. The X11 backend can be asked for it again: _NET_WM_ICON, the
+    # width, the height and 0xAARRGGBB pixels, made square.
+    icon = zeros(RGBA{N0f8}, 4, 2)
+    icon[1, 1] = RGBA{N0f8}(1, 0.6, 0, 0.6)
+    with_icon = open_window(; size = (100, 100), icon)
+    begin_drawing!(with_icon); end_drawing!(with_icon)
+    backend = FrontPane.PLATFORM[].backend
+    if isdefined(FrontPane, :X11Backend) && backend isa FrontPane.X11Backend
+        type, format = Ref{FrontPane.XAtom}(0), Ref{Cint}(0)
+        items, remaining, data = Ref{Culong}(0), Ref{Culong}(0), Ref{Ptr{UInt8}}(C_NULL)
+        ccall((:XGetWindowProperty, FrontPane.libX11), Cint,
+              (Ptr{Cvoid}, FrontPane.XID, FrontPane.XAtom, Clong, Clong, Cint, FrontPane.XAtom,
+               Ptr{FrontPane.XAtom}, Ptr{Cint}, Ptr{Culong}, Ptr{Culong}, Ptr{Ptr{UInt8}}),
+              backend.display, FrontPane._window_id(with_icon.handle),
+              FrontPane._x11_atom(backend.display, "_NET_WM_ICON"), 0, 1000, 0, 6,     # CARDINAL
+              type, format, items, remaining, data)
+        # 32-bit items, as C longs that Xlib fills in with their sign.
+        values = [unsafe_load(Ptr{Culong}(data[]), i) % UInt32 for i in 1:Int(items[])]
+        ccall((:XFree, FrontPane.libX11), Cint, (Ptr{Cvoid},), data[])
+        @test format[] == 32 && values[1:2] == [4, 4] && length(values) == 18
+        @test values[3 + 1] == 0x99ff9900 && count(!iszero, values[3:end]) == 1
+    end
+    close(with_icon)
     # The X11 backend, fed X events addressed to our own window: the same
     # bytes the server sends for real input, without touching the rest of the session.
     backend = FrontPane.PLATFORM[].backend

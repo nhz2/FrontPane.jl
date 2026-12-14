@@ -225,6 +225,10 @@ The default of `open_window`'s `frame_limit` keyword, a `ScopedValue{Int}`:
 """
 const FRAME_LIMIT = ScopedValue{Int}(typemax(Int))
 
+# The most pixels an icon has on either side. X11 takes it in one request,
+# which holds no more than about 2048×2048.
+const ICON_LIMIT = 1024
+
 """
     WindowSettings(; kwargs...)
 
@@ -242,10 +246,11 @@ given: the scoped value ([`FrontPane.HEADLESS`](@ref) and the others) where
 the window is opened. The keywords are checked here, so that a mistake shows
 where the settings are made.
 
-The fields `title`, `size`, `maximized`, `headless`, `software`,
+The fields `title`, `size`, `maximized`, `icon`, `headless`, `software`,
 `frame_limit`, `background`, `font`, `validation`, `device_extensions`,
 `instance_extensions` and `vulkan_version` are what was given, each in one
-type: `size` a `Tuple{Int,Int}`, `background` an `RGBA{Float32}`. The device
+type: `size` a `Tuple{Int,Int}`, `icon` a copy as a `Matrix{RGBA{N0f8}}` or
+`nothing`, `background` an `RGBA{Float32}`. The device
 features and formats are kept sorted into the form Vulkan takes. Make one
 with the keywords, not with its fields in order.
 """
@@ -253,6 +258,7 @@ struct WindowSettings
     title::String
     size::Tuple{Int,Int}
     maximized::Bool
+    icon::Union{Nothing,Matrix{RGBA{N0f8}}}
     headless::Union{Nothing,Bool}
     software::Union{Nothing,Bool}
     frame_limit::Union{Nothing,Int}
@@ -270,6 +276,7 @@ end
 function WindowSettings(; title::AbstractString = "FrontPane",
                         size::Tuple{Integer,Integer} = (1280, 720),
                         maximized::Bool = false,
+                        icon::Union{Nothing,AbstractMatrix{<:Colorant}} = nothing,
                         headless::Union{Nothing,Bool} = nothing,
                         software::Union{Nothing,Bool} = nothing,
                         frame_limit::Union{Nothing,Integer} = nothing,
@@ -292,7 +299,7 @@ function WindowSettings(; title::AbstractString = "FrontPane",
     _add_features!(basic, chain, device_features)
     formats = Pair{VkFormat,UInt32}[]
     _add_formats!(formats, device_formats)
-    return WindowSettings(String(title), (width, height), maximized, headless, software,
+    return WindowSettings(String(title), (width, height), maximized, _icon_pixels(icon), headless, software,
                           frame_limit === nothing ? nothing : Int(frame_limit),
                           convert(RGBA{Float32}, background), font, validation,
                           String[String(extension) for extension in device_extensions],
@@ -317,6 +324,26 @@ as a [`WindowSettings`](@ref).
   its panels and taskbar, as the window manager does it. `size` is then the
   size it goes back to when the user restores it. A headless window has no
   screen to fill, and is `size`.
+- `icon = nothing`: the picture that stands for the window in the taskbar,
+  the window switcher and its title bar, in place of the desktop's own
+  placeholder. A matrix of colors indexed `icon[row, column]` with
+  `icon[1, 1]` at the top-left, as [`write_png`](@ref) takes one: any
+  `Colors.jl` color, taken as sRGB-encoded with straight (not premultiplied)
+  alpha, such as the `Matrix{RGBA{N0f8}}` that `FileIO.load` reads from a PNG
+  file. It is copied. Give it at the size it is meant to be seen at, or
+  larger, 256×256 say, and at most $ICON_LIMIT×$ICON_LIMIT: the desktop
+  scales it down to each size it shows it at. One that is not square is
+  shown in the middle of a square, with transparent pixels at the sides. It
+  is shown
+  - under Wayland, where the compositor has the toplevel icon protocol
+    (`xdg-toplevel-icon-v1`, which KDE Plasma has); one that does not,
+    shows the icon of the application's desktop entry or its placeholder;
+  - under X11 and Windows, always;
+  - under macOS, where windows have no icons of their own, as the icon of
+    the application in the Dock, while it runs: the icon of the window that
+    opened last with one.
+
+  `nothing` leaves it to the desktop.
 - `headless = nothing`: do not create an on-screen window. Everything is drawn to an image that [`screenshot`](@ref)
   can read back, and the only events are the ones fed in with
   [`feed_button!`](@ref), [`feed_text!`](@ref), [`feed_mouse_position!`](@ref),
@@ -486,10 +513,38 @@ function open_window(settings::WindowSettings; configure_device::F = nothing) wh
     end
     v = settings.vulkan_version
     version = max(_vk_version(1, 3), _vk_version(v.major, v.minor))
-    return _open_window(settings.title, settings.size..., settings.maximized, headless, software, frames_left,
+    icon = settings.icon === nothing ? _NO_ICON : _square_icon(settings.icon)
+    return _open_window(settings.title, settings.size..., settings.maximized, icon,
+                        headless, software, frames_left,
                         settings.background, settings.font, validation, copy(settings.device_extensions),
                         Ref(settings.device_features), copy(settings.device_feature_chain), formats,
                         configure_device, copy(settings.instance_extensions), version)
+end
+
+# The icon as it is kept: a copy, in 8-bit sRGB with straight alpha.
+_icon_pixels(::Nothing) = nothing
+function _icon_pixels(icon::AbstractMatrix{<:Colorant})
+    isempty(icon) && throw(ArgumentError("the icon must have pixels, and this one is $(join(size(icon), '×'))"))
+    maximum(size(icon)) <= ICON_LIMIT || throw(ArgumentError(
+        "the icon is $(join(size(icon), '×')); it can be at most $ICON_LIMIT pixels on either side"))
+    pixels = Matrix{RGBA{N0f8}}(undef, size(icon))
+    for (x, column) in enumerate(axes(icon, 2)), (y, row) in enumerate(axes(icon, 1))
+        pixels[y, x] = _rgba8(icon[row, column])
+    end
+    return pixels
+end
+
+# The icon as the window systems are given it: square, as some take only
+# that and others stretch it to one, with the picture in the middle and
+# transparent pixels at the sides.
+function _square_icon(pixels::Matrix{RGBA{N0f8}})
+    height, width = size(pixels)
+    height == width && return pixels
+    side = max(width, height)
+    square = zeros(RGBA{N0f8}, side, side)
+    top, left = (side - height) ÷ 2, (side - width) ÷ 2
+    square[top + 1:top + height, left + 1:left + width] = pixels
+    return square
 end
 
 # The uses of formats an application asks for, added to those a window is to have.
@@ -563,7 +618,8 @@ function open_window(body, settings::WindowSettings; configure_device = nothing)
     end
 end
 
-function _open_window(title::String, width::Int, height::Int, maximized::Bool, headless::Bool, software::Bool,
+function _open_window(title::String, width::Int, height::Int, maximized::Bool, icon::Matrix{RGBA{N0f8}},
+                      headless::Bool, software::Bool,
                       frames_left::Int,
                       background::RGBA{Float32}, font::Font, validation::Bool,
                       device_extensions::Vector{String}, basic::Base.RefValue{VkPhysicalDeviceFeatures},
@@ -577,7 +633,7 @@ function _open_window(title::String, width::Int, height::Int, maximized::Bool, h
     window = nothing
     try
         if platform !== nothing
-            created = _request(platform, :create; title, width, height, maximized, inbox)
+            created = _request(platform, :create; title, width, height, maximized, icon, inbox)
             handle = created.handle
             double_click = something(_desktop_double_click(platform.backend::Backend), created.double_click)
         end

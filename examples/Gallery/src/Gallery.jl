@@ -25,6 +25,12 @@ using StaticArrays: SA, SA_F32, SMatrix, SVector, @SMatrix, push
 include("cube.jl")
 
 const PAGES = (:widgets, :text, :drawing, :input, :drop, :files, :window)
+
+# The window's icon: a disc in the red of the cube, 240 pixels across in a
+# picture of 256, which fades out over its outermost pixel so that its edge is smooth.
+const ICON = [RGBA{N0f8}(0.85, 0.29, 0.23, clamp(120 - hypot(x - 128.5, y - 128.5), 0, 1))
+              for y in 1:256, x in 1:256]
+
 const FRUITS = (:apple, :pear, :plum)
 
 # What the widgets on the left of the widgets page start with, and what its
@@ -219,7 +225,7 @@ of `julia -m Gallery`, which passes the command-line arguments and takes the
 result as the exit code.
 """
 function (@main)(arguments = String[])
-    open_window(; title = "FrontPane gallery", size = (1000, 700), maximized = true,
+    open_window(; title = "FrontPane gallery", size = (1000, 700), maximized = true, icon = ICON,
                 background = RGB(0.02, 0.02, 0.04)) do window          # closed when this ends
         app = App(window)
         try
