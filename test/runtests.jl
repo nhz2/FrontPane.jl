@@ -51,6 +51,7 @@ with_logger(logger) do
             include("font/outlines.jl")
             include("font/render.jl")
             include("font/color.jl")
+            include("font/colr.jl")
             include("font/bitmaps.jl")
         end
         include("png.jl")

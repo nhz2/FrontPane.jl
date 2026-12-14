@@ -132,6 +132,60 @@ struct ColorLayer
     color::NTuple{4,UInt8}      # red, green, blue and alpha, sRGB, not premultiplied
 end
 
+# The color glyphs of 'COLR' version 1, each a graph of paints: glyphs whose
+# outlines clip what is painted under them, solid colors, gradients,
+# transforms and ways of compositing. The paints are read from the file as a
+# glyph is rendered (see colr.jl); what is kept here is where they are.
+struct ColorPaints
+    colr::SfntTable             # the 'COLR' table, of no length for a face without these
+    palette::Vector{NTuple{4,UInt8}}    # the first palette of 'CPAL', as `ColorLayer` has colors
+    layers::Int                 # where its list of layers is in `colr`, or 0
+    roots::Dict{UInt32,Int}     # by glyph: where the paint at the top of its graph is in `colr`,
+                                # for every graph that can be drawn. Some are drawn only in
+                                # others' (see `PAINT_COLR_GLYPH`); those in `color_glyphs` alone.
+    clips::Dict{UInt32,NTuple{4,Int32}} # by glyph of `roots`: its clip box, (left, bottom, right,
+                                        # top) in design units, outside of which nothing of it is
+                                        # drawn
+end
+
+# What checking a paint of a graph of `ColorPaints`, and the paints under
+# it, found (see `_check_paint!`).
+struct PaintCheck
+    cost::Int                   # how many paints drawing it takes; 0 if it cannot be drawn
+    height::Int                 # how many paints there are from it to the deepest under it, both
+                                # counted
+    clips::Int                  # the most paints that clip what is under them there are on a
+                                # path from it down: glyphs, glyphs of other graphs, composites
+    composites::Int             # the most composites there are on a path from it down
+end
+
+# Checking the graphs of a face's 'COLR' version 1 (see `_check_paint!`).
+# Positions are in `colr`.
+struct PaintChecker
+    colr::SfntTable
+    palette_size::Int
+    layers::Int                 # where the list of layers is
+    layer_count::Int
+    roots::Dict{UInt32,Int}     # by glyph: where its paint is, for all that have one
+    glyph_count::Int
+    checked::Dict{Int,PaintCheck}   # by paint: those checked
+    too_deep::Dict{Int,Int}     # by paint: the least depth at which it was too deep to draw
+    path::Set{Int}              # the paints from the top of the graph to the one being checked
+    stack::Vector{Int}          # the paints under those of `path`, to be checked
+    work_left::Base.RefValue{Int}   # how many more paints checking and finding boxes (see
+                                    # `_bounds_box`) can go through, for all the face's glyphs
+end
+
+# The box of a glyph's bitmap that a graph of paints is drawn into, as
+# `_glyph_box` gives it, at `size_key`.
+struct PaintTarget
+    size_key::Int64
+    left::Int
+    top::Int
+    width::Int
+    height::Int
+end
+
 # A color glyph of the 'CBDT' table: where its PNG image is in the font file,
 # and its box in the pixels of its size (see bitmaps.jl).
 struct BitmapGlyph
@@ -227,12 +281,16 @@ struct FontFace
                                     # its outline (see `_outline_boxes`), all zeros for a glyph
                                     # with nothing to draw; bitmaps are rendered into this box,
                                     # scaled (see `_glyph_box`). A color glyph's is the box
-                                    # around its layers' boxes, or its images', instead.
+                                    # around its layers' boxes, or its images', or its clip box
+                                    # (see colr.jl), instead.
     color_glyphs::Vector{Bool}  # by glyph: whether it is drawn in color, from 'COLR' (see
-                                # `color_layers`) or 'CBDT' (see `bitmaps`); empty for a face
-                                # with no color glyphs
-    color_layers::Dict{UInt32,Vector{ColorLayer}}   # by glyph, from 'COLR': the layers of each
-                                                    # color glyph that has them, bottom first
+                                # `color_layers` and `paints`) or 'CBDT' (see `bitmaps`); empty
+                                # for a face with no color glyphs
+    color_layers::Dict{UInt32,Vector{ColorLayer}}   # by glyph, from 'COLR' version 0: the layers
+                                                    # of each color glyph that has them, bottom
+                                                    # first
+    paints::ColorPaints         # from 'COLR' version 1: the color glyphs that are graphs of paints,
+                                # which are not in `color_layers`
     bitmaps::Vector{BitmapStrike}   # the color glyphs that are images, from 'CBDT', a size each
     ligatures::Dict{UInt32,Vector{Ligature}}    # by first glyph, from 'GSUB': those that make a
                                                 # color glyph, in the order they are tried

@@ -57,7 +57,8 @@ const EDITED_TEXT = """
 const EMOJI_FONTS = (
     "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",            # Debian, Ubuntu
     "/usr/share/fonts/noto/NotoColorEmoji.ttf",                     # Arch
-    "/usr/share/fonts/google-noto-color-emoji/NotoColorEmoji.ttf",  # Fedora
+    "/usr/share/fonts/google-noto-color-emoji-fonts/Noto-COLRv1.ttf",   # Fedora, since 2025
+    "/usr/share/fonts/google-noto-color-emoji/NotoColorEmoji.ttf",  # Fedora, before
     joinpath(get(ENV, "WINDIR", raw"C:\Windows"), "Fonts", "seguiemj.ttf"),  # Windows: Segoe UI Emoji
 )
 

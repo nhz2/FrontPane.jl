@@ -11,7 +11,9 @@
 #
 # Color glyphs are rendered the same way: the outline of each layer of one
 # (see `_color_layers`) into the glyph's box, blended over the layers below
-# it in linear light. Those that are PNG images are read in bitmaps.jl.
+# it in linear light. Those that are graphs of paints, of 'COLR' version 1,
+# are rendered in colr.jl, and those that are PNG images are read in
+# bitmaps.jl.
 #
 # Every bitmap is made of texels as `GlyphBitmaps` has them: colors with
 # their alpha multiplied in, in linear light, then sRGB-encoded. A plain
@@ -33,12 +35,15 @@ const SRGB_ENCODED = UInt8[round(UInt8, 255 * _linear_to_srgb(Float32(x / 65535)
 # The linear light of each sRGB-encoded byte.
 const SRGB_DECODED = Float32[_srgb_to_linear(Float32(c / 255)) for c in 0:255]
 
-_encoded(x::Float32) = reinterpret(N0f8, @inbounds SRGB_ENCODED[unsafe_trunc(Int, clamp(x, 0.0f0, 1.0f0) * 65535.0f0 + 0.5f0) + 1])
+_encoded(x::Float32) = reinterpret(N0f8, @inbounds SRGB_ENCODED[unsafe_trunc(Int, _unit(x) * 65535.0f0 + 0.5f0) + 1])
+
+# `x` made from 0 to 1, and NaN 0.
+_unit(x::Float32) = x >= 0.0f0 ? min(x, 1.0f0) : 0.0f0
 
 # The texel of a color in linear light with alpha multiplied in. No channel
 # of the color is more than the alpha, as rounded.
 function _texel(r::Float32, g::Float32, b::Float32, a::Float32)
-    alpha = unsafe_trunc(UInt8, clamp(a, 0.0f0, 1.0f0) * 255.0f0 + 0.5f0)
+    alpha = unsafe_trunc(UInt8, _unit(a) * 255.0f0 + 0.5f0)
     most = alpha / 255.0f0
     return RGBA{N0f8}(_encoded(min(r, most)), _encoded(min(g, most)), _encoded(min(b, most)), reinterpret(N0f8, alpha))
 end
@@ -67,8 +72,15 @@ struct RenderScratch
     cells::Vector{Float32}              # see raster.jl
     coverage::Vector{UInt8}             # of an outline
     colors::Vector{Float32}             # four a pixel: linear light, alpha multiplied in
+    masks::Vector{Vector{Float32}}      # see `_paint!`: where what is painted is clipped to, from 0
+                                        # to 1 a pixel, one for each paint above that clips
+    groups::Vector{Vector{Float32}}     # two for each composite above: the source and backdrop of
+                                        # one, as `colors`
+    box::Outline                        # a clip box, as an outline of straight lines
+    stops::Vector{NTuple{5,Float64}}    # a color line (see `_read_color_line!`)
 end
-RenderScratch() = RenderScratch(Outline(), Int32[], Int32[], Float32[], UInt8[], Float32[])
+RenderScratch() = RenderScratch(Outline(), Int32[], Int32[], Float32[], UInt8[], Float32[], Vector{Float32}[],
+                                Vector{Float32}[], Outline(), NTuple{5,Float64}[])
 
 function Base.empty!(b::GlyphBitmaps)
     foreach(empty!, (b.pixels, b.offsets, b.widths, b.heights))
@@ -93,11 +105,13 @@ function _render_glyph!(out::GlyphBitmaps, scratch::RenderScratch, face::FontFac
     resize!(colors, 4count)
     fill!(colors, 0.0f0)
     image = _bitmap_of(face.bitmaps, glyph, size_key)
-    if image === nothing
-        _blend_layers!(colors, scratch, face, glyph, size_key, left, top, width, height)
-    else
+    if image !== nothing
         strike, b = image
         _render_bitmap_glyph!(colors, face, strike, b, size_key, left, top, width, height)
+    elseif haskey(face.color_layers, glyph)
+        _blend_layers!(colors, scratch, face, glyph, size_key, left, top, width, height)
+    else
+        _render_paints!(colors, scratch, face, glyph, size_key, left, top, width, height)
     end
     for i in 1:count
         k = 4(i - 1)

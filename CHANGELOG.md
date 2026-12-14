@@ -43,11 +43,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   them is used. `configure_device` can return `formats` too.
 - Color glyphs of fonts, such as emoji, which `draw_text!` draws in their own colors, at the opacity of
   the text's color: those made of layers in the colors of a palette ('COLR' version 0 and 'CPAL' tables),
-  blended in linear light, and PNG images ('CBLC' and 'CBDT' tables, as in Noto Color Emoji), of the size
-  HarfBuzz would choose, scaled to the size of the text in linear light. Their boxes are known before they
-  are rendered, as those of other glyphs are. `FrontPane.layout_text` tells `place` which glyphs are in
-  color, and `FrontPane.render_glyphs!` renders them, as it renders plain ones. A glyph with a layer in the
-  color of the text is not drawn in color, but as its own outline.
+  blended in linear light; graphs of paints, with linear, radial and sweep gradients, transforms, clip boxes
+  and every way of compositing ('COLR' version 1, as in the Noto Color Emoji of Fedora and of Chrome),
+  interpolated and composited in linear light, as the OpenType spec has it; and PNG images ('CBLC' and
+  'CBDT' tables, as in the Noto Color Emoji of Debian and Ubuntu), of the size HarfBuzz would choose, scaled
+  to the size of the text in linear light. Their boxes are known before they are rendered, as those of
+  other glyphs are. `FrontPane.layout_text` tells `place` which glyphs are in color, and
+  `FrontPane.render_glyphs!` renders them, as it renders plain ones. A glyph with a layer, or a paint, in
+  the color of the text is not drawn in color, but as its own outline, and so is one whose graph of paints
+  is damaged, has a cycle, or is too deep or too big to draw, or takes too long to check.
 - Emoji that are sequences of characters, such as flags, keycaps, skin tones and those joined by zero-width
   joiners, are drawn as the one glyph a face has for the sequence, from the face's 'GSUB' ligatures, as
   HarfBuzz matches them, and are one character to the caret. U+FE0F after a character asks for it in color,

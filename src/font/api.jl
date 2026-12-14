@@ -469,10 +469,16 @@ glyphs and color glyphs alike (see [`GlyphBitmaps`](@ref)). Use
 glyph numbers that the face does not have.
 
 Color glyphs made of layers (COLR version 0 and CPAL, with the first palette)
-are blended in linear light; those that are PNG images (CBDT and CBLC) are
-scaled to the size, in linear light too. Layered glyphs that use the text color are
-plain glyphs, drawn from their outline. An image that cannot be read draws
-nothing.
+are blended in linear light. Those that are graphs of paints (COLR version 1)
+have their gradients interpolated, and their paints composited, in linear
+light, as the OpenType spec has it; a variable font's are those of its
+default instance. Those that are PNG images (CBDT and CBLC) are scaled to the
+size, in linear light too. Glyphs whose layers or paints use the text color
+are plain glyphs, drawn from their outline, and so are those whose graph is
+damaged, too deep, takes too much to draw, or has a box of more than 4 square
+ems, and, in a font with so many glyphs of big graphs that checking them all
+would take long, the ones checked last, of the highest glyph numbers. An
+image that cannot be read draws nothing.
 """
 function render_glyphs!(out::GlyphBitmaps, face::FontFace, size_key::Int32,
                         glyphs::AbstractVector{UInt32})

@@ -85,6 +85,25 @@ twemoji_path() = joinpath(downloaded_artifact(Base.SHA1("cdb4ce20e074d6b6a67659a
      "Twemoji.Mozilla.ttf", "6d90152ee0d29e82fe2a87793af5aa4b7ad13e6538360889e141e81ed299ee8e")]),
     "Twemoji.Mozilla.ttf")
 
+# Google's fonts of test glyphs for 'COLR' version 1, with every kind of paint,
+# the same as fonts with a clip list, without one, and variable: see
+# https://github.com/googlefonts/color-fonts/blob/main/config/test_glyphs-glyf_colr_1.py
+const COLR1_FONTS = [
+    ("test_glyphs-glyf_colr_1.ttf", "8aa611b1ca97044ac6f13dc982fde29256612f0a5acc6ef47ca541a7a5b99b28"),
+    ("test_glyphs-glyf_colr_1_no_cliplist.ttf", "27a99ab512b0057c10f8e40d13130b3cf45fd581fa17721e312c09204b842a64"),
+    ("test_glyphs-glyf_colr_1_variable.ttf", "ad575a09d6748aebcb3b90ffd384c64d5c64b5fd9927967e7cd7cc0d70c98d34"),
+]
+colr1_path(name) = joinpath(downloaded_artifact(Base.SHA1("c4eb0b1cda2ab698c1d1badd391d4547773da505"), [
+    ("https://raw.githubusercontent.com/googlefonts/color-fonts/e830e042b0e93fd5b0197a7fe9f0398f6d87f467/fonts/$file",
+     file, hash) for (file, hash) in COLR1_FONTS]), name)
+
+# Noto Color Emoji as 'COLR' version 1, the emoji font of Fedora and of
+# Chrome.
+noto_colr1_path() = joinpath(downloaded_artifact(Base.SHA1("ed03a043592f717213d1a8ab72a477ec3b48846e"), [
+    ("https://raw.githubusercontent.com/googlefonts/noto-emoji/v2026-09-24-unicode18_0/2D/fonts/Noto-COLRv1.ttf",
+     "Noto-COLRv1.ttf", "b8e25ea68db82f9e4d0aee921f4420be2be39887bd5c893a2ad98710531f9d0c")]),
+    "Noto-COLRv1.ttf")
+
 # Small fonts of color bitmaps ('CBLC' and 'CBDT') from HarfBuzz's tests: a
 # few glyphs of Noto Color Emoji, kept with each kind of index of where the
 # images are, and in one or two sizes, and two fonts with the images' metrics

@@ -107,6 +107,7 @@ include("font/layout.jl")
 include("font/outlines.jl")
 include("font/raster.jl")
 include("font/render.jl")
+include("font/colr.jl")
 include("font/default.jl")     # reads a font, so after the rest
 include("gui/atlas.jl")
 include("gui/gui.jl")
