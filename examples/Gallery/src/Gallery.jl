@@ -26,10 +26,11 @@ include("cube.jl")
 
 const PAGES = (:widgets, :text, :drawing, :input, :drop, :files, :window)
 
-# The window's icon: a disc in the red of the cube, 240 pixels across in a
-# picture of 256, which fades out over its outermost pixel so that its edge is smooth.
-const ICON = [RGBA{N0f8}(0.85, 0.29, 0.23, clamp(120 - hypot(x - 128.5, y - 128.5), 0, 1))
-              for y in 1:256, x in 1:256]
+# The window's icon: a disc in the red of the cube, drawn at three sizes so
+# that the small ones are sharp. It is 15/16 of its picture across, and fades
+# out over its outermost pixel so that its edge is smooth.
+const ICON = [[RGBA{N0f8}(0.85, 0.29, 0.23, clamp(15side / 32 - hypot(x - (side + 1) / 2, y - (side + 1) / 2), 0, 1))
+               for y in 1:side, x in 1:side] for side in (16, 32, 256)]
 
 const FRUITS = (:apple, :pear, :plum)
 

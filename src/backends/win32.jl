@@ -36,6 +36,7 @@ const WM_MOUSELEAVE, WM_DPICHANGED = 0x02a3, 0x02e0
 const WM_WAKE = 0x8000                  # WM_APP: ours, sent by `_wake`
 const WM_TIMER = 0x0113
 const WM_SETICON, ICON_SMALL, ICON_BIG = 0x0080, 0, 1
+const SM_CXICON, SM_CXSMICON = 11, 49
 
 const VK_SHIFT, VK_CONTROL, VK_MENU = 0x10, 0x11, 0x12
 const HTCLIENT = 1                      # "in the drawable area", for hit tests
@@ -116,7 +117,7 @@ mutable struct Win32Window
     const drop_target::Vector{Ptr{Cvoid}}
     drag_files::Bool                # what is dragged over it offers files
     drag_text::Bool                 # ... and text
-    const icon::Ptr{Cvoid}          # its HICON, destroyed with it; null for the class's
+    const icons::NTuple{2,Ptr{Cvoid}}   # its big and small HICONs, destroyed with it; null for the class's
 end
 
 mutable struct Win32Backend <: Backend
@@ -578,25 +579,20 @@ function _create_window!(backend::Win32Backend, platform::Platform, request::Req
         0, backend.class, _wide(request.title), style, use_default, use_default,
         outer_width, outer_height, C_NULL, C_NULL, backend.instance, C_NULL)
     hwnd == C_NULL && error(_win32_error("creating a window"))
-    # The same icon for the taskbar and Alt+Tab as for the title bar; Windows
-    # scales it to each.
-    icon = isempty(request.icon) ? C_NULL : _win32_icon(request.icon)
-    if icon != C_NULL
-        ccall((:SendMessageW, user32), Int, (HWND, UInt32, UInt, Ptr{Cvoid}), hwnd, WM_SETICON, ICON_BIG, icon)
-        ccall((:SendMessageW, user32), Int, (HWND, UInt32, UInt, Ptr{Cvoid}), hwnd, WM_SETICON, ICON_SMALL, icon)
-    end
+    window_dpi = ccall((:GetDpiForWindow, user32), UInt32, (HWND,), hwnd)
+    window_dpi == 0 && (window_dpi = dpi)
+    icons = _win32_icons(hwnd, request.icon, window_dpi)
     inbox = request.inbox::Inbox
     window = Win32Window(hwnd, inbox, _win32_cursor(backend, Cursors.arrow), false, 0, 0,
                          false, false, false, false, (NaN, NaN),
-                         _win32_drop_target(backend, hwnd), false, false, icon)
+                         _win32_drop_target(backend, hwnd), false, false, icons)
     backend.windows[hwnd] = window
 
     # Things can be dragged to it.
     backend.ole && ccall((:RegisterDragDrop, ole32), Int32, (HWND, Ptr{Cvoid}), hwnd, window.drop_target)
 
     # The scale of the monitor it actually landed on, and its real size.
-    window_dpi = ccall((:GetDpiForWindow, user32), UInt32, (HWND,), hwnd)
-    @atomic inbox.scale = (window_dpi == 0 ? dpi : window_dpi) / 96
+    @atomic inbox.scale = window_dpi / 96
     client = Ref((Int32(0), Int32(0), Int32(0), Int32(0)))
     ccall((:GetClientRect, user32), Cint, (HWND, Ptr{Cvoid}), hwnd, client)
     @atomic inbox.framebuffer = _pack_size(client[][3], client[][4])
@@ -619,7 +615,9 @@ function _destroy_window!(backend::Win32Backend, platform::Platform, handle::Ptr
     _win32_unlock!(backend, window; warp = false)
     _win32_retire_drop_target!(backend, window.drop_target, handle)
     ccall((:DestroyWindow, user32), Cint, (HWND,), handle)
-    window.icon == C_NULL || ccall((:DestroyIcon, user32), Cint, (Ptr{Cvoid},), window.icon)
+    for icon in unique(window.icons)
+        icon == C_NULL || ccall((:DestroyIcon, user32), Cint, (Ptr{Cvoid},), icon)
+    end
     return
 end
 
@@ -654,6 +652,27 @@ struct ICONINFO
     yHotspot::UInt32
     hbmMask::Ptr{Cvoid}
     hbmColor::Ptr{Cvoid}
+end
+
+# The window's big icon, for the taskbar and Alt+Tab, and its small one, for
+# the title bar, each made from the smallest image that is at least the
+# size Windows has for it at `dpi`, or the largest: Windows scales them from
+# there. One image may make both. Nulls for none.
+function _win32_icons(hwnd::HWND, images::Vector{Matrix{RGBA{N0f8}}}, dpi::UInt32)
+    isempty(images) && return (C_NULL, C_NULL)
+    function nearest(metric)
+        side = ccall((:GetSystemMetricsForDpi, user32), Cint, (Cint, UInt32), metric, dpi)
+        index = findfirst(image -> size(image, 1) >= side, images)
+        return something(index, length(images))
+    end
+    big, small = nearest(SM_CXICON), nearest(SM_CXSMICON)
+    big_icon = _win32_icon(images[big])
+    small_icon = small == big ? big_icon : _win32_icon(images[small])
+    for (which, icon) in ((ICON_BIG, big_icon), (ICON_SMALL, small_icon))
+        icon == C_NULL || ccall((:SendMessageW, user32), Int, (HWND, UInt32, UInt, Ptr{Cvoid}),
+                                hwnd, WM_SETICON, which, icon)
+    end
+    return (big_icon, small_icon)
 end
 
 # An HICON of `pixels`, with straight alpha as Windows has it, or null if it

@@ -1446,7 +1446,7 @@ function _create_window!(backend::CocoaBackend, platform::Platform, request::Req
         @msg Cvoid view "registerForDraggedTypes:" id => dragged
         @msg BOOL window "makeFirstResponder:" id => view
         @msg Cvoid window "setTitle:" id => _nsstring(request.title)
-        isempty(request.icon) || _cocoa_set_icon(backend, request.icon)
+        isempty(request.icon) || _cocoa_set_icon(backend, last(request.icon))     # the largest
         @msg Cvoid window "setDelegate:" id => delegate
         @msg Cvoid window "setAcceptsMouseMovedEvents:" BOOL => YES
         @msg Cvoid window "setRestorable:" BOOL => NO

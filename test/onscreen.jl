@@ -88,11 +88,12 @@ end
     begin_drawing!(maximized); end_drawing!(maximized)
     @test all(maximized.size .>= round.(Int, 100 .* maximized.scale))
     close(maximized)
-    # An icon. The X11 backend can be asked for it again: _NET_WM_ICON, the
-    # width, the height and 0xAARRGGBB pixels, made square.
-    icon = zeros(RGBA{N0f8}, 4, 2)
-    icon[1, 1] = RGBA{N0f8}(1, 0.6, 0, 0.6)
-    with_icon = open_window(; size = (100, 100), icon)
+    # An icon of two images. The X11 backend can be asked for it again:
+    # _NET_WM_ICON, for each image the width, the height and 0xAARRGGBB
+    # pixels, made square, the smallest first.
+    large = zeros(RGBA{N0f8}, 4, 2)
+    large[1, 1] = RGBA{N0f8}(1, 0.6, 0, 0.6)
+    with_icon = open_window(; size = (100, 100), icon = [large, fill(RGBA{N0f8}(0, 0, 1, 1), 1, 1)])
     begin_drawing!(with_icon); end_drawing!(with_icon)
     backend = FrontPane.PLATFORM[].backend
     if isdefined(FrontPane, :X11Backend) && backend isa FrontPane.X11Backend
@@ -107,8 +108,8 @@ end
         # 32-bit items, as C longs that Xlib fills in with their sign.
         values = [unsafe_load(Ptr{Culong}(data[]), i) % UInt32 for i in 1:Int(items[])]
         ccall((:XFree, FrontPane.libX11), Cint, (Ptr{Cvoid},), data[])
-        @test format[] == 32 && values[1:2] == [4, 4] && length(values) == 18
-        @test values[3 + 1] == 0x99ff9900 && count(!iszero, values[3:end]) == 1
+        @test format[] == 32 && values[1:3] == [1, 1, 0xff0000ff] && length(values) == 3 + 18
+        @test values[4:5] == [4, 4] && values[6 + 1] == 0x99ff9900 && count(!iszero, values[6:end]) == 1
     end
     close(with_icon)
     # The X11 backend, fed X events addressed to our own window: the same

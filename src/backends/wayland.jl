@@ -567,7 +567,7 @@ function _wl_global!(backend::WaylandBackend, name::UInt32, interface::String, v
     elseif interface == "zxdg_exporter_v2"
         backend.exporter = extension(1)
     elseif interface == "xdg_toplevel_icon_manager_v1"
-        # It says which sizes it would like icons in; it is given the one there is.
+        # It says which sizes it would like icons in; it is given the ones there are.
         backend.icon_manager = extension(1)
     elseif interface == "wl_shm"
         backend.shm = bind(_wl_core_interface(:wl_shm_interface), 1)
@@ -1373,47 +1373,55 @@ function _wl_shm_buffer(backend::WaylandBackend, width::Int, height::Int, format
 end
 
 # A window's icon, on its way to the compositor (xdg-toplevel-icon): the
-# xdg_toplevel_icon_v1, and the one picture it has, in shared memory.
+# xdg_toplevel_icon_v1, and its pictures, each a buffer in shared memory and
+# the length of its side.
 struct WaylandIcon
     icon::Ptr{Cvoid}
-    buffer::Ptr{Cvoid}
-    memory::Ptr{Cvoid}
-    side::Int
+    pictures::Vector{Tuple{Ptr{Cvoid},Ptr{Cvoid},Int}}
 end
 
-# The icon of `pixels`, which are square, as the protocol has it; `nothing`
-# if there are none or the compositor takes no icons. The compositor scales
-# it to the sizes it shows.
-function _wl_icon(backend::WaylandBackend, pixels::Matrix{RGBA{N0f8}})
-    (isempty(pixels) || backend.icon_manager == C_NULL || backend.shm == C_NULL) && return nothing
-    side = size(pixels, 1)
-    made = _wl_shm_buffer(backend, side, side, WL_SHM_FORMAT_ARGB8888)
-    made === nothing && return nothing
-    buffer, memory = made
-    bytes = Ptr{UInt8}(memory)
+# The icon of `images`, which are square, as the protocol has it; `nothing`
+# if there are none or the compositor takes no icons. The compositor picks
+# from them, and scales to the sizes it shows.
+function _wl_icon(backend::WaylandBackend, images::Vector{Matrix{RGBA{N0f8}}})
+    (isempty(images) || backend.icon_manager == C_NULL || backend.shm == C_NULL) && return nothing
     # Alpha multiplied in, in the sRGB encoding, as compositors blend.
     premultiplied(channel::N0f8, alpha::UInt8) = UInt8((UInt16(reinterpret(channel)) * alpha + 0x7f) ÷ 0xff)
-    for y in 1:side, x in 1:side
-        color = pixels[y, x]
-        alpha = reinterpret(color.alpha)
-        at = 4 * ((y - 1) * side + x - 1)
-        unsafe_store!(bytes, premultiplied(color.b, alpha), at + 1)
-        unsafe_store!(bytes, premultiplied(color.g, alpha), at + 2)
-        unsafe_store!(bytes, premultiplied(color.r, alpha), at + 3)
-        unsafe_store!(bytes, alpha, at + 4)
+    pictures = Tuple{Ptr{Cvoid},Ptr{Cvoid},Int}[]
+    for pixels in images
+        side = size(pixels, 1)
+        made = _wl_shm_buffer(backend, side, side, WL_SHM_FORMAT_ARGB8888)
+        made === nothing && continue
+        buffer, memory = made
+        bytes = Ptr{UInt8}(memory)
+        for y in 1:side, x in 1:side
+            color = pixels[y, x]
+            alpha = reinterpret(color.alpha)
+            at = 4 * ((y - 1) * side + x - 1)
+            unsafe_store!(bytes, premultiplied(color.b, alpha), at + 1)
+            unsafe_store!(bytes, premultiplied(color.g, alpha), at + 2)
+            unsafe_store!(bytes, premultiplied(color.r, alpha), at + 3)
+            unsafe_store!(bytes, alpha, at + 4)
+        end
+        push!(pictures, (buffer, memory, side))
     end
+    isempty(pictures) && return nothing
     icon = _wl_send(backend.icon_manager, XDG_TOPLEVEL_ICON_MANAGER_CREATE_ICON, WL_NEW;
                     interface = backend.interfaces["xdg_toplevel_icon_v1"])
-    _wl_send(icon, XDG_TOPLEVEL_ICON_ADD_BUFFER, _wl_object(buffer), _wl_int(1))      # at scale 1
-    return WaylandIcon(icon, buffer, memory, side)
+    for (buffer, _, _) in pictures
+        _wl_send(icon, XDG_TOPLEVEL_ICON_ADD_BUFFER, _wl_object(buffer), _wl_int(1))  # at scale 1
+    end
+    return WaylandIcon(icon, pictures)
 end
 
-# Once the icon is set and committed: the toplevel keeps it, and the buffer
+# Once the icon is set and committed: the toplevel keeps it, and the buffers
 # may go when the icon has.
 function _wl_destroy_icon(icon::WaylandIcon)
     _wl_destroy(icon.icon, XDG_TOPLEVEL_ICON_DESTROY)
-    _wl_destroy(icon.buffer, WL_BUFFER_DESTROY)
-    ccall(:munmap, Cint, (Ptr{Cvoid}, Csize_t), icon.memory, 4 * icon.side * icon.side)
+    for (buffer, memory, side) in icon.pictures
+        _wl_destroy(buffer, WL_BUFFER_DESTROY)
+        ccall(:munmap, Cint, (Ptr{Cvoid}, Csize_t), memory, 4 * side * side)
+    end
     return
 end
 

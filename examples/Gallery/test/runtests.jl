@@ -35,9 +35,11 @@ global_logger(logs)
     end
 
     @testset "the icon" begin
-        icon = Gallery.ICON
-        @test size(icon) == (256, 256)
-        @test icon[1, 1].alpha == 0 && icon[128, 128].alpha == 1     # transparent around the disc
+        @test size.(Gallery.ICON) == [(16, 16), (32, 32), (256, 256)]
+        for image in Gallery.ICON                                   # transparent around the disc
+            side = size(image, 1)
+            @test image[1, 1].alpha == 0 && image[side ÷ 2, side ÷ 2].alpha == 1
+        end
     end
 
     @testset "the cube in a panel" begin

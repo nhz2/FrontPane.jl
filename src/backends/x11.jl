@@ -596,17 +596,25 @@ function _create_window!(backend::X11Backend, platform::Platform, request::Reque
 end
 
 # _NET_WM_ICON: CARDINALs (atom 6) of 32 bits, which Xlib takes as C longs:
-# the width, the height, then each pixel as 0xAARRGGBB, with straight alpha,
-# the top row first. Window managers scale it to the sizes they show.
-function _x11_set_icon(display::Ptr{Cvoid}, id::XID, pixels::Matrix{RGBA{N0f8}})
-    height, width = size(pixels)
-    data = Vector{Culong}(undef, 2 + width * height)
-    data[1], data[2] = width, height
-    for y in 1:height, x in 1:width
-        color = pixels[y, x]
-        data[2 + (y - 1) * width + x] = Culong(reinterpret(color.alpha)) << 24 |
-            Culong(reinterpret(color.r)) << 16 | Culong(reinterpret(color.g)) << 8 | Culong(reinterpret(color.b))
+# for each image the width, the height, then each pixel as 0xAARRGGBB, with
+# straight alpha, the top row first. Window managers pick from them, and
+# scale to the sizes they show. They go in one request, so the largest
+# images are left out of one that would be too long for the server.
+function _x11_set_icon(display::Ptr{Cvoid}, id::XID, images::Vector{Matrix{RGBA{N0f8}}})
+    longest = ccall((:XExtendedMaxRequestSize, libX11), Clong, (Ptr{Cvoid},), display)
+    longest == 0 && (longest = ccall((:XMaxRequestSize, libX11), Clong, (Ptr{Cvoid},), display))
+    data = Culong[]
+    for pixels in images                        # the smallest first
+        height, width = size(pixels)
+        length(data) + 2 + width * height + 8 <= longest || break    # 8: the request's own words
+        push!(data, width, height)
+        for y in 1:height, x in 1:width
+            color = pixels[y, x]
+            push!(data, Culong(reinterpret(color.alpha)) << 24 | Culong(reinterpret(color.r)) << 16 |
+                        Culong(reinterpret(color.g)) << 8 | Culong(reinterpret(color.b)))
+        end
     end
+    isempty(data) && return
     ccall((:XChangeProperty, libX11), Cint,
           (Ptr{Cvoid}, XID, XAtom, XAtom, Cint, Cint, Ptr{Culong}, Cint),
           display, id, _x11_atom(display, "_NET_WM_ICON"), 6, 32, 0, data, length(data))
