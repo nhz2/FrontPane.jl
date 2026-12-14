@@ -582,7 +582,8 @@ feeds, and the clock stands still until `feed_time!` moves it.
 `write_png("frame.png", screenshot(window))` saves it, to look at.
 `software = true` draws on the CPU, with no GPU needed.
 `validation = true` checks every Vulkan call with the validation layer and
-logs problems with `@error`; turn it on while you write Vulkan code.
+logs problems with `@error`; turn it on while you write Vulkan code, or for a
+whole program with [`FRONTPANE_VALIDATION=true`](#environment-variables).
 
 ### Writing a test
 
@@ -654,9 +655,16 @@ scoped values above, using every control.
 
 | System | |
 |---|---|
-| 🐧 Linux | Wayland where the compositor draws title bars (KDE Plasma), X11 elsewhere (GNOME); `FRONTPANE_BACKEND=wayland` or `x11` chooses. |
+| 🐧 Linux | Wayland where the compositor draws title bars (KDE Plasma), X11 elsewhere (GNOME); `FRONTPANE_BACKEND` chooses. |
 | 🪟 Windows | Win32. |
 | 🍎 macOS 11+ | AppKit. The GPU is used on Apple silicon with macOS 26+, or with the Vulkan SDK installed; otherwise the software renderer. |
 
 All of FrontPane can be called from any task on any thread. The one rule:
 **use a given window from one task at a time.**
+
+### Environment variables
+
+| Variable | Effect |
+|---|---|
+| `FRONTPANE_VALIDATION=true` | Turns on the Vulkan validation layer, unless the program passes `validation = false`. |
+| `FRONTPANE_BACKEND=wayland` or `x11` | Linux only: picks the window system instead of detecting it. Read once, when the first window appears on screen. |
