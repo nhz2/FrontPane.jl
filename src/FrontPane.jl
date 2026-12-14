@@ -47,7 +47,7 @@ using Libdl: Libdl
 include("libvulkan.jl")
 using .LibVulkan
 
-export open_window, begin_drawing!, end_drawing!, Commands, begin_commands!, begin_pass!, draw_gui!,
+export open_window, WindowSettings, begin_drawing!, end_drawing!, Commands, begin_commands!, begin_pass!, draw_gui!,
        end_pass!, submit_commands!, add_to_atlas!, draw_image!, draw_texture!, push_clip!,
        pop_clip!,
        draw_tri!, poll_events!, wait_events!, should_close, should_close!, feed_button!,

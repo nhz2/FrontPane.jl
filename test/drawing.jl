@@ -1627,7 +1627,7 @@ end
     software_device(window) = (@vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(
         window, window.physical_device)).deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU
     @test FrontPane.HEADLESS[] === FrontPane.SOFTWARE[] === FrontPane.VALIDATION[] === false
-    @test FrontPane.FRAME_LIMIT[] === nothing
+    @test FrontPane.FRAME_LIMIT[] === typemax(Int)
     # Set for a scope, they are the defaults of `open_window`: here, a
     # headless window on the software renderer, without any keyword.
     window = @with FrontPane.HEADLESS => true FrontPane.SOFTWARE => true open_window(;
@@ -1658,8 +1658,43 @@ end
     @with FrontPane.FRAME_LIMIT => 2 begin
         @test frames_until_close(headless(; size = (16, 8))) == 2
         @test frames_until_close(headless(; size = (16, 8), frame_limit = 4)) == 4
+        @test frames_until_close(headless(; size = (16, 8), frame_limit = typemax(Int))) == 10
     end
     @test_throws "frame limit must be positive" headless(; frame_limit = 0)
+end
+
+@testset "WindowSettings" begin
+    settings = WindowSettings(; title = SubString("a title", 3), size = (UInt8(16), 8), background = RGB(1, 0, 0),
+                              software = !GPU, validation = VALIDATION, device_extensions = [SubString("x")],
+                              device_formats = (VK_FORMAT_R16_SNORM => VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT,))
+    @test settings.title === "title" && settings.size === (16, 8)
+    @test settings.background === RGBA{Float32}(1, 0, 0, 1)
+    @test settings.device_extensions == ["x"] && settings.device_extensions isa Vector{String}
+    @test settings.headless === settings.frame_limit === nothing
+    @test_throws "window size must be positive" WindowSettings(; size = (0, 8))
+    @test_throws "frame limit must be positive" WindowSettings(; frame_limit = 0)
+    @test_throws "pairs of a format" WindowSettings(; device_formats = (VK_FORMAT_R16_UNORM,))
+
+    # What is left `nothing` is looked up where the window is opened, not
+    # where the settings were made. They open more than one window alike.
+    settings = WindowSettings(; size = (16, 8), software = !GPU, validation = VALIDATION,
+                              device_formats = (VK_FORMAT_R16_SNORM => VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT,))
+    @with FrontPane.HEADLESS => true FrontPane.FRAME_LIMIT => 2 begin
+        for _ in 1:2
+            frames = open_window(settings) do window
+                @test window.handle == C_NULL && window.size == (16, 8)
+                count = 0
+                while !should_close(window) && count < 10
+                    begin_drawing!(window)
+                    end_drawing!(window)
+                    count += 1
+                end
+                count
+            end
+            @test frames == 2
+        end
+    end
+    @test settings.device_formats == [VK_FORMAT_R16_SNORM => UInt32(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)]
 end
 
 @testset "the frame's time" begin

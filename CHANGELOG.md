@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- `WindowSettings(; kwargs...)`: the keywords of `open_window` but `configure_device`, in one value, opened with
+  `open_window(settings; configure_device)` or `open_window(body, settings)`. One can open many windows alike.
 - `write_png(filename_or_io, image)`: writes any matrix of colors, such as a `screenshot`, as a PNG file
   marked sRGB, with straight alpha, 8 bits a channel: RGB if every pixel is opaque, RGBA otherwise, so
   `FileIO.load` reads back the same colors as `RGB{N0f8}` or `RGBA{N0f8}`. Rows are filtered adaptively and
@@ -57,6 +59,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- `headless`, `software`, `validation` and `frame_limit` of `open_window` default to `nothing`, which is the
+  scoped value where the window is opened. No frame limit is `frame_limit = typemax(Int)`, and
+  `FrontPane.FRAME_LIMIT` is a `ScopedValue{Int}` that is `typemax(Int)` where it is not set.
 - `FrontPane.layout_text` calls `place(face, glyph, color, x, y, width, height)`, with whether the glyph is
   in color.
 - The window's atlas holds colors: `RGBA{N0f8}` with alpha multiplied in, in linear light, then
