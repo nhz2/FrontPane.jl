@@ -1,7 +1,7 @@
 using FrontPane
 using Artifacts: artifact_hash, artifact_path, artifact_exists
 using Downloads: download
-using Pkg.Artifacts: create_artifact
+using Pkg.Artifacts: create_artifact, download_artifact
 using SHA: sha256
 using Colors
 using Colors: N0f8

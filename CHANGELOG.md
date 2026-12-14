@@ -65,6 +65,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- The JuliaMono and DejaVu artifacts hold only the fonts the package uses, JuliaMono Regular and DejaVu
+  Sans, with their licenses: 1.8 MB to download, not 27 MB, and 4 MB installed, not 57 MB. They are made
+  by `font-artifacts/make.jl` from the fonts' releases and kept on this repository's `artifacts` release.
 - `headless`, `software`, `validation` and `frame_limit` of `open_window` default to `nothing`, which is the
   scoped value where the window is opened. No frame limit is `frame_limit = typemax(Int)`, and
   `FrontPane.FRAME_LIMIT` is a `ScopedValue{Int}` that is `typemax(Int)` where it is not set.

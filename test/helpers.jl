@@ -54,9 +54,18 @@ const WORDS = Sys.isapple() ? Buttons.key_left_alt : Buttons.key_left_control
 const ARTIFACTS_TOML = joinpath(dirname(@__DIR__), "Artifacts.toml")
 const JULIAMONO_PATH = joinpath(artifact_path(artifact_hash("JuliaMono", ARTIFACTS_TOML)), "JuliaMono-Regular.ttf")
 
-# The fonts of the DejaVu release, whose contents the tests know.
-const DEJAVU = joinpath(artifact_path(artifact_hash("DejaVu", ARTIFACTS_TOML)), "dejavu-fonts-ttf-2.37", "ttf")
-dejavu(name) = joinpath(DEJAVU, name * ".ttf")
+# The fonts of the whole DejaVu release, of which the package has only
+# DejaVuSans.ttf: downloaded the first time the tests need them, checked, and
+# kept as an artifact.
+function dejavu(name)
+    tree = Base.SHA1("593260a2736434f271a0f7eb6f9282b68cc0c4af")
+    if !artifact_exists(tree)
+        url = "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2"
+        downloaded = download_artifact(tree, url, "fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7")
+        downloaded === true || throw(downloaded)
+    end
+    return joinpath(artifact_path(tree), "dejavu-fonts-ttf-2.37", "ttf", name * ".ttf")
+end
 
 # Font files the package does not come with, downloaded the first time the
 # tests need them, checked, and kept as an artifact, whose tree hash is

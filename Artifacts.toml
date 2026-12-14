@@ -1,22 +1,22 @@
-# JuliaMono, version 0.63.2, exactly as released by its author. The default
-# font is JuliaMono-Regular.ttf from this archive; the license (SIL Open Font
-# License 1.1) is in the archive's LICENSE file.
+# JuliaMono 0.63.2, the files LICENSE, JuliaMono-Regular.ttf of
+# https://github.com/cormullion/juliamono/releases/download/v0.63.2/JuliaMono-ttf.tar.gz
+# (sha256 be6517295198ec5c92bdbaad42f4f6f8d83f921d80512b79f54fe036add95c0c), unchanged:
 [JuliaMono]
-git-tree-sha1 = "4c9a1d74594ff1c4fc838710726868d9c7000a96"
+git-tree-sha1 = "1f621a9db07ddac644626dae9a891563f75433ca"
 
     [[JuliaMono.download]]
-    sha256 = "be6517295198ec5c92bdbaad42f4f6f8d83f921d80512b79f54fe036add95c0c"
-    url = "https://github.com/cormullion/juliamono/releases/download/v0.63.2/JuliaMono-ttf.tar.gz"
+    sha256 = "3d157ac7a8ec237ecc809f3a266691143e2f982cc32952cbdbde19d14e6d4c33"
+    url = "https://github.com/nhz2/FrontPane.jl/releases/download/artifacts/JuliaMono-0.63.2-0.tar.gz"
 
-# The DejaVu fonts, version 2.37, exactly as released by the DejaVu project.
-# DEJAVU_SANS is ttf/DejaVuSans.ttf from this archive, and the tests use the
-# others; the license is in the archive's LICENSE file.
+# DejaVu 2.37, the files dejavu-fonts-ttf-2.37/LICENSE, dejavu-fonts-ttf-2.37/ttf/DejaVuSans.ttf of
+# https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2
+# (sha256 fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7), unchanged:
 [DejaVu]
-git-tree-sha1 = "593260a2736434f271a0f7eb6f9282b68cc0c4af"
+git-tree-sha1 = "694659aa1509d492c6b46ec470a5a6413e8a119b"
 
     [[DejaVu.download]]
-    sha256 = "fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7"
-    url = "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2"
+    sha256 = "28ff2a95f346ea6554db8b2ebc0e16faffb3c233e18f82de4567fee103b12f04"
+    url = "https://github.com/nhz2/FrontPane.jl/releases/download/artifacts/DejaVu-2.37-0.tar.gz"
 
 # Vulkan-Headers, version 1.4.321, for Vulkan's registry (vk.xml and
 # video.xml), read when FrontPane is precompiled: the archive that the
