@@ -88,15 +88,20 @@ end
     draw() = gui_frame(window) do
         checkbox!(window, ID(1), placed(window, 20, 20, 150, 26), "Check", true; enabled = enabled[])
         slider!(window, ID(2), placed(window, 20, 60, 100, 26), 1.0, (0, 1); enabled = enabled[])
+        color_picker!(window, ID(3), placed(window, 130, 60, 100, 26), colorant"red"; enabled = enabled[])
     end
     draw()
     image = screenshot(window)
     @test close_to(image[27, 23], style.accent) && close_to(image[73, 40], style.accent)
-    # What is in the accent color when enabled is in `disabled` instead.
+    @test close_to(image[65, 136], RGB(1, 0, 0))
+    # What is in the accent color when enabled is in `disabled` instead, and
+    # a color picker's color is halfway to `widget`.
     enabled[] = false
     draw()
     image = screenshot(window)
     @test close_to(image[27, 23], style.disabled) && close_to(image[73, 40], style.disabled)
+    gray = style.widget
+    @test close_to(image[65, 136], RGB((1 + Float32(gray.r)) / 2, Float32(gray.g) / 2, Float32(gray.b) / 2))
     close(window)
 end
 

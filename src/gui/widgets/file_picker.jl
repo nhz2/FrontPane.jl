@@ -293,13 +293,15 @@ function _file_dialog!(window::Window, id::ID, panel_id::ID, rect::Rect, options
             field_focused = gui.focus == _FILE_PICKER_FIELD
             _draw_file_picker!(window, options, panel, heading, zone, message_line, hovering)
             _draw_box!(window, field, style.field; focused = field_focused,
-                       outline = field_hovered ? style.hover : style.border)
+                       hovered = field_hovered)
             _draw_line!(window, field_inner, gui.file_picker_text, field_focused; editable = true)
             _draw_box!(window, accept_rect, accept_held ? style.accent : accept_hovered ? style.hover : style.widget;
-                       focused = gui.focus == _FILE_PICKER_ACCEPT)
+                       focused = gui.focus == _FILE_PICKER_ACCEPT, hovered = accept_held || accept_hovered,
+                       radius = _button_radius(window))
             _draw_label!(window, accept_label, accept_rect, style.text; align = :center)
             _draw_box!(window, cancel_rect, cancel_held ? style.accent : cancel_hovered ? style.hover : style.widget;
-                       focused = gui.focus == _FILE_PICKER_CANCEL)
+                       focused = gui.focus == _FILE_PICKER_CANCEL, hovered = cancel_held || cancel_hovered,
+                       radius = _button_radius(window))
             _draw_label!(window, "Cancel", cancel_rect, style.text; align = :center)
         end
     finally
@@ -407,7 +409,7 @@ function file_picker!(window::Window, id::ID, rect::Rect, label::String, paths::
         # dialog is not drawn, so it closes at the end of the frame.
         _disabled!(window, id, button)
         save || drop_target!(window, id, rect)
-        _draw_box!(window, button, style.widget)
+        _draw_box!(window, button, style.widget; radius = _button_radius(window))
         _draw_label!(window, label, button, style.dim_text; align = :center)
         edit_done = _edit_done!(gui, id; value_changed = false, in_edit = false)
         return WidgetResult(paths, edit_done, false)
@@ -464,13 +466,9 @@ function file_picker!(window::Window, id::ID, rect::Rect, label::String, paths::
     hovered &= !open
     hovered && (gui.cursor = Cursors.hand)
     fill = held && !open ? style.accent : hovered || open || drop_hovering ? style.hover : style.widget
-    # Two calls rather than `outline = drop_hovering ? style.accent : nothing`,
-    # whose type is not known when compiled (see `checkbox!`).
-    if drop_hovering
-        _draw_box!(window, button, fill; focused, outline = style.accent)
-    else
-        _draw_box!(window, button, fill; focused)
-    end
+    # Something that can be dropped on it is outlined as with focus, as on a text field.
+    _draw_box!(window, button, fill; focused = focused || drop_hovering, hovered = held || hovered,
+               radius = _button_radius(window))
     _draw_label!(window, label, button, style.text; align = :center)
 
     changed = chosen !== nothing
@@ -659,13 +657,12 @@ function _draw_file_picker!(window::Window, options::FileDialogOptions, panel::P
     style = gui.style
     edge = max(1.0, _px(window, 1))
     draw_rect!(window, PixelRect(0, 0, window.size[1], window.size[2]), RGBA{N0f8}(0, 0, 0, 0.5))
-    draw_rect!(window, panel, style.border)
-    draw_rect!(window, inset(panel, edge), _with_alpha(style.panel, 1))
+    _draw_box!(window, panel, _with_alpha(style.panel, 1))
     _draw_label!(window, options.title, heading, style.text)
 
-    # The room to drop on, outlined in the accent color while something that
+    # The room to drop on, outlined in the focus color while something that
     # can be dropped is over the picker.
-    draw_rect!(window, zone, hovering ? style.accent : style.border)
+    draw_rect!(window, zone, hovering ? style.focus : style.border)
     draw_rect!(window, inset(zone, hovering ? max(2.0, _px(window, 2)) : edge), hovering ? style.widget : style.field)
     what = options.save ? "Drop a folder here to save in it" :
            options.folders ? (options.multiple ? "Drop folders here" : "Drop a folder here") :

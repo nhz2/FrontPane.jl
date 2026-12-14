@@ -56,8 +56,9 @@
 #    enabled, it calls `_disabled!` instead of `_interact!` and takes no
 #    input, and draws itself as usual but not hovered, held or focused, with
 #    its text in `style.dim_text` and `style.disabled` for `style.accent`.
-# 5. Square corners (`_draw_box!`), colors from `gui.style`, lengths through
-#    `_px` so they follow `window.scale`, and `String` for text. A widget that
+# 5. A box (`_draw_box!`) with square corners, unless it is a button's
+#    (`_button_radius`) or a slider's, colors from `gui.style`, lengths
+#    through `_px` so they follow `window.scale`, and `String` for text. A widget that
 #    shows no text saying what it is for (a slider, unlike a checkbox) takes
 #    `name::String = ""`, for screen readers.
 # 6. No dynamic dispatch, so that `juliac --trim` can compile it: keyword
@@ -1064,21 +1065,33 @@ function _edit_done!(gui::Gui, id::ID; value_changed::Bool, in_edit::Bool, ended
     end
 end
 
-# A widget's body: filled, with an outline in the accent color when it has
-# focus. Its corners are square, unless given a `radius` (in pixels).
+# A widget's body: filled, inside a line of `style.halo` and, inside that, a
+# line of `outline`. That line is wider, and `style.focus` when the widget has
+# focus, or `style.border_hover` when it is `hovered`.
+# One of the two lines shows on any background. Its corners are square,
+# unless given a `radius` (in pixels).
 function _draw_box!(window::Window, rect::PixelRect, color::RGBA{N0f8}; focused::Bool = false,
-                    outline::Union{Nothing,RGBA{N0f8}} = nothing, radius::Real = 0)
+                    hovered::Bool = false, outline::RGBA{N0f8} = window.gui.style.border, radius::Real = 0)
     style = window.gui.style
-    edge = focused ? style.accent : outline
-    if edge === nothing
-        draw_rect!(window, rect, color; radius)
-    else
-        width = max(1.0, _px(window, focused ? 1.5 : 1))
-        draw_rect!(window, rect, edge; radius)
-        draw_rect!(window, inset(rect, width), color; radius = max(0, radius - width))
-    end
+    halo = max(1.0, _px(window, 1))
+    line = _box_edge(window, focused, hovered) - halo
+    draw_rect!(window, rect, style.halo; radius)
+    inner = inset(rect, halo)
+    draw_rect!(window, inner, focused ? style.focus : hovered ? style.border_hover : outline;
+               radius = max(0, radius - halo))
+    draw_rect!(window, inset(inner, line), color; radius = max(0, radius - halo - line))
     return
 end
+
+# The `radius` of a button's box, in pixels.
+_button_radius(window::Window) = _px(window, window.gui.style.button_radius)
+
+# How far inside the edge of a box (see `_draw_box!`) its fill starts.
+_box_edge(window::Window, focused::Bool, hovered::Bool = false) =
+    max(1.0, _px(window, 1)) + max(1.0, _px(window, focused || hovered ? 2 : 1))
+
+# The most that is, for what must not move as the line changes.
+_widest_box_edge(window::Window) = _box_edge(window, true)
 
 # Text in a rectangle, centered vertically and clipped to it. `align` is
 # :left, :center or :right; `offset` shifts left-aligned text to the left.

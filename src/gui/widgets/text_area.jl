@@ -287,7 +287,7 @@ function _text_area_parts(window::Window, field::PixelRect, area::TextArea, line
     gui = window.gui
     size = font_px(window)
     # Inside the outline, as wide as it gets (see `_draw_box!`).
-    inner = inset(field, max(1.0, _px(window, 1.5)))
+    inner = inset(field, _widest_box_edge(window))
     padding = _px(window, gui.style.padding)
     thickness = max(1.0, _px(window, gui.style.scrollbar_width))
     bar_width = down ? min(inner.width, thickness) : 0.0
@@ -852,7 +852,7 @@ function _draw_text_area!(window::Window, id::ID, field::PixelRect, area::TextAr
     font, size = gui.font, font_px(window)
     view, line = parts.view, parts.line
     shown = area.shown
-    _draw_box!(window, field, style.field; focused = outlined, outline = hovered ? style.hover : style.border)
+    _draw_box!(window, field, style.field; focused = outlined, hovered)
     row_top(row::TextRow) = round(view.y + row.y * line)
     # Where the lines start: left of the view by as much as they are scrolled.
     lines_left = view.x - round(area.scroll_x)

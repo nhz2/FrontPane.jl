@@ -86,12 +86,13 @@ function slider!(window::Window, id::ID, rect::Rect, value,
     edit_done = _edit_done!(gui, id; value_changed = position != given, in_edit = held,
                             ended = enabled && gui.released_hold == id)
 
-    # Unlike the other widgets, a slider has rounded corners, which tell it apart.
+    # Its corners are rounder than a button's, which tells it apart.
     radius = floor(rect.height / 4)
-    _draw_box!(window, rect, hovered || held ? style.hover : style.widget; focused, radius)
+    # Under the mouse its outline lights up, as a checkbox's does.
+    _draw_box!(window, rect, style.widget; focused, hovered = hovered || held, radius)
     # The filled part is the whole bar in the accent color, seen through a
     # clip, so that its left corners stay rounded.
-    edge = focused ? max(1.0, _px(window, 1.5)) : 0.0
+    edge = _box_edge(window, focused, hovered || held)
     push_clip!(window, PixelRect(rect.x, rect.y, round(rect.width * position), rect.height))
     draw_rect!(window, inset(rect, edge), enabled ? style.accent : style.disabled; radius = max(0, radius - edge))
     pop_clip!(window)

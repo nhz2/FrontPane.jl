@@ -127,7 +127,8 @@ end
     spot = Rect(0.25, 0.5, 0.5, 0.25)
     for size in ((200, 100), (100, 200), (333, 77))
         window = headless(; size, background = colorant"white")
-        window.gui.style.widget = RGBA{Float32}(0, 0, 0, 1)
+        window.gui.style.widget = window.gui.style.border = window.gui.style.halo = RGBA{Float32}(0, 0, 0, 1)
+        window.gui.style.button_radius = 0
         draw() = gui_frame(() -> button!(window, ID(1), spot, ""), window)
         draw()
         pixels = pixel_rect(window, spot)
@@ -367,16 +368,41 @@ end
     window = headless(size = (240, 100))
     style = window.gui.style
     checked = Ref(false)
-    box_color() = (gui_frame(() -> checkbox!(window, ID(1), placed(window, 20, 20, 150, 26), "Check", checked[]), window);
-                   screenshot(window)[27, 23])
+    # The fill, and the line inside the halo (see `_draw_box!`), which is two
+    # pixels wide under the mouse.
+    function box_colors()
+        gui_frame(() -> checkbox!(window, ID(1), placed(window, 20, 20, 150, 26), "Check", checked[]), window)
+        image = screenshot(window)
+        return image[28, 24], image[30, 22]
+    end
     feed_mouse_position!(window, 200, 80)       # away from it
-    @test close_to(box_color(), style.widget)
+    @test all(close_to.(box_colors(), (style.widget, style.border)))
     checked[] = true
-    @test close_to(box_color(), style.accent)
+    @test all(close_to.(box_colors(), (style.accent, style.border)))
     feed_mouse_position!(window, 150, 33)       # over its label
-    @test close_to(box_color(), style.accent_hover)
+    @test all(close_to.(box_colors(), (style.accent_hover, style.border_hover)))
     checked[] = false
-    @test close_to(box_color(), style.hover)
+    @test all(close_to.(box_colors(), (style.hover, style.border_hover)))
+    close(window)
+end
+
+@testset "under the mouse, the outline of a slider, color picker or button lights up" begin
+    window = headless(size = (240, 100))
+    style = window.gui.style
+    place = placed(window, 20, 20, 150, 26)
+    # A slider's fill stays as it is, and a color picker's is its color, from
+    # its outline in; a button's lightens.
+    red = RGBA{N0f8}(1, 0, 0, 1)
+    for (draw, fill_x, fill, hover_fill) in ((() -> slider!(window, ID(1), place, 0, 0:10), 160, style.widget, style.widget),
+                                             (() -> color_picker!(window, ID(2), place, red), 24, red, red),
+                                             (() -> button!(window, ID(3), place, ""), 160, style.widget, style.hover))
+        # The fill, and the line inside the halo, halfway down the left edge.
+        box_colors() = (gui_frame(draw, window); image = screenshot(window); (image[34, fill_x], image[34, 22]))
+        feed_mouse_position!(window, 200, 80)       # away from it
+        @test all(close_to.(box_colors(), (fill, style.border)))
+        feed_mouse_position!(window, 100, 33)
+        @test all(close_to.(box_colors(), (hover_fill, style.border_hover)))
+    end
     close(window)
 end
 
@@ -522,6 +548,58 @@ end
     end === 2
     @test seen == ["1x", "2x", "4x"]
     @test gui_frame(() -> choice!(window, ID(3), rect, 1, ())[], window) === 1
+    close(window)
+end
+
+@testset "a color picker's checkerboard stays put as its outline widens" begin
+    window = headless(size = (240, 100))
+    draw() = (gui_frame(() -> color_picker!(window, ID(1), placed(window, 20, 20, 150, 26), RGBA(0, 0, 1, 0.4)),
+                        window);
+              screenshot(window)[26:41, 24:167])        # inside the widest outline, away from the corners
+    feed_mouse_position!(window, 200, 80)
+    away = draw()
+    feed_mouse_position!(window, 100, 33)
+    @test draw() == away
+    close(window)
+end
+
+@testset "the chosen option of a choice is pressed in" begin
+    window = headless(size = (240, 100))
+    style = window.gui.style
+    # Three 40-pixel buttons share a frame and one-pixel seams.
+    function draw(value)
+        gui_frame(() -> choice!(window, ID(1), placed(window, 20, 20, 120, 26), value, ("a", "b", "c")), window)
+        return screenshot(window)
+    end
+    pixel(image, x, y) = image[y + 1, x + 1]
+    first = draw("a")
+    @test pixel(first, 22, 33).b < pixel(first, 24, 33).b < pixel(first, 26, 33).b
+    @test pixel(first, 59, 33) == pixel(first, 22, 33)
+    @test close_to(pixel(first, 26, 33), style.accent)
+    @test close_to(pixel(first, 28, 23), style.halo)
+    @test close_to(pixel(first, 60, 33), style.halo)
+    @test close_to(pixel(first, 61, 33), style.widget)
+    # The face extends to the bottom of the frame without a highlight.
+    @test pixel(first, 28, 22).b < pixel(first, 28, 24).b < pixel(first, 28, 27).b
+    @test close_to(pixel(first, 28, 42), style.accent)
+    @test close_to(pixel(first, 28, 43), style.accent)
+    middle = draw("b")
+    @test close_to(pixel(middle, 59, 33), style.widget)
+    @test pixel(middle, 61, 33) == pixel(first, 22, 33)
+    @test pixel(middle, 99, 33) == pixel(first, 22, 33)
+    @test close_to(pixel(middle, 68, 33), style.accent)
+    feed_mouse_position!(window, 40, 33)
+    last = draw("c")
+    @test close_to(pixel(last, 22, 22), style.hover)
+    @test close_to(pixel(last, 59, 43), style.hover)
+    @test close_to(pixel(last, 60, 33), style.halo)
+    @test pixel(last, 137, 33) == pixel(first, 22, 33)
+    key!(window, Buttons.key_tab)
+    focused = draw("c")
+    @test window.gui.focus == ID(1)
+    @test close_to(pixel(focused, 22, 33), style.focus)
+    @test close_to(pixel(focused, 23, 33), style.hover)
+    @test pixel(focused, 136, 33) == pixel(first, 22, 33)
     close(window)
 end
 
@@ -1921,8 +1999,13 @@ end
     window = headless(size = (300, 240), background = colorant"white")
     @test window.gui.style isa Style
     window.gui.style.widget = RGBA{Float32}(1, 0, 0, 1)
+    window.gui.style.button_radius = 0
     gui_frame(() -> button!(window, ID(1), placed(window, 20, 20, 100, 30), ""), window)
-    @test all(==(RGBA{N0f8}(1, 0, 0, 1)), screenshot(window)[21:50, 21:120])
+    # Its box is filled, inside a line of `halo` and one of `border`.
+    image, style = screenshot(window), window.gui.style
+    @test all(==(RGBA{N0f8}(1, 0, 0, 1)), image[23:48, 23:118])
+    @test all(==(style.halo), vcat(image[21, 21:120], image[50, 21:120], image[21:50, 21], image[21:50, 120]))
+    @test all(==(style.border), vcat(image[22, 22:119], image[49, 22:119], image[22:49, 22], image[22:49, 119]))
     window.gui.style = Style(font_size = 20)
     @test window.gui.style.font_size == 20
     # Colors are kept as a vertex keeps its color: 8-bit sRGB, clamped.

@@ -48,7 +48,8 @@ function button!(window::Window, id::ID, rect::Rect, label::String; enabled::Boo
         _disabled!(window, id, rect)
         hovered = held = clicked = focused = false
     end
-    _draw_box!(window, rect, held ? style.accent : hovered ? style.hover : style.widget; focused)
+    _draw_box!(window, rect, held ? style.accent : hovered ? style.hover : style.widget; focused,
+               hovered = held || hovered, radius = _button_radius(window))
     _draw_label!(window, label, rect, enabled ? style.text : style.dim_text; align = :center)
     return clicked
 end
