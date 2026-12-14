@@ -216,11 +216,88 @@ See [`FrontPane.HEADLESS`](@ref).
 const FRAME_LIMIT = ScopedValue{Union{Nothing,Int}}(nothing)
 
 """
+    WindowSettings(; kwargs...)
+
+What a window is opened with: the keywords of [`open_window`](@ref) but
+`configure_device`, held in one value, to be made in one place and opened
+with in another, or kept to open more windows alike.
+
+```julia
+settings = WindowSettings(; title = "Viewer", size = (800, 600), validation = true)
+window = open_window(settings)
+```
+
+`headless`, `software`, `validation` and `frame_limit` are `nothing` unless
+given: the scoped value ([`FrontPane.HEADLESS`](@ref) and the others) where
+the window is opened. The keywords are checked here, so that a mistake shows
+where the settings are made.
+
+The fields `title`, `size`, `maximized`, `headless`, `software`,
+`frame_limit`, `background`, `font`, `validation`, `device_extensions`,
+`instance_extensions` and `vulkan_version` are what was given, each in one
+type: `size` a `Tuple{Int,Int}`, `background` an `RGBA{Float32}`. The device
+features and formats are kept sorted into the form Vulkan takes. Make one
+with the keywords, not with its fields in order.
+"""
+struct WindowSettings
+    title::String
+    size::Tuple{Int,Int}
+    maximized::Bool
+    headless::Union{Nothing,Bool}
+    software::Union{Nothing,Bool}
+    frame_limit::Union{Nothing,Int}
+    background::RGBA{Float32}
+    font::Font
+    validation::Union{Nothing,Bool}
+    device_extensions::Vector{String}
+    device_features::VkPhysicalDeviceFeatures
+    device_feature_chain::Vector{_VkLink}
+    device_formats::Vector{Pair{VkFormat,UInt32}}
+    instance_extensions::Vector{String}
+    vulkan_version::VersionNumber
+end
+
+function WindowSettings(; title::AbstractString = "FrontPane",
+                        size::Tuple{Integer,Integer} = (1280, 720),
+                        maximized::Bool = false,
+                        headless::Union{Nothing,Bool} = nothing,
+                        software::Union{Nothing,Bool} = nothing,
+                        frame_limit::Union{Nothing,Integer} = nothing,
+                        background::Colorant = RGBA{Float32}(0, 0, 0, 1),
+                        font::Font = JULIAMONO,
+                        validation::Union{Nothing,Bool} = nothing,
+                        device_extensions::AbstractVector{<:AbstractString} = String[],
+                        device_features = (),
+                        device_formats = (),
+                        instance_extensions::AbstractVector{<:AbstractString} = String[],
+                        vulkan_version::VersionNumber = v"1.3")
+    width, height = Int(size[1]), Int(size[2])
+    (width > 0 && height > 0) || throw(ArgumentError("the window size must be positive, got $size"))
+    (frame_limit === nothing || frame_limit >= 1) ||
+        throw(ArgumentError("the frame limit must be positive, got $frame_limit"))
+    # Everything is brought to one set of types here, so that opening is
+    # compiled once, whatever kinds of strings and colors a caller passes.
+    basic = Ref(_vk_zero(VkPhysicalDeviceFeatures))
+    chain = _VkLink[]
+    _add_features!(basic, chain, device_features)
+    formats = Pair{VkFormat,UInt32}[]
+    _add_formats!(formats, device_formats)
+    return WindowSettings(String(title), (width, height), maximized, headless, software,
+                          frame_limit === nothing ? nothing : Int(frame_limit),
+                          convert(RGBA{Float32}, background), font, validation,
+                          String[String(extension) for extension in device_extensions],
+                          basic[], chain, formats,
+                          String[String(extension) for extension in instance_extensions], vulkan_version)
+end
+
+"""
     open_window(; kwargs...) -> Window
+    open_window(settings::WindowSettings; configure_device = nothing) -> Window
 
 Open a window and set up Vulkan for it. Close it with `close(window)`, or
 open it with [`open_window(body; kwargs...)`](@ref open_window(::Any)), which
-closes it for you.
+closes it for you. The keywords but `configure_device` can be given at once,
+as a [`WindowSettings`](@ref).
 
 # Keyword arguments
 - `title = "FrontPane"`: the window title.
@@ -230,13 +307,13 @@ closes it for you.
   its panels and taskbar, as the window manager does it. `size` is then the
   size it goes back to when the user restores it. A headless window has no
   screen to fill, and is `size`.
-- `headless = false`: do not create an on-screen window. Everything is drawn to an image that [`screenshot`](@ref)
+- `headless = nothing`: do not create an on-screen window. Everything is drawn to an image that [`screenshot`](@ref)
   can read back, and the only events are the ones fed in with
   [`feed_button!`](@ref), [`feed_text!`](@ref), [`feed_mouse_position!`](@ref),
   [`feed_scroll!`](@ref), [`feed_drag!`](@ref), [`feed_drag_end!`](@ref), [`feed_drop!`](@ref)
   and [`feed_close!`](@ref).
   It needs no display.
-- `software = false`: render on the CPU with Lavapipe (it comes with
+- `software = nothing`: render on the CPU with Lavapipe (it comes with
   FrontPane) instead of on a GPU, so no graphics hardware or driver is
   needed. An on-screen window drawn this way has each frame copied to it by
   the CPU, which is much slower than a GPU showing it.
@@ -251,11 +328,11 @@ closes it for you.
   turns `true`, so that the application's loop ends. A frame counts when it
   ends, with [`end_drawing!`](@ref) or [`submit_commands!`](@ref), and also
   when [`begin_commands!`](@ref) returns `nothing` because it could not be
-  drawn. For running an application's `main` in a test: `nothing` is no limit.
+  drawn. For running an application's `main` in a test.
 - `background = colorant"black"`: the color each frame is cleared to.
 - `font = JULIAMONO`: the [`Font`](@ref) that [`draw_text!`](@ref) uses
   when it is not given one.
-- `validation = false`: run the window under the Vulkan validation layer
+- `validation = nothing`: run the window under the Vulkan validation layer
   (`VK_LAYER_KHRONOS_validation`), which checks every Vulkan call, and log
   what it reports: errors with `@error "Vulkan validation"`, the rest with
   `@warn`. The layer comes with FrontPane; nothing has to be installed for it.
@@ -375,44 +452,32 @@ in the window's array with a sampler that mixes texels. The shader picks both
 by an index as it runs, so which sampler meets which texture is known neither
 when the pipeline is made nor when it draws. Keep to the table there.
 
-The defaults of `headless`, `software`, `validation` and `frame_limit` can be
-changed for a scope, with [`FrontPane.HEADLESS`](@ref),
-[`FrontPane.SOFTWARE`](@ref), [`FrontPane.VALIDATION`](@ref) and
-[`FrontPane.FRAME_LIMIT`](@ref). A keyword wins over a scoped value.
+`headless`, `software`, `validation` and `frame_limit` that are `nothing`
+are what [`FrontPane.HEADLESS`](@ref), [`FrontPane.SOFTWARE`](@ref),
+[`FrontPane.VALIDATION`](@ref) and [`FrontPane.FRAME_LIMIT`](@ref) are set to
+for the scope the window is opened in: `false`, and no frame limit, where
+they are not set. A value given wins over a scoped value.
 """
-function open_window(; title::String = "FrontPane",
-                     size::Tuple{Integer,Integer} = (1280, 720),
-                     maximized::Bool = false,
-                     headless::Bool = HEADLESS[],
-                     software::Bool = SOFTWARE[],
-                     frame_limit::Union{Nothing,Integer} = FRAME_LIMIT[],
-                     background::Colorant = RGBA{Float32}(0, 0, 0, 1),
-                     font::Font = JULIAMONO,
-                     validation::Bool = VALIDATION[],
-                     device_extensions::AbstractVector{String} = String[],
-                     device_features = (),
-                     device_formats = (),
-                     configure_device::F = nothing,
-                     instance_extensions::AbstractVector{String} = String[],
-                     vulkan_version::VersionNumber = v"1.3") where {F}
-    width, height = Int(size[1]), Int(size[2])
-    (width > 0 && height > 0) || throw(ArgumentError("the window size must be positive, got $size"))
-    (frame_limit === nothing || frame_limit >= 1) ||
-        throw(ArgumentError("the frame limit must be positive, got $frame_limit"))
+open_window(; configure_device = nothing, kwargs...) =
+    open_window(WindowSettings(; kwargs...); configure_device)
+
+function open_window(settings::WindowSettings; configure_device::F = nothing) where {F}
+    headless = something(settings.headless, HEADLESS[])
+    software = something(settings.software, SOFTWARE[])
+    validation = something(settings.validation, VALIDATION[])
+    frame_limit = settings.frame_limit === nothing ? FRAME_LIMIT[] : settings.frame_limit
     frames_left = frame_limit === nothing ? typemax(Int) : Int(frame_limit)
-    # Everything is brought to one set of types here, so that the work below
-    # is compiled once, whatever kinds of strings and colors a caller passes.
-    basic = Ref(_vk_zero(VkPhysicalDeviceFeatures))
-    chain = _VkLink[]
-    _add_features!(basic, chain, device_features)
+    # Opening a window adds to these, so that `settings` can open more.
     formats = copy(BASELINE_FORMATS)
-    _add_formats!(formats, device_formats)
-    version = max(_vk_version(1, 3), _vk_version(vulkan_version.major, vulkan_version.minor))
-    return _open_window(String(title), width, height, maximized, headless, software, frames_left,
-                        convert(RGBA{Float32}, background), font, validation,
-                        String[String(extension) for extension in device_extensions],
-                        basic, chain, formats, configure_device,
-                        String[String(extension) for extension in instance_extensions], version)
+    for (format, uses) in settings.device_formats
+        _add_format!(formats, format, uses)
+    end
+    v = settings.vulkan_version
+    version = max(_vk_version(1, 3), _vk_version(v.major, v.minor))
+    return _open_window(settings.title, settings.size..., settings.maximized, headless, software, frames_left,
+                        settings.background, settings.font, validation, copy(settings.device_extensions),
+                        Ref(settings.device_features), copy(settings.device_feature_chain), formats,
+                        configure_device, copy(settings.instance_extensions), version)
 end
 
 # The uses of formats an application asks for, added to those a window is to have.
@@ -460,8 +525,9 @@ end
 
 """
     open_window(body; kwargs...)
+    open_window(body, settings::WindowSettings; configure_device = nothing)
 
-Open a window as `open_window(; kwargs...)` does, call `body(window)`, and
+Open a window as `open_window` does, call `body(window)`, and
 close the window when `body` returns or throws. Returns what `body` returns.
 
 ```julia
@@ -473,8 +539,11 @@ open_window(; title = "Hello") do window
 end
 ```
 """
-function open_window(body; kwargs...)
-    window = open_window(; kwargs...)
+open_window(body; configure_device = nothing, kwargs...) =
+    open_window(body, WindowSettings(; kwargs...); configure_device)
+
+function open_window(body, settings::WindowSettings; configure_device = nothing)
+    window = open_window(settings; configure_device)
     try
         return body(window)
     finally
