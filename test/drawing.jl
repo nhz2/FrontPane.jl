@@ -1641,6 +1641,12 @@ end
         @test window.handle == C_NULL && software_device(window)
         close(window)
     end
+    # A value FRONTPANE_VALIDATION does not know is an error, but only where it
+    # is read: when neither the keyword nor the scoped value turns validation on.
+    withenv("FRONTPANE_VALIDATION" => "yes") do
+        @test_throws "FRONTPANE_VALIDATION is \"yes\"" open_window(; headless = true, software = true, size = (16, 8))
+        close(open_window(; headless = true, software = true, size = (16, 8), validation = VALIDATION))
+    end
 
     # A frame limit makes `should_close` true after that many frames.
     function frames_until_close(window)

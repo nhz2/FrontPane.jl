@@ -202,9 +202,20 @@ const SOFTWARE = ScopedValue{Bool}(false)
 The default of `open_window`'s `validation` keyword, a `ScopedValue{Bool}`:
 `false` where it is not set. Set for a scope, it runs every window an
 application opens there under the Vulkan validation layer, as a test of the
-whole application may want. See [`FrontPane.HEADLESS`](@ref).
+whole application may want. See [`FrontPane.HEADLESS`](@ref). The
+environment variable `FRONTPANE_VALIDATION=true` does the same everywhere.
 """
 const VALIDATION = ScopedValue{Bool}(false)
+
+# Whether the environment variable `name` is `true` or `1`. Read when a window
+# is opened, not when FrontPane is loaded, so that a compiled program sees the
+# variable it is run with.
+function _env_flag(name::String)
+    value = lowercase(strip(get(ENV, name, "")))
+    value in ("", "0", "false") && return false
+    value in ("1", "true") && return true
+    error(name, " is \"", value, "\"; it turns on with \"true\" or \"1\", and off with \"false\", \"0\" or unset")
+end
 
 """
     FrontPane.FRAME_LIMIT
@@ -456,6 +467,9 @@ are what [`FrontPane.HEADLESS`](@ref), [`FrontPane.SOFTWARE`](@ref),
 [`FrontPane.VALIDATION`](@ref) and [`FrontPane.FRAME_LIMIT`](@ref) are set to
 for the scope the window is opened in: `false`, and no frame limit, where
 they are not set. A value given wins over a scoped value.
+
+`validation` that is `nothing` is `true` if either [`FrontPane.VALIDATION`](@ref)
+or the environment variable `FRONTPANE_VALIDATION` is.
 """
 open_window(; configure_device = nothing, kwargs...) =
     open_window(WindowSettings(; kwargs...); configure_device)
@@ -463,7 +477,7 @@ open_window(; configure_device = nothing, kwargs...) =
 function open_window(settings::WindowSettings; configure_device::F = nothing) where {F}
     headless = something(settings.headless, HEADLESS[])
     software = something(settings.software, SOFTWARE[])
-    validation = something(settings.validation, VALIDATION[])
+    validation = @something(settings.validation, VALIDATION[] || _env_flag("FRONTPANE_VALIDATION"))
     frames_left = something(settings.frame_limit, FRAME_LIMIT[])
     # Opening a window adds to these, so that `settings` can open more.
     formats = copy(BASELINE_FORMATS)

@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- Environment variable `FRONTPANE_VALIDATION`: `open_window`'s `validation` defaults to
+  `FrontPane.VALIDATION[]` or it. The README lists it with `FRONTPANE_BACKEND`, under Platforms.
 - `WindowSettings(; kwargs...)`: the keywords of `open_window` but `configure_device`, in one value, opened with
   `open_window(settings; configure_device)` or `open_window(body, settings)`. One can open many windows alike.
 - `write_png(filename_or_io, image)`: writes any matrix of colors, such as a `screenshot`, as a PNG file
