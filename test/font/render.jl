@@ -1,4 +1,4 @@
-# Rendering glyphs with FreeType.
+# Rendering glyphs.
 
 using FrontPane: GlyphBitmaps, render_glyphs!
 
@@ -62,7 +62,7 @@ end
             end
         end
     end
-    # Glyphs with nothing to draw have empty boxes, without FreeType.
+    # Glyphs with nothing to draw have empty boxes.
     font = DEJAVU_SANS
     placed = UInt32[]
     FrontPane.layout_text((f, glyph, _...) -> push!(placed, glyph), font,

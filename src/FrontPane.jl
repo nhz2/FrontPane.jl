@@ -35,7 +35,6 @@ using Artifacts: Artifacts, @artifact_str
 using Base.ScopedValues: ScopedValue
 using Colors: Colors, Colorant, Color, RGB, RGBA, BGRA, HSV, Gray, gray, N0f8
 using Colors.FixedPointNumbers: Normed
-using FreeType: FreeType
 using SHA: sha256
 using StringViews: StringView
 # Whether this system's windows are X11 or Wayland ones: Linux and the BSDs,
@@ -47,8 +46,6 @@ using glslang_jll: glslang_jll
 using Libdl: Libdl
 include("libvulkan.jl")
 using .LibVulkan
-
-const FT = FreeType
 
 export open_window, begin_drawing!, end_drawing!, Commands, begin_commands!, begin_pass!, draw_gui!,
        end_pass!, submit_commands!, add_to_atlas!, draw_image!, draw_texture!, push_clip!,
@@ -107,6 +104,8 @@ include("font/gpos.jl")
 include("font/gsub.jl")
 include("font/bitmaps.jl")
 include("font/layout.jl")
+include("font/outlines.jl")
+include("font/raster.jl")
 include("font/render.jl")
 include("font/default.jl")     # reads a font, so after the rest
 include("gui/atlas.jl")

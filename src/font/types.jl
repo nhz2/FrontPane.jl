@@ -151,11 +151,63 @@ struct BitmapStrike
     glyphs::Dict{UInt32,BitmapGlyph}    # by glyph; not those 'COLR' draws
 end
 
+# Where the outlines of a face's glyphs are in its file, found when the face
+# is made, so that a glyph's outline can be read from the file when it is
+# needed (see outlines.jl). Offsets are from the start of the file, counting
+# from 0.
+struct GlyphOutlines
+    format::Int8                        # OUTLINES_NONE, OUTLINES_GLYF, OUTLINES_CFF or OUTLINES_CFF2
+    data::Vector{UInt8}                 # the whole file
+    glyph_count::Int
+    glyf::Int                           # 'glyf': where the table is
+    glyf_length::Int
+    hmtx::Int                           # 'hmtx', for the left side bearings
+    hmtx_length::Int
+    metric_count::Int                   # how many glyphs have an advance width there
+    locations::Vector{UInt32}           # 'loca': where each glyph starts in 'glyf', and where the last
+                                        # one ends; fewer if the table is short
+    charstrings::Vector{UInt32}         # CFF: where each glyph's charstring starts, and where the last
+                                        # one ends
+    global_subrs::Vector{UInt32}        # CFF: where each subroutine all glyphs share starts, and so on
+    local_subrs::Vector{Vector{UInt32}} # CFF, by font dict: the subroutines of its glyphs
+    font_dicts::Vector{UInt16}          # CFF, by glyph: its font dict, counting from 0; empty if
+                                        # there is only one
+    vsindex::Vector{UInt16}             # CFF2, by font dict: the variation data its glyphs use
+    regions::Vector{Vector{Bool}}       # CFF2, by variation data, and then by region it varies
+                                        # over: whether the region applies to the default instance
+    stack_limit::Int                    # CFF: how many operands a charstring can have
+    standard_glyphs::Vector{Int32}      # CFF, by character code of Adobe's standard encoding: its
+                                        # glyph, or -1, for glyphs made of two others ("seac");
+                                        # empty for CFF2, or a charset that is not read
+end
+
+# The operands of a charstring, as FreeType keeps them: in 16.16 fixed point,
+# of which some are integers. Room for the most there can be is made once.
+mutable struct CffStack
+    values::Vector{Int32}               # the first `count` are the operands, from the bottom
+    integers::Vector{Bool}              # whether each is an integer
+    count::Int
+end
+
+# A glyph's outline, in design units, as FreeType has it: points in contours.
+# It is also room for reading one (see `_load_outline!`), kept between glyphs.
+struct Outline
+    xs::Vector{Int32}
+    ys::Vector{Int32}
+    tags::Vector{UInt8}                 # by point: POINT_ON, POINT_CUBIC, or 0 for a control
+                                        # point of a quadratic Bézier curve
+    ends::Vector{Int32}                 # by contour: its last point
+    components::Base.RefValue{Int}      # glyf: how many components of the glyph have been read
+    stack::CffStack                     # CFF: a charstring's operands
+    calls::Vector{Int}                  # CFF: where to return to from each subroutine called
+    transient::Vector{Int32}            # CFF: the charstrings' "transient array"
+end
+
 # One face of a font file, and what layout needs from it, in the font's design
 # units. A face is identified by `id`: faces with the same bytes and index have
 # the same one, whichever `Font` they are in.
 struct FontFace
-    data::Vector{UInt8}         # the whole file, as FreeType reads it; the face's own, never changed
+    data::Vector{UInt8}         # the whole file; the face's own, never changed
     index::Int32                # the face's number in a collection; 0 otherwise
     id::UInt128                 # from a SHA-256 of `data` and `index`
     family::String
@@ -170,6 +222,7 @@ struct FontFace
                                 # `charmap` has them: most text is of these, and reading one is
                                 # faster than finding it (see `_glyph_of`)
     advances::Vector{UInt16}    # by glyph; glyphs past the end have the last one
+    outlines::GlyphOutlines     # where the glyphs' outlines are in `data`
     boxes::Vector{NTuple{4,Int32}}  # by glyph: (left, bottom, right, top) of the control box of
                                     # its outline (see `_outline_boxes`), all zeros for a glyph
                                     # with nothing to draw; bitmaps are rendered into this box,

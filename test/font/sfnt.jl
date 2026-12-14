@@ -1,28 +1,6 @@
 # Reading font files: what layout needs, checked against FreeType's own reading
 # of the same files.
 
-const FT = FrontPane.FT
-
-# Open `face` in FreeType and call `f` with the FT_Face.
-function with_freetype_face(f, face)
-    library = Ref{FT.FT_Library}(C_NULL)
-    @assert FT.FT_Init_FreeType(library) == 0
-    handle = Ref{FT.FT_Face}(C_NULL)
-    data = face.data
-    try
-        GC.@preserve data begin
-            @assert FT.FT_New_Memory_Face(library[], pointer(data), length(data), face.index, handle) == 0
-            try
-                return f(handle[])
-            finally
-                FT.FT_Done_Face(handle[])
-            end
-        end
-    finally
-        FT.FT_Done_FreeType(library[])
-    end
-end
-
 @testset "the default font" begin
     font = JULIAMONO
     @test sprint(show, font) == "Font(JuliaMono Regular)"

@@ -101,6 +101,50 @@ cbdt_path(name) = joinpath(downloaded_artifact(Base.SHA1("5ef5015b3d2730f81fd103
     ("https://raw.githubusercontent.com/harfbuzz/harfbuzz/15.2.0/test/api/fonts/$file", file, hash)
     for (file, hash) in CBDT_FONTS]), name)
 
+# FreeType, which the tests check the reading of fonts against.
+const FT = FreeType
+
+# Open `face` in FreeType and call `f` with the FT_Face. Unless FreeType
+# must be able to open it (`required`), return nothing if it cannot.
+function with_freetype_face(f, face; required::Bool = true)
+    library = Ref{FT.FT_Library}(C_NULL)
+    @assert FT.FT_Init_FreeType(library) == 0
+    handle = Ref{FT.FT_Face}(C_NULL)
+    data = face.data
+    try
+        GC.@preserve data begin
+            opened = FT.FT_New_Memory_Face(library[], pointer(data), length(data), face.index, handle) == 0
+            required && @assert opened
+            opened || return nothing
+            try
+                return f(handle[])
+            finally
+                FT.FT_Done_Face(handle[])
+            end
+        end
+    finally
+        FT.FT_Done_FreeType(library[])
+    end
+end
+
+# Fonts of CFF outlines from HarfBuzz's tests: a few glyphs each of Source Han
+# Sans (CID-keyed, with font dicts), of Adobe's prototype variable font (CFF2),
+# and of fonts with "seac" accented glyphs, flex, an expert charset, and the
+# dotsection operator; and the whole of Source Sans Pro.
+const CFF_FONTS = [
+    ("AdobeVFPrototype.abc.otf", "f5bf9efe5b1aab25e2eb4dbaee0e1a2dff257dab4badf941fad63e4868d39048"),
+    ("SourceHanSans-Regular.41,3041,4C2E.otf", "5db26fc23bca49e8404e0a0f50b131fd6a157583af94820babe33503e3d058b5"),
+    ("SourceHanSans-Regular.41,4C2E.otf", "15acdc5728f8311dda1a37578f1a94d49add3418b52269b23fab76d213550fb4"),
+    ("SourceSansPro-Regular.otf", "cd978d919f1c6015f2b61530ece710215762bc39ba54e0b977005582c9b86a1d"),
+    ("cff1_dotsect.nohints.otf", "513d69c3d1007587ff210b892f602ab4fd12c998e43ab2cee2794d95ac7f472d"),
+    ("cff1_expert.otf", "df64b9f3e5e5bd6178ef53f3c9a8de050159485e66f296faf1c27c4851be6b39"),
+    ("cff1_flex.otf", "5ca9c999cadd86c053ba92204b4bab4fe049656ae346f906e8a003c06af034e5"),
+    ("cff1_seac.otf", "4ee08ad34af3e7e0516f39271a361218edbdb8bd630b9c9d0934ad81172701f8"),
+]
+cff_path(name) = joinpath(downloaded_artifact(Base.SHA1("929639fb3817187b31cbcee36ed748e06331b1c9"), [
+    ("https://raw.githubusercontent.com/harfbuzz/harfbuzz/15.2.0/test/api/fonts/$file", file, hash)
+    for (file, hash) in CFF_FONTS]), name)
+
 # A font collection (a .ttc file) made of the given font files' bytes, in order.
 function font_collection(fonts::Vector{UInt8}...)
     u32(x) = reinterpret(UInt8, [hton(UInt32(x))])
