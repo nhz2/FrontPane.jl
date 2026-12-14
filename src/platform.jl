@@ -61,7 +61,8 @@ A window system. Each subtype has methods for:
 - `_wake(backend)`: make a blocked `_process_events!` return. This is the one
   method that may be called from any thread.
 - `_create_window!(backend, platform, request)`: create a window for the
-  request, setting `request.handle`, or `request.error`.
+  request, setting `request.handle`, or `request.error`. It is given the
+  icon of `request.icon`, the images of which it picks from (see `open_window`).
 - `_destroy_window!(backend, platform, handle)`.
 - `_create_surface!(backend, request)`: create a Vulkan surface, setting
   `request.surface`, or `request.error`.
@@ -172,6 +173,9 @@ end
 
 const FILE_DIALOG_COUNT = Threads.Atomic{UInt64}(0)
 
+# A window opened with no icon of its own (see `open_window`).
+const _NO_ICON = Matrix{RGBA{N0f8}}[]
+
 mutable struct Request
     const op::Symbol                # :init, :create, :surface, :show, :destroy, :stop,
                                     # :get_clipboard, :set_clipboard,
@@ -182,6 +186,8 @@ mutable struct Request
     const width::Cint               # in for :create, in units of the display scale
     const height::Cint
     const maximized::Bool           # in for :create
+    const icon::Vector{Matrix{RGBA{N0f8}}}  # in for :create: square images, indexed [row, column],
+                                            # the smallest first; none for no icon
     const inbox::Union{Nothing,Inbox}
     const instance::VkInstance      # in for :surface
     const vk::Union{Nothing,VulkanFunctions}  # in for :surface: the instance's functions
@@ -863,22 +869,22 @@ end
 
 # A request with what it takes; what it gives back starts out empty.
 Request(op::Symbol; title::String = "", width::Integer = 0, height::Integer = 0,
-        maximized::Bool = false,
+        maximized::Bool = false, icon::Vector{Matrix{RGBA{N0f8}}} = _NO_ICON,
         inbox::Union{Nothing,Inbox} = nothing, instance::VkInstance = VkInstance(C_NULL),
         vk::Union{Nothing,VulkanFunctions} = nothing, pixels::Ptr{Cvoid} = C_NULL,
         dialog::Union{Nothing,FileDialog} = nothing,
         handle::Ptr{Cvoid} = C_NULL, paths::Vector{String} = _NO_PATHS) =
-    Request(op, title, width, height, maximized, inbox, instance, vk, pixels, dialog, handle,
+    Request(op, title, width, height, maximized, icon, inbox, instance, vk, pixels, dialog, handle,
             VkSurfaceKHR(C_NULL), "",
             paths, (DOUBLE_CLICK_TIME, DOUBLE_CLICK_DISTANCE), nothing, nothing, Waker())
 
 function _request(platform::Platform, op::Symbol; title::String = "", width::Integer = 0,
-                  height::Integer = 0, maximized::Bool = false,
+                  height::Integer = 0, maximized::Bool = false, icon::Vector{Matrix{RGBA{N0f8}}} = _NO_ICON,
                   inbox::Union{Nothing,Inbox} = nothing,
                   instance::VkInstance = VkInstance(C_NULL), vk::Union{Nothing,VulkanFunctions} = nothing,
                   pixels::Ptr{Cvoid} = C_NULL, dialog::Union{Nothing,FileDialog} = nothing,
                   handle::Ptr{Cvoid} = C_NULL, paths::Vector{String} = _NO_PATHS)
-    request = Request(op; title, width, height, maximized, inbox, instance, vk, pixels, dialog, handle, paths)
+    request = Request(op; title, width, height, maximized, icon, inbox, instance, vk, pixels, dialog, handle, paths)
     _dispatch!(platform, request) || _wait!(request.done)
     # With a window more or less, there may be something to watch, or no longer.
     (op === :create || op === :destroy) && _update_watch(platform)

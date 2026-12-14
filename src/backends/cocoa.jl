@@ -35,6 +35,10 @@ struct NSPoint
     x::Cdouble
     y::Cdouble
 end
+struct NSSize
+    width::Cdouble
+    height::Cdouble
+end
 struct NSRect
     x::Cdouble
     y::Cdouble
@@ -1442,6 +1446,7 @@ function _create_window!(backend::CocoaBackend, platform::Platform, request::Req
         @msg Cvoid view "registerForDraggedTypes:" id => dragged
         @msg BOOL window "makeFirstResponder:" id => view
         @msg Cvoid window "setTitle:" id => _nsstring(request.title)
+        isempty(request.icon) || _cocoa_set_icon(backend, last(request.icon))     # the largest
         @msg Cvoid window "setDelegate:" id => delegate
         @msg Cvoid window "setAcceptsMouseMovedEvents:" BOOL => YES
         @msg Cvoid window "setRestorable:" BOOL => NO
@@ -1536,6 +1541,42 @@ end
 const kCGImageAlphaNoneSkipFirst = UInt32(6)
 const kCGBitmapByteOrder32Little = UInt32(2 << 12)
 const kCGRenderingIntentDefault = Int32(0)
+const kCGImageAlphaLast = UInt32(3)                 # R G B A, alpha not multiplied in
+
+# A window's icon. Windows have none of their own here: it is the
+# application's, in the Dock and the application switcher, for as long as the
+# application runs. Called inside an autorelease pool.
+function _cocoa_set_icon(backend::CocoaBackend, pixels::Matrix{RGBA{N0f8}})
+    height, width = size(pixels)
+    bytes = Vector{UInt8}(undef, 4 * width * height)  # the top row first
+    for y in 1:height, x in 1:width
+        pixel = pixels[y, x]
+        at = 4 * ((y - 1) * width + x - 1)
+        bytes[at + 1], bytes[at + 2] = reinterpret(pixel.r), reinterpret(pixel.g)
+        bytes[at + 3], bytes[at + 4] = reinterpret(pixel.b), reinterpret(pixel.alpha)
+    end
+    data = ccall((:CFDataCreate, CORE_FOUNDATION), Ptr{Cvoid}, (Ptr{Cvoid}, Ptr{UInt8}, Clong),
+                 C_NULL, bytes, length(bytes))                        # a copy
+    provider = ccall((:CGDataProviderCreateWithCFData, CORE_GRAPHICS), Ptr{Cvoid}, (Ptr{Cvoid},), data)
+    space = ccall((:CGColorSpaceCreateWithName, CORE_GRAPHICS), Ptr{Cvoid}, (Ptr{Cvoid},),
+                  _objc_constant(CORE_GRAPHICS, :kCGColorSpaceSRGB))
+    image = ccall((:CGImageCreate, CORE_GRAPHICS), Ptr{Cvoid},
+                  (Csize_t, Csize_t, Csize_t, Csize_t, Csize_t, Ptr{Cvoid}, UInt32, Ptr{Cvoid},
+                   Ptr{Cdouble}, Bool, Int32),
+                  width, height, 8, 32, 4 * width, space, kCGImageAlphaLast, provider,
+                  C_NULL, true, kCGRenderingIntentDefault)
+    space == C_NULL || ccall((:CGColorSpaceRelease, CORE_GRAPHICS), Cvoid, (Ptr{Cvoid},), space)
+    provider == C_NULL || ccall((:CGDataProviderRelease, CORE_GRAPHICS), Cvoid, (Ptr{Cvoid},), provider)
+    data == C_NULL || ccall((:CFRelease, CORE_FOUNDATION), Cvoid, (Ptr{Cvoid},), data)
+    image == C_NULL && return
+    icon = @msg id (@msg id _objc_class("NSImage") "alloc") #=
+        =# "initWithCGImage:size:" Ptr{Cvoid} => image NSSize => NSSize(width, height)
+    ccall((:CGImageRelease, CORE_GRAPHICS), Cvoid, (Ptr{Cvoid},), image)
+    icon == nil && return
+    @msg Cvoid backend.application "setApplicationIconImage:" id => icon
+    _objc_release(icon)
+    return
+end
 
 # A frame drawn by the software renderer becomes the contents of the view's
 # layer: a plain CALayer, which shows an image as it is given, stretched to
