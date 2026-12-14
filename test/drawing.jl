@@ -1627,7 +1627,7 @@ end
     software_device(window) = (@vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(
         window, window.physical_device)).deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU
     @test FrontPane.HEADLESS[] === FrontPane.SOFTWARE[] === FrontPane.VALIDATION[] === false
-    @test FrontPane.FRAME_LIMIT[] === nothing
+    @test FrontPane.FRAME_LIMIT[] === typemax(Int)
     # Set for a scope, they are the defaults of `open_window`: here, a
     # headless window on the software renderer, without any keyword.
     window = @with FrontPane.HEADLESS => true FrontPane.SOFTWARE => true open_window(;
@@ -1658,6 +1658,7 @@ end
     @with FrontPane.FRAME_LIMIT => 2 begin
         @test frames_until_close(headless(; size = (16, 8))) == 2
         @test frames_until_close(headless(; size = (16, 8), frame_limit = 4)) == 4
+        @test frames_until_close(headless(; size = (16, 8), frame_limit = typemax(Int))) == 10
     end
     @test_throws "frame limit must be positive" headless(; frame_limit = 0)
 end

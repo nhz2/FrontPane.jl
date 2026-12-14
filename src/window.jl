@@ -209,11 +209,10 @@ const VALIDATION = ScopedValue{Bool}(false)
 """
     FrontPane.FRAME_LIMIT
 
-The default of `open_window`'s `frame_limit` keyword, a
-`ScopedValue{Union{Nothing,Int}}`. Where it is not set, there is no limit.
-See [`FrontPane.HEADLESS`](@ref).
+The default of `open_window`'s `frame_limit` keyword, a `ScopedValue{Int}`:
+`typemax(Int)`, no limit, where it is not set. See [`FrontPane.HEADLESS`](@ref).
 """
-const FRAME_LIMIT = ScopedValue{Union{Nothing,Int}}(nothing)
+const FRAME_LIMIT = ScopedValue{Int}(typemax(Int))
 
 """
     WindowSettings(; kwargs...)
@@ -328,7 +327,7 @@ as a [`WindowSettings`](@ref).
   turns `true`, so that the application's loop ends. A frame counts when it
   ends, with [`end_drawing!`](@ref) or [`submit_commands!`](@ref), and also
   when [`begin_commands!`](@ref) returns `nothing` because it could not be
-  drawn. For running an application's `main` in a test.
+  drawn. For running an application's `main` in a test: `typemax(Int)` is no limit.
 - `background = colorant"black"`: the color each frame is cleared to.
 - `font = JULIAMONO`: the [`Font`](@ref) that [`draw_text!`](@ref) uses
   when it is not given one.
@@ -465,8 +464,7 @@ function open_window(settings::WindowSettings; configure_device::F = nothing) wh
     headless = something(settings.headless, HEADLESS[])
     software = something(settings.software, SOFTWARE[])
     validation = something(settings.validation, VALIDATION[])
-    frame_limit = settings.frame_limit === nothing ? FRAME_LIMIT[] : settings.frame_limit
-    frames_left = frame_limit === nothing ? typemax(Int) : Int(frame_limit)
+    frames_left = something(settings.frame_limit, FRAME_LIMIT[])
     # Opening a window adds to these, so that `settings` can open more.
     formats = copy(BASELINE_FORMATS)
     for (format, uses) in settings.device_formats
