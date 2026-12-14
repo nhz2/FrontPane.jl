@@ -1702,23 +1702,24 @@ end
     end
     @test settings.device_formats == [VK_FORMAT_R16_SNORM => UInt32(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)]
 
-    # The icon is copied, in one type, and the window systems get it square.
+    # The icon is copied, in one type, and made square, the picture in the middle.
     picture = [RGBA(1, 0, 0, 0.5) RGB(0, 1, 0) Gray(0.5)]
+    row = RGBA{N0f8}[RGBA(1, 0, 0, 0.5), RGBA(0, 1, 0, 1), RGBA(0.5, 0.5, 0.5, 1)]
     settings = WindowSettings(; icon = picture)
     @test settings.icon isa Vector{Matrix{RGBA{N0f8}}} && isempty(WindowSettings().icon)
-    @test settings.icon == [RGBA{N0f8}[RGBA(1, 0, 0, 0.5) RGBA(0, 1, 0, 1) RGBA(0.5, 0.5, 0.5, 1)]]
-    square = FrontPane._square_icon(settings.icon[1])
-    @test size(square) == (3, 3) && square[2, :] == settings.icon[1][1, :] && all(iszero, square[[1, 3], :])
-    @test FrontPane._square_icon(square) === square
-    @test FrontPane._square_icon(permutedims(settings.icon[1]))[:, 2] == settings.icon[1][1, :]
+    square = only(settings.icon)
+    @test size(square) == (3, 3) && square[2, :] == row && all(iszero, square[[1, 3], :])
+    @test only(WindowSettings(; icon = permutedims(picture)).icon)[:, 2] == row
+    again = only(WindowSettings(; icon = square).icon)
+    @test again == square && again !== square
     @test_throws "must have pixels" WindowSettings(; icon = zeros(RGBA{N0f8}, 0, 4))
-    @test size(only(WindowSettings(; icon = zeros(RGBA{N0f8}, 1024, 1)).icon)) == (1024, 1)
+    @test size(only(WindowSettings(; icon = zeros(RGBA{N0f8}, 1024, 1)).icon)) == (1024, 1024)
     @test_throws "at most 1024 pixels" WindowSettings(; icon = zeros(RGBA{N0f8}, 1, 1025))
-    # Or a list of images, of any colors, kept in order and given out the
-    # smallest first, one at each size.
+    # Or a list of images, of any colors, kept the smallest first, one at each size.
     images = WindowSettings(; icon = [zeros(RGB{N0f8}, 4, 4), picture, zeros(Gray{N0f8}, 2, 1)]).icon
-    @test images isa Vector{Matrix{RGBA{N0f8}}} && size.(images) == [(4, 4), (1, 3), (2, 1)]
-    @test size.(FrontPane._square_icons(images)) == [(2, 2), (3, 3), (4, 4)]
+    @test images isa Vector{Matrix{RGBA{N0f8}}} && size.(images) == [(2, 2), (3, 3), (4, 4)]
+    @test images[2] == square
+    @test WindowSettings(; icon = images).icon == images                  # as kept, it goes back in
     @test_throws "3×3 once square" WindowSettings(; icon = [picture, zeros(RGB{N0f8}, 3, 2)])
     @test isempty(WindowSettings(; icon = WindowSettings().icon).icon)     # none, as kept
     @test_throws "matrices of colors" WindowSettings(; icon = [zeros(3, 3)])

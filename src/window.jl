@@ -250,9 +250,9 @@ where the settings are made.
 The fields `title`, `size`, `maximized`, `icon`, `headless`, `software`,
 `frame_limit`, `background`, `font`, `validation`, `device_extensions`,
 `instance_extensions` and `vulkan_version` are what was given, each in one
-type: `size` a `Tuple{Int,Int}`, `icon` a copy of each image as a
-`Matrix{RGBA{N0f8}}`, in the order given and none for no icon, `background`
-an `RGBA{Float32}`. The device
+type: `size` a `Tuple{Int,Int}`, `icon` a copy of each image as a square
+`Matrix{RGBA{N0f8}}`, the picture in the middle, the smallest first and none
+for no icon, `background` an `RGBA{Float32}`. The device
 features and formats are kept sorted into the form Vulkan takes. Make one
 with the keywords, not with its fields in order.
 """
@@ -326,29 +326,12 @@ as a [`WindowSettings`](@ref).
   its panels and taskbar, as the window manager does it. `size` is then the
   size it goes back to when the user restores it. A headless window has no
   screen to fill, and is `size`.
-- `icon = nothing`: the picture that stands for the window in the taskbar,
-  the window switcher and its title bar, in place of the desktop's own
-  placeholder. A matrix of colors indexed `icon[row, column]` with
-  `icon[1, 1]` at the top-left, as [`write_png`](@ref) takes one: any
-  `Colors.jl` color, taken as sRGB-encoded with straight (not premultiplied)
-  alpha, such as the `Matrix{RGBA{N0f8}}` that `FileIO.load` reads from a PNG
-  file. It is copied. Give it at the size it is meant to be seen at, or
-  larger, 256×256 say, and at most $ICON_LIMIT×$ICON_LIMIT: the desktop
-  scales it down to each size it shows it at. Or give a list of images of
-  the one picture at several sizes, such as 16×16, 32×32 and 256×256, so
-  that a small one can be drawn with fewer details than a scaled-down large
-  one has: the desktop picks from them for each size it shows it at. No
-  two of them may be the same size. One that is not square is shown in
-  the middle of a square, with transparent pixels at the sides. It is shown
-  - under Wayland, where the compositor has the toplevel icon protocol
-    (`xdg-toplevel-icon-v1`, which KDE Plasma has); one that does not,
-    shows the icon of the application's desktop entry or its placeholder;
-  - under X11 and Windows, always;
-  - under macOS, where windows have no icons of their own, as the icon of
-    the application in the Dock, while it runs, made from the largest
-    image: the icon of the window that opened last with one.
-
-  `nothing`, or a list of none, leaves it to the desktop.
+- `icon = nothing`: the window's icon, in the taskbar and the title bar. An
+  image: a matrix of colors with straight alpha, indexed `icon[row, column]`
+  from the top-left, at most $ICON_LIMIT pixels on either side. Or a list of
+  images at different sizes, such as 16×16, 32×32 and 256×256, for the
+  desktop to pick from. One that is not square is centered in a square.
+  `nothing` leaves it to the desktop.
 - `headless = nothing`: do not create an on-screen window. Everything is drawn to an image that [`screenshot`](@ref)
   can read back, and the only events are the ones fed in with
   [`feed_button!`](@ref), [`feed_text!`](@ref), [`feed_mouse_position!`](@ref),
@@ -518,56 +501,43 @@ function open_window(settings::WindowSettings; configure_device::F = nothing) wh
     end
     v = settings.vulkan_version
     version = max(_vk_version(1, 3), _vk_version(v.major, v.minor))
-    return _open_window(settings.title, settings.size..., settings.maximized, _square_icons(settings.icon),
+    return _open_window(settings.title, settings.size..., settings.maximized, settings.icon,
                         headless, software, frames_left,
                         settings.background, settings.font, validation, copy(settings.device_extensions),
                         Ref(settings.device_features), copy(settings.device_feature_chain), formats,
                         configure_device, copy(settings.instance_extensions), version)
 end
 
-# The icon as it is kept: a copy of each image, in 8-bit sRGB with straight alpha.
+# The icon as it is kept, and as the window systems are given it: each image
+# a copy, in 8-bit sRGB with straight alpha, square, the smallest first.
 _icon_images(::Nothing) = Matrix{RGBA{N0f8}}[]
 _icon_images(image::AbstractMatrix) = [_icon_image(image)]
 function _icon_images(images::AbstractVector{<:AbstractMatrix})
-    isempty(images) && return Matrix{RGBA{N0f8}}[]
-    kept = Matrix{RGBA{N0f8}}[_icon_image(image) for image in images]
-    sides = sort!([maximum(size(image)) for image in kept])
-    for i in 2:length(sides)
-        sides[i] == sides[i - 1] && throw(ArgumentError(
-            "two of the icon's images are $(sides[i])×$(sides[i]) once square; give one image at each size"))
+    kept = sort!(Matrix{RGBA{N0f8}}[_icon_image(image) for image in images]; by = image -> size(image, 1))
+    for i in 2:length(kept)
+        side = size(kept[i], 1)
+        side == size(kept[i - 1], 1) && throw(ArgumentError(
+            "two of the icon's images are $side×$side once square; give one image at each size"))
     end
     return kept
 end
 _icon_image(image::AbstractMatrix) =
     throw(ArgumentError("an icon is made of matrices of colors, and this is a $(typeof(image))"))
+# One image, made square, as some window systems take only that and others
+# stretch it to one: the picture in the middle, transparent pixels at the sides.
 function _icon_image(image::AbstractMatrix{<:Colorant})
     isempty(image) && throw(ArgumentError(
         "an icon's image must have pixels, and this one is $(join(size(image), '×'))"))
     maximum(size(image)) <= ICON_LIMIT || throw(ArgumentError(
         "an icon's image is $(join(size(image), '×')); it can be at most $ICON_LIMIT pixels on either side"))
-    pixels = Matrix{RGBA{N0f8}}(undef, size(image))
+    height, width = size(image)
+    side = max(height, width)
+    top, left = (side - height) ÷ 2, (side - width) ÷ 2
+    pixels = zeros(RGBA{N0f8}, side, side)
     for (x, column) in enumerate(axes(image, 2)), (y, row) in enumerate(axes(image, 1))
-        pixels[y, x] = _rgba8(image[row, column])
+        pixels[top + y, left + x] = _rgba8(image[row, column])
     end
     return pixels
-end
-
-# The icon as the window systems are given it: each image square, the
-# smallest first.
-_square_icons(images::Vector{Matrix{RGBA{N0f8}}}) =
-    sort!(Matrix{RGBA{N0f8}}[_square_icon(image) for image in images]; by = image -> size(image, 1))
-
-# An image of the icon made square, as some window systems take only that
-# and others stretch it to one, with the picture in the middle and
-# transparent pixels at the sides.
-function _square_icon(pixels::Matrix{RGBA{N0f8}})
-    height, width = size(pixels)
-    height == width && return pixels
-    side = max(width, height)
-    square = zeros(RGBA{N0f8}, side, side)
-    top, left = (side - height) ÷ 2, (side - width) ÷ 2
-    square[top + 1:top + height, left + 1:left + width] = pixels
-    return square
 end
 
 # The uses of formats an application asks for, added to those a window is to have.
