@@ -4,7 +4,7 @@
     choice!(window, id::ID, rect, value, options; format = string, name = "", enabled = true) -> WidgetResult
 
 A row of buttons filling `rect`, one for each of `options` (a tuple or
-vector), of which the one equal to `value` is lit. Returns a
+vector), with the one equal to `value` pressed in. Returns a
 [`WidgetResult`](@ref) whose value is the new value: `value`, or the option
 the user clicked, or moved to with the Left and Right keys while it has
 keyboard focus. Each change is an edit done at once.
@@ -67,22 +67,56 @@ function choice!(window::Window, id::ID, rect::Rect, value,
     edit_done = selected != given           # each change is an edit of its own
 
     _draw_box!(window, rect, style.widget; focused)
-    edge = focused ? max(1.0, _px(window, 1.5)) : 0.0
-    inner = inset(rect, edge)
+    inner = inset(rect, _box_edge(window, focused))
+    seam = max(1.0, round(_px(window, 1)))
     for (index, option) in enumerate(options)
-        # Segment edges are shared, so that rounding never leaves a gap.
+        # Put each seam just inside the option on its right.
         x0 = round(rect.x + (index - 1) * segment)
         x1 = round(rect.x + index * segment)
-        lit = index == selected ? (enabled ? style.accent : style.disabled) :
-              index == under_mouse && (hovered || held) ? style.hover : nothing
-        if lit !== nothing
-            left, right = max(x0, inner.x), min(x1, inner.x + inner.width)
-            draw_rect!(window, PixelRect(left, inner.y, right - left, inner.height), lit)
+        left, right = max(x0, inner.x), min(x1, inner.x + inner.width)
+        if index > 1 && right > left
+            width = min(seam, right - left)
+            draw_rect!(window, PixelRect(left, inner.y, width, inner.height), style.halo)
+            left += width
         end
-        _draw_label!(window, string(format(option)), PixelRect(x0, rect.y, x1 - x0, rect.height),
-                     enabled ? style.text : style.dim_text; align = :center)
+        slot = PixelRect(left, inner.y, max(0.0, right - left), inner.height)
+        if index == selected
+            draw_rect!(window, slot, enabled ? style.accent : style.disabled)
+            _choice_shadow!(window, slot, seam)
+        elseif index == under_mouse
+            draw_rect!(window, slot, style.hover)
+        end
+        # Lower the pressed label with its face. Keep the clipping margin
+        # independent of the focus outline.
+        drop = index == selected ? min(2seam, slot.height / 8) : 0.0
+        place = inset(PixelRect(x0, rect.y + drop, x1 - x0, rect.height), _widest_box_edge(window) + seam, 0)
+        _draw_label!(window, string(format(option)), place, enabled ? style.text : style.dim_text; align = :center)
     end
     return WidgetResult(value, edit_done, false)
+end
+
+# The top and side shadows fade into the pressed face.
+function _choice_shadow!(window::Window, slot::PixelRect, seam)
+    style = window.gui.style
+    x, y = slot.x, slot.y
+    right = x + slot.width
+    bottom = y + slot.height
+    depth = min(2seam, slot.height / 8)
+    side = min(4seam, slot.width / 2)
+    dark = style.halo
+    clear = _with_alpha(dark, 0)
+
+    # The top wall blocks the light completely before the shadow softens.
+    draw_rect!(window, PixelRect(x, y, slot.width, depth), dark)
+    a, b = Vertex(x, y + depth, 0, 0, dark), Vertex(right, y + depth, 0, 0, dark)
+    c, d = Vertex(right, y + 4depth, 0, 0, clear), Vertex(x, y + 4depth, 0, 0, clear)
+    draw_tri!(window, (a, b, c, a, c, d))
+    for (edge, inside) in ((x, x + side), (right, right - side))
+        a, b = Vertex(edge, y, 0, 0, dark), Vertex(inside, y, 0, 0, clear)
+        c, d = Vertex(inside, bottom, 0, 0, clear), Vertex(edge, bottom, 0, 0, dark)
+        draw_tri!(window, (a, b, c, a, c, d))
+    end
+    return
 end
 
 """

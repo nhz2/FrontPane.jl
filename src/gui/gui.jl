@@ -12,6 +12,10 @@ can be assigned.
   [`font_px`](@ref) is the font size in pixels, for drawing text that
   matches the widgets'.
 - `scrollbar_width`: how wide the bar of a scroll area is, in the same units.
+- `button_radius`: how much the corners of buttons are rounded, in the same
+  units; also those of the buttons that open a color picker or a file
+  picker. A slider's are rounded more, by a quarter of its height, and
+  other widgets have square corners.
 - `line_spacing`: how high a row of text of many lines is (see
   [`text_area!`](@ref)), as a multiple of the font's line height: 1 for rows
   as close as the font has them, which is close for reading, as in a
@@ -19,25 +23,36 @@ can be assigned.
 - Colors: `panel` (for backgrounds you draw behind groups of widgets),
   `widget`, `hover`, `accent`, `accent_hover` (in place of `accent` under the
   mouse, as on a checked checkbox), `selection` (behind selected text),
-  `field`, `border`, `text`, `dim_text`. A widget given `enabled = false` draws its
-  text in `dim_text`, and `disabled` where it would use `accent`. Each is an
-  `RGBA{N0f8}`, 8-bit sRGB with straight alpha, as a [`Vertex`](@ref) holds
-  its color, so widgets draw them as they are; any `Colors.jl` color
-  assigned is converted to one.
+  `field`, `border`, `border_hover`, `focus`, `halo`, `text`, `dim_text`. A widget
+  given `enabled = false` draws its text in `dim_text`, and `disabled` where
+  it would use `accent`. Each is an `RGBA{N0f8}`, 8-bit sRGB with straight
+  alpha, as a [`Vertex`](@ref) holds its color, so widgets draw them as they
+  are; any `Colors.jl` color assigned is converted to one.
+- Every widget's box has two lines around it, so that it stands out on any
+  background, light or dark: `halo` outside, and `border` inside it. The
+  inner line is wider, and `focus`, when the widget has keyboard focus or
+  something can be dropped on it, or `border_hover` under the mouse. Keep
+  `halo` far from the other three, one dark and the others light, and
+  `text` far from `accent`, which is behind text on a held button or a
+  chosen option.
 """
 Base.@kwdef mutable struct Style
     font_size::Float64 = 14
     padding::Float64 = 6
     scrollbar_width::Float64 = 10
+    button_radius::Float64 = 4
     line_spacing::Float64 = 1.2
     panel::RGBA{N0f8} = RGBA{N0f8}(0.11, 0.12, 0.15, 0.94)
     widget::RGBA{N0f8} = RGBA{N0f8}(0.22, 0.24, 0.29, 1)
     hover::RGBA{N0f8} = RGBA{N0f8}(0.29, 0.32, 0.39, 1)
-    accent::RGBA{N0f8} = RGBA{N0f8}(0.20, 0.44, 0.82, 1)
-    accent_hover::RGBA{N0f8} = RGBA{N0f8}(0.29, 0.53, 0.90, 1)
+    accent::RGBA{N0f8} = RGBA{N0f8}(0.18, 0.40, 0.74, 1)
+    accent_hover::RGBA{N0f8} = RGBA{N0f8}(0.19, 0.42, 0.77, 1)
     selection::RGBA{N0f8} = RGBA{N0f8}(0.20, 0.44, 0.82, 0.55)
     field::RGBA{N0f8} = RGBA{N0f8}(0.06, 0.07, 0.09, 1)
-    border::RGBA{N0f8} = RGBA{N0f8}(0.36, 0.39, 0.46, 1)
+    border::RGBA{N0f8} = RGBA{N0f8}(0.53, 0.56, 0.63, 1)
+    border_hover::RGBA{N0f8} = RGBA{N0f8}(0.84, 0.87, 0.93, 1)
+    focus::RGBA{N0f8} = RGBA{N0f8}(0.36, 0.60, 0.98, 1)
+    halo::RGBA{N0f8} = RGBA{N0f8}(0.02, 0.02, 0.03, 1)
     text::RGBA{N0f8} = RGBA{N0f8}(0.93, 0.94, 0.96, 1)
     dim_text::RGBA{N0f8} = RGBA{N0f8}(0.62, 0.65, 0.71, 1)
     disabled::RGBA{N0f8} = RGBA{N0f8}(0.33, 0.36, 0.43, 1)

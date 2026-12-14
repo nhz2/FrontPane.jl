@@ -142,7 +142,7 @@ function text_field!(window::Window, id::ID, rect::Rect, text::String; name::Str
     # Something that would go in is being dragged over it: outlined as with
     # focus, which a drop gives it.
     _draw_box!(window, field, style.field; focused = focused || target.hovering,
-               outline = hovered ? style.hover : style.border)
+               hovered)
     _draw_line!(window, inner, result, focused; editable = enabled, color = enabled ? style.text : style.dim_text)
     return WidgetResult(result, edit_done, in_edit)
 end

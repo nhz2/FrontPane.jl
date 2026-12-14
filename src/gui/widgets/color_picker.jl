@@ -77,26 +77,46 @@ end
 const _CHECKS = (RGBA{Float32}(0.8, 0.8, 0.8, 1), RGBA{Float32}(0.55, 0.55, 0.55, 1))
 const _CHECKERED = 0.675f0
 
-function _draw_checkers!(window::Window, rect::PixelRect)
-    draw_rect!(window, rect, _CHECKS[1])
+# The squares are counted from `origin`, so that they stay where they are when
+# `rect` changes around them. With corners rounded to `radius`, they stay out
+# of the corners, whose curve they would cover.
+function _draw_checkers!(window::Window, rect::PixelRect; radius::Real = 0,
+                         origin::Tuple{Float64,Float64} = (rect.x, rect.y))
+    draw_rect!(window, rect, _CHECKS[1]; radius)
     cell = max(2.0, round(_px(window, 5)))
     shape = empty!(window.gui.shape)
-    for i in 0:ceil(Int, rect.width / cell) - 1, j in 0:ceil(Int, rect.height / cell) - 1
+    ox, oy = origin
+    right, bottom = rect.x + rect.width, rect.y + rect.height
+    for i in floor(Int, (rect.x - ox) / cell):ceil(Int, (right - ox) / cell) - 1,
+        j in floor(Int, (rect.y - oy) / cell):ceil(Int, (bottom - oy) / cell) - 1
         isodd(i + j) || continue
-        x0, y0 = rect.x + i * cell, rect.y + j * cell
-        x1, y1 = min(x0 + cell, rect.x + rect.width), min(y0 + cell, rect.y + rect.height)
+        x0, y0 = max(ox + i * cell, rect.x), max(oy + j * cell, rect.y)
+        x1, y1 = min(ox + (i + 1) * cell, right), min(oy + (j + 1) * cell, bottom)
+        (x1 > x0 && y1 > y0) || continue
         a, b = Vertex(x0, y0, 0, 0, _CHECKS[2]), Vertex(x1, y0, 0, 0, _CHECKS[2])
         c, d = Vertex(x1, y1, 0, 0, _CHECKS[2]), Vertex(x0, y1, 0, 0, _CHECKS[2])
         push!(shape, a, b, c, a, c, d)
     end
-    isempty(shape) || draw_tri!(window, shape)
+    isempty(shape) && return
+    if radius > 0
+        # Everything but the corners: the rectangle less its sides, then less its top and bottom.
+        for clip in (inset(rect, radius, 0), inset(rect, 0, radius))
+            push_clip!(window, clip)
+            draw_tri!(window, shape)
+            pop_clip!(window)
+        end
+    else
+        draw_tri!(window, shape)
+    end
     return
 end
 
-# `color` filling `rect`, over a checkerboard if it is not opaque.
-function _draw_color!(window::Window, rect::PixelRect, color::RGBA{N0f8})
-    color.alpha < 1 && _draw_checkers!(window, rect)
-    draw_rect!(window, rect, color)
+# `color` filling `rect`, over a checkerboard from `origin` if it is not
+# opaque, with corners rounded to `radius`.
+function _draw_color!(window::Window, rect::PixelRect, color::RGBA{N0f8}; radius::Real = 0,
+                      origin::Tuple{Float64,Float64} = (rect.x, rect.y))
+    color.alpha < 1 && _draw_checkers!(window, rect; radius, origin)
+    draw_rect!(window, rect, color; radius)
     return
 end
 
@@ -114,7 +134,8 @@ _text_on(color::RGBA{N0f8}) =
 
 # The color halfway between `color` and `other`, with the alpha of `color`.
 _halfway(color::RGBA{N0f8}, other::RGBA{N0f8}) =
-    _rgba8(RGBA{Float32}((color.r + other.r) / 2, (color.g + other.g) / 2, (color.b + other.b) / 2, color.alpha))
+    _rgba8(RGBA{Float32}((Float32(color.r) + Float32(other.r)) / 2, (Float32(color.g) + Float32(other.g)) / 2,
+                         (Float32(color.b) + Float32(other.b)) / 2, color.alpha))
 
 # How far the arrow keys `plus` and `minus` moved the part `id` in its
 # keyboard input of this frame: one step per press, and per repeat while
@@ -211,13 +232,18 @@ function color_picker!(window::Window, id::ID, rect::Rect, color::Colorant; name
         was_open = hovered = held = focused = open = false
     end
 
-    _draw_box!(window, rect, held || hovered || open ? style.hover : style.widget; focused,
-               outline = style.border)
-    edge = max(2.0, _px(window, 3))
+    # Its outline lights up under the mouse and while it is open, as a checkbox's does.
+    lit = held || hovered || open
+    radius = _button_radius(window)
+    _draw_box!(window, rect, style.widget; focused, hovered = lit, radius)
+    # The color fills the box, inside its outline.
+    edge = _box_edge(window, focused, lit)
     # Not enabled, the color is shown halfway to the color of the box, grayed out.
     shown = enabled ? current : _halfway(current, style.widget)
     filled = inset(rect, edge)
-    _draw_color!(window, filled, shown)
+    # Its checkerboard is counted from the box's corner, so that it stays put
+    # as the outline widens over it.
+    _draw_color!(window, filled, shown; radius = max(0, radius - edge), origin = (rect.x, rect.y))
     code = _hex(current, alpha)
     if shown.alpha < 1
         # The checkerboard would make the code hard to read: it is on a
@@ -320,14 +346,13 @@ function _color_popup!(window::Window, id::ID, anchor::PixelRect, current::RGBA{
         # Nor does it take what is dragged from other programs.
         drop_target!(window, _PICKER_COVER, Rect(0, 0, 1, 1))
 
-        # A soft shadow, the border, and the panel.
+        # A soft shadow, and the panel in its box.
         for i in 1:4
             spread = _px(window, i)
             draw_rect!(window, PixelRect(x - spread, y - spread + _px(window, 3), width + 2spread, height + 2spread),
                        RGBA{Float32}(0, 0, 0, 0.07))
         end
-        draw_rect!(window, panel, style.border)
-        draw_rect!(window, inset(panel, max(1.0, _px(window, 1))), background)
+        _draw_box!(window, panel, background)
     end
     try
         # The ring: the hue is the angle around the middle, red to the right

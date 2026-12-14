@@ -43,13 +43,8 @@ function checkbox!(window::Window, id::ID, rect::Rect, label::String, checked::B
     fill = checked ? (!enabled ? style.disabled : held || hovered ? style.accent_hover : style.accent) :
            held || hovered ? style.hover : style.widget
     text = enabled ? style.text : style.dim_text
-    # Two calls rather than `outline = checked ? nothing : style.border`, whose
-    # keywords would have a type the compiler could not tell ahead of time.
-    if checked
-        _draw_box!(window, box, fill; focused)
-    else
-        _draw_box!(window, box, fill; focused, outline = style.border)
-    end
+    # Its outline lights up under the mouse too, which shows on any fill.
+    _draw_box!(window, box, fill; focused, hovered = held || hovered)
     if checked && side >= 1
         mark = _check_mark(gui.atlas, Int(side))
         shape = empty!(gui.shape)
