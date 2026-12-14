@@ -224,9 +224,9 @@ end
 # ---------------------------------------------------------------------------
 # Color glyphs, from the 'COLR' table: version 0, which makes a glyph of
 # layers, each a glyph of its own in one of the colors of the 'CPAL' table.
-# (Version 1 keeps such layers too, and adds gradients, transforms and more,
-# which are not read.) The layers are blended when the glyph is rendered (see
-# `_render_layers!`).
+# The layers are blended when the glyph is rendered (see `_blend_layers!`).
+# Version 1 keeps such layers too, and adds glyphs that are graphs of paints,
+# with gradients, transforms and more (see colr.jl), which come first.
 
 # The palette index that stands for the color of the text.
 const TEXT_COLOR = 0xffff
@@ -306,6 +306,22 @@ function _color_layers(tables::Dict{String,SfntTable}, boxes::Vector{NTuple{4,In
     end
 end
 
+# Make the glyphs of `paint_boxes`, those of 'COLR' version 1 (see colr.jl),
+# color glyphs in `color`, with those boxes in `boxes`. They are drawn as
+# version 1 has them, and not as `layers`, of version 0, has them. Returns
+# `color`, made if it was empty.
+function _add_paint_glyphs!(color::Vector{Bool}, boxes::Vector{NTuple{4,Int32}}, layers::Dict{UInt32,Vector{ColorLayer}},
+                            paint_boxes::Dict{UInt32,NTuple{4,Int32}})
+    isempty(paint_boxes) && return color
+    isempty(color) && (color = fill(false, length(boxes)))
+    for (glyph, box) in paint_boxes
+        color[glyph + 1] = true
+        boxes[glyph + 1] = box
+        delete!(layers, glyph)
+    end
+    return color
+end
+
 # ---------------------------------------------------------------------------
 # The face: everything layout needs from the file.
 
@@ -366,7 +382,9 @@ function FontFace(data::Vector{UInt8}, index::Int)
     gpos_kerning, glyph_classes, mark_classes, mark_sets, lookups, script_lookups = _read_positioning(tables, Int(glyph_count))
     outlines = GlyphOutlines(data, tables, Int(glyph_count))
     boxes = _outline_boxes(outlines)
+    paints, paint_boxes = _color_paints(tables, boxes, units_per_em)
     color_glyphs, color_layers = _color_layers(tables, boxes)
+    color_glyphs = _add_paint_glyphs!(color_glyphs, boxes, color_layers, paint_boxes)
     bitmaps = _read_color_bitmaps(tables, Int(glyph_count))
     color_glyphs = _add_bitmap_glyphs!(color_glyphs, boxes, bitmaps, units_per_em)
     ligatures = _read_ligatures(tables, Int(glyph_count), color_glyphs)
@@ -374,6 +392,6 @@ function FontFace(data::Vector{UInt8}, index::Int)
     mark_lookups = _mark_lookups(glyph_classes, mark_classes, mark_sets, lookups, script_lookups)
     return FontFace(data, Int32(index), _face_id(data, index), family, style, units_per_em,
                     ascender, descender, line_gap, glyph_count, charmap, _low_glyphs(charmap), advances, outlines, boxes,
-                    color_glyphs, color_layers, bitmaps, ligatures, kerning, gpos_kerning, glyph_classes, mark_classes, mark_sets, lookups, script_lookups,
+                    color_glyphs, color_layers, paints, bitmaps, ligatures, kerning, gpos_kerning, glyph_classes, mark_classes, mark_sets, lookups, script_lookups,
                     kern_lookups, mark_lookups)
 end

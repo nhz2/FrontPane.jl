@@ -13,11 +13,43 @@
 # each row of pixels, of which the first `width` are the row's pixels and
 # the rest room for lines that end on its right edge.
 
-# Add the line from (x0, y0) to (x1, y1) to `cells`. Points outside the
-# bitmap are moved onto its edge; the outline of a glyph is inside its box,
-# and only rounding could put a point outside.
+# Add the line from (x0, y0) to (x1, y1) to `cells`. What of it is above or
+# below the bitmap adds nothing, nor does what is right of it; what is left
+# of it adds as much as if it were on the left edge. The outline of a glyph
+# is inside its box, but a glyph that a clip box cuts (see colr.jl) is not.
 function _add_line!(cells::Vector{Float32}, stride::Int, width::Int, height::Int,
                     x0::Float32, y0::Float32, x1::Float32, y1::Float32)
+    w, h = Float32(width), Float32(height)
+    if 0.0f0 <= min(x0, x1) && max(x0, x1) <= w && 0.0f0 <= min(y0, y1) && max(y0, y1) <= h
+        _add_line_inside!(cells, stride, width, height, x0, y0, x1, y1)
+        return
+    end
+    y0 == y1 && return
+    # The part from `low` to `high` along it is between the top and the
+    # bottom, and is cut where it crosses the left and right edges.
+    dx, dy = x1 - x0, y1 - y0
+    low, high = minmax(-y0 / dy, (h - y0) / dy)
+    low, high = max(low, 0.0f0), min(high, 1.0f0)
+    low < high || return
+    left, right = dx == 0 ? (low, low) : minmax(clamp(-x0 / dx, low, high), clamp((w - x0) / dx, low, high))
+    for (from, to) in ((low, left), (left, right), (right, high))
+        from < to || continue
+        middle = x0 + dx * (from + to) / 2
+        middle > w && continue
+        ya, yb = y0 + dy * from, y0 + dy * to
+        if middle < 0
+            _add_line_inside!(cells, stride, width, height, 0.0f0, ya, 0.0f0, yb)
+        else
+            _add_line_inside!(cells, stride, width, height, x0 + dx * from, ya, x0 + dx * to, yb)
+        end
+    end
+    return
+end
+
+# The same, for a line inside the bitmap; a point a little outside, by
+# rounding, is moved onto its edge.
+function _add_line_inside!(cells::Vector{Float32}, stride::Int, width::Int, height::Int,
+                           x0::Float32, y0::Float32, x1::Float32, y1::Float32)
     w, h = Float32(width), Float32(height)
     x0, x1 = clamp(x0, 0.0f0, w), clamp(x1, 0.0f0, w)
     y0, y1 = clamp(y0, 0.0f0, h), clamp(y1, 0.0f0, h)
