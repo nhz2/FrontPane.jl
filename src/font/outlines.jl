@@ -723,7 +723,7 @@ end
 # and where the pen is.
 function _cff_flex!(o::Outline, p::CffPath, stack::CffStack, x::Int32, y::Int32,
                     read::NTuple{12,Bool}, conditional_last::Bool)
-    v = FlexValues(x, y)
+    v = _flex_values(x, y)
     i = 1
     horizontal = !read[10]
     top = horizontal ? 9 : 10
@@ -758,7 +758,7 @@ end
 
 # The 14 numbers of a flex: where it starts, and the six points after.
 const FlexValues = NTuple{14,Int32}
-FlexValues(x::Int32, y::Int32) = (x, y, ntuple(_ -> Int32(0), Val(12))...)
+_flex_values(x::Int32, y::Int32)::FlexValues = (x, y, ntuple(_ -> Int32(0), Val(12))...)
 setindex(v::FlexValues, value::Int32, i::Int) = Base.setindex(v, value, i)
 
 const HFLEX = (true, false, true, true, true, false, true, false, true, false, true, false)

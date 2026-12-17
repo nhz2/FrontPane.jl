@@ -357,6 +357,9 @@ for N in (1, 2)
     @eval _vk_put_pointer!(b, ::Type, ::Val{$N}, ::Int, ::Nothing) = nothing
     @eval _vk_put_pointer!(b, ::Type, ::Val{$N}, at::Int, p::Ptr) = (_vk_store!(b, at, p); nothing)
 end
+# The same for data with no type, which takes any value besides.
+_vk_put_pointer!(b, ::Type{Cvoid}, ::Val{1}, ::Int, ::Nothing) = nothing
+_vk_put_pointer!(b, ::Type{Cvoid}, ::Val{1}, at::Int, p::Ptr) = (_vk_store!(b, at, p); nothing)
 
 # A C string.
 function _vk_put_pointer!(b, ::Type{Cchar}, ::Val{1}, at::Int, s::AbstractString)
@@ -387,8 +390,8 @@ function _vk_put_pointer!(b, ::Type{Cchar}, ::Val{2}, at::Int,
     return n
 end
 
-# Data with no type: the bytes of any array or value of plain data.
-function _vk_put_pointer!(b, ::Type{Cvoid}, ::Val{1}, at::Int, data::Union{AbstractArray,Base.RefValue})
+# Data with no type: the bytes of any array, tuple or value of plain data.
+function _vk_put_pointer!(b, ::Type{Cvoid}, ::Val{1}, at::Int, data::Union{AbstractArray,Tuple,Base.RefValue})
     T = eltype(data)
     isbitstype(T) || throw(ArgumentError("cannot lay out `$T`s for C"))
     n = length(data)
@@ -572,10 +575,11 @@ end
 
 Base.cconvert(::Type{Ptr{H}}, c::VkChain{H}) where {H} = _vk_cconvert(c)
 Base.cconvert(::Type{Ptr{Cvoid}}, c::VkChain) = _vk_cconvert(c)
-Base.cconvert(::Type{Ptr{H}}, chains::Union{AbstractVector{VkChain{H}},Tuple{Vararg{VkChain{H}}}}) where {H} =
+Base.cconvert(::Type{Ptr{H}}, chains::Union{AbstractVector{VkChain{H}},Tuple{Vararg{VkChain{H}}}}) where {H<:VkStructure} =
     _vk_cconvert(_vk_join(H, chains))
-# More precise than Base's method for any `Array`.
-Base.cconvert(::Type{Ptr{H}}, chains::Vector{VkChain{H}}) where {H} = _vk_cconvert(_vk_join(H, chains))
+# More precise than Base's methods for any `Array` and any `Memory`.
+Base.cconvert(::Type{Ptr{H}}, chains::Union{Vector{VkChain{H}},GenericMemory{<:Any,VkChain{H}}}) where {H<:VkStructure} =
+    _vk_cconvert(_vk_join(H, chains))
 
 function Base.unsafe_convert(::Type{P}, c::_VkConvertedChain) where {P<:Ptr}
     data = c.data
