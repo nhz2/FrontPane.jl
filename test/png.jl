@@ -20,7 +20,7 @@ function crc32(data)
     return ~crc
 end
 
-be32(bytes) = Int(bytes[1]) << 24 | Int(bytes[2]) << 16 | Int(bytes[3]) << 8 | Int(bytes[4])
+read_be32(bytes) = Int(bytes[1]) << 24 | Int(bytes[2]) << 16 | Int(bytes[3]) << 8 | Int(bytes[4])
 
 # The chunks of a PNG file, as tag => body, each checked against its CRC.
 function png_chunks(png::Vector{UInt8})
@@ -28,8 +28,8 @@ function png_chunks(png::Vector{UInt8})
     chunks = Pair{String,Vector{UInt8}}[]
     at = 8
     while at < length(png)
-        n = be32(png[at + 1:at + 4])
-        @test be32(png[at + 9 + n:at + 12 + n]) == crc32(png[at + 5:at + 8 + n])
+        n = read_be32(png[at + 1:at + 4])
+        @test read_be32(png[at + 9 + n:at + 12 + n]) == crc32(png[at + 5:at + 8 + n])
         push!(chunks, String(png[at + 5:at + 8]) => png[at + 9:at + 8 + n])
         at += 12 + n
     end
@@ -71,7 +71,7 @@ end
         @test first.(chunks) == ["IHDR", "sRGB", "gAMA", "IDAT", "IEND"]
         @test chunks[2] == ("sRGB" => [0x00]) && chunks[3] == ("gAMA" => [0x00, 0x00, 0xb1, 0x8f])
         header = chunks[1].second
-        @test (be32(header[1:4]), be32(header[5:8])) == (size(image, 2), size(image, 1))
+        @test (read_be32(header[1:4]), read_be32(header[5:8])) == (size(image, 2), size(image, 1))
         @test (header[10], header[9], header[11:13]) == (color_type, 8, [0x00, 0x00, 0x00])
         @test decode(png) == (rgba_bytes(image), size(image, 2), size(image, 1))
         @test FrontPane._encode_png(image) == png               # the same image, the same bytes
