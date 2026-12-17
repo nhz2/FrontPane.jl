@@ -1,5 +1,5 @@
 using FrontPane
-using Aqua
+using Aqua: Aqua
 using Artifacts: artifact_hash, artifact_path, artifact_exists
 using Downloads: download
 using Pkg.Artifacts: create_artifact, download_artifact
