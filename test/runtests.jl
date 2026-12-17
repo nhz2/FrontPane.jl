@@ -1,4 +1,5 @@
 using FrontPane
+using Aqua
 using Artifacts: artifact_hash, artifact_path, artifact_exists
 using Downloads: download
 using Pkg.Artifacts: create_artifact, download_artifact
@@ -41,6 +42,9 @@ include("helpers.jl")
 logger = CountingLogger(current_logger(), String[])
 with_logger(logger) do
     @testset "FrontPane" begin
+        @testset "Aqua" begin
+            Aqua.test_all(FrontPane)
+        end
         include("namespaced_enum.jl")
         include("events.jl")
         include("vkchain.jl")
