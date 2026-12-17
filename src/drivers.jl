@@ -8,9 +8,9 @@
 # Lavapipe comes from the Lavapipe_headless_jll package, whose build links
 # against no window-system libraries. That package loads it, and the libraries
 # it links against, when FrontPane is loaded; it is not called until it is
-# needed. KosmicKrisp is an artifact of this package (see Artifacts.toml): the
-# archive that the KosmicKrisp_jll package is built from, used here without
-# that package.
+# needed. KosmicKrisp comes from the KosmicKrisp_jll package, which only
+# finds it: it is loaded here, when it is needed, since it does not load on a
+# macOS older than 26.
 #
 # No Vulkan loader comes with FrontPane. Where one of these drivers is all an
 # instance needs, it is called directly, without a loader: its own
@@ -28,22 +28,24 @@
 # over the system's loader without a loader's help: see layers.jl.
 
 using Lavapipe_headless_jll: Lavapipe_headless_jll
+# KosmicKrisp_jll has a build for Apple silicon Macs only; elsewhere it is not
+# loaded at all.
+@static if Sys.isapple() && Sys.ARCH === :aarch64
+    using KosmicKrisp_jll: KosmicKrisp_jll
+end
 # The libraries KosmicKrisp and the validation layer link against have to be
 # loaded before they are.
 using Zlib_jll: Zlib_jll
 using CompilerSupportLibraries_jll: CompilerSupportLibraries_jll
 
-# Which artifacts are for this kind of machine is worked out when the package
-# is precompiled; where they are is looked up when they are needed, since that
-# differs from one machine to the next.
-const KOSMICKRISP_ARTIFACT, VALIDATION_LAYER_ARTIFACT =
+# Which artifact of the validation layer is for this kind of machine is worked
+# out when the package is precompiled; where it is is looked up when it is
+# needed, since that differs from one machine to the next.
+const VALIDATION_LAYER_ARTIFACT =
     let toml = joinpath(dirname(@__DIR__), "Artifacts.toml")
         include_dependency(toml)
-        (Sys.isapple() ? Artifacts.artifact_hash("KosmicKrisp", toml) : nothing,
-         Artifacts.artifact_hash("Vulkan_ValidationLayers", toml))
+        Artifacts.artifact_hash("Vulkan_ValidationLayers", toml)
     end
-
-const KOSMICKRISP_LIBRARY = joinpath("lib", "libvulkan_kosmickrisp.dylib")
 
 const DRIVER_LOCK = ReentrantLock()
 # The entry point of each driver once it is loaded: `vk_icdGetInstanceProcAddr`.
@@ -66,16 +68,19 @@ function __init__()
     return
 end
 
-# Load a driver from its artifact and return its entry point; a null pointer
-# if this machine has no build of it, it is not installed, or it does not load
-# here (KosmicKrisp on a macOS older than 26).
-function _load_driver(artifact::Union{Nothing,Base.SHA1}, library::String)
-    artifact === nothing && return C_NULL
-    path = joinpath(Artifacts.artifact_path(artifact), library)
-    isfile(path) || return C_NULL
-    handle = Libdl.dlopen(path, Libdl.RTLD_LAZY | Libdl.RTLD_DEEPBIND; throw_error = false)
-    handle === nothing && return C_NULL
-    return something(Libdl.dlsym(handle, :vk_icdGetInstanceProcAddr; throw_error = false), C_NULL)
+# Load KosmicKrisp and return its entry point; a null pointer if this machine
+# has no build of it (anything but an Apple silicon Mac), or it does not load
+# here (a macOS older than 26).
+function _load_kosmickrisp()
+    @static if Sys.isapple() && Sys.ARCH === :aarch64
+        KosmicKrisp_jll.is_available() || return C_NULL
+        handle = Libdl.dlopen(KosmicKrisp_jll.libvulkan_kosmickrisp_path,
+                              Libdl.RTLD_LAZY | Libdl.RTLD_DEEPBIND; throw_error = false)
+        handle === nothing && return C_NULL
+        return something(Libdl.dlsym(handle, :vk_icdGetInstanceProcAddr; throw_error = false), C_NULL)
+    else
+        return C_NULL
+    end
 end
 
 function _lavapipe_entry()
@@ -97,7 +102,7 @@ function _kosmickrisp_entry()
     @lock DRIVER_LOCK begin
         if KOSMICKRISP_ENTRY[] == C_NULL
             @static isdefined(Zlib_jll, :eager_mode) && Zlib_jll.eager_mode()
-            entry = _load_driver(KOSMICKRISP_ARTIFACT, KOSMICKRISP_LIBRARY)
+            entry = _load_kosmickrisp()
             KOSMICKRISP_ENTRY[] = entry == C_NULL ? C_NULL : _negotiate(entry)
         end
         return KOSMICKRISP_ENTRY[]

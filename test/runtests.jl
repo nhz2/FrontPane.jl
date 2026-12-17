@@ -43,7 +43,8 @@ logger = CountingLogger(current_logger(), String[])
 with_logger(logger) do
     @testset "FrontPane" begin
         @testset "Aqua" begin
-            Aqua.test_all(FrontPane)
+            # KosmicKrisp_jll is only loaded on Apple silicon Macs.
+            Aqua.test_all(FrontPane; stale_deps = (; ignore = [:KosmicKrisp_jll]))
         end
         include("namespaced_enum.jl")
         include("events.jl")

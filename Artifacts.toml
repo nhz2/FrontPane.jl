@@ -28,20 +28,6 @@ git-tree-sha1 = "cc37117d9c7d0a0a58a7fb995e7c8907f9b121dd"
     sha256 = "45d366f702f8c13160c0f9467a56885b4692a17a328c3e784d83cd26fcf870b4"
     url = "https://github.com/JuliaBinaryWrappers/Vulkan_Headers_jll.jl/releases/download/Vulkan_Headers-v1.4.321+0/Vulkan_Headers.v1.4.321.any.tar.gz"
 
-# KosmicKrisp, Mesa's Vulkan driver for Apple GPUs, built by
-# vulkan-artifacts/make.jl
-# on commit f44f7ad40a07565d1694b4ee22b7a32c6ba8f10b
-# It is built for Apple silicon only, and needs
-# macOS 26 or later.
-[[KosmicKrisp]]
-arch = "aarch64"
-git-tree-sha1 = "bf74b60aab4199a5a42134b5dc0730ae6f9e1e0f"
-os = "macos"
-
-    [[KosmicKrisp.download]]
-    sha256 = "2e62620e97d11188da97c5aea8d6bbfd3264ee2fa5c66778cb13656e3d8467db"
-    url = "https://github.com/nhz2/FrontPane.jl/releases/download/artifacts/KosmicKrisp-26.3.1-0-aarch64-apple-darwin.tar.gz"
-
 # The Vulkan validation layer (VK_LAYER_KHRONOS_validation) of the Khronos
 # Group, which `validation = true` runs a window under, one archive per kind
 # of machine, built by vulkan-artifacts/make.jl
