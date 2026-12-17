@@ -37,3 +37,7 @@ agent-logs/
 # The font archives that font-artifacts/make.jl writes; its Manifest is kept.
 font-artifacts/build/
 !font-artifacts/Manifest.toml
+
+# What vulkan-artifacts/make.jl builds, and BinaryBuilder's work; its Manifest is kept.
+vulkan-artifacts/build/
+!vulkan-artifacts/Manifest.toml
