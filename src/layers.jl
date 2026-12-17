@@ -1,13 +1,13 @@
 # The Vulkan validation layer, without a Vulkan loader to put it there.
 #
 # `validation = true` runs a window under VK_LAYER_KHRONOS_validation, the
-# validation layer of the Khronos Group. It comes with FrontPane, as an
-# artifact (see Artifacts.toml), so that nothing has to be installed for it:
-# no Vulkan SDK, no package of the system, no Vulkan loader. That matters most
-# where nothing can be installed, or nobody knows to: a test run on a fresh
-# machine, or whoever is writing Vulkan code for the first time, for whom the
-# layer's messages are the only sign of a call that is wrong and fails
-# silently.
+# validation layer of the Khronos Group. It comes with FrontPane, from the
+# Vulkan_ValidationLayers_jll package, so that nothing has to be installed
+# for it: no Vulkan SDK, no package of the system, no Vulkan loader. That
+# matters most where nothing can be installed, or nobody knows to: a test run
+# on a fresh machine, or whoever is writing Vulkan code for the first time,
+# for whom the layer's messages are the only sign of a call that is wrong and
+# fails silently.
 #
 # A layer sits between the application and the driver. Putting it there is
 # the work of a Vulkan loader, and a loader only finds layers in the folders
@@ -24,10 +24,11 @@
 # of the Khronos Group), and has a version that the two agree on first. This
 # follows it:
 #
-# - Loading: the library is opened by its path in the artifact, and asked for
-#   version 2 of the interface (`vkNegotiateLoaderLayerInterfaceVersion`)
-#   before anything else. Its manifest, the JSON file a loader finds a layer
-#   by, is not read: what it says is asked of the layer itself.
+# - Loading: the library is the one Vulkan_ValidationLayers_jll opens when it
+#   is loaded. It is asked for version 2 of the interface
+#   (`vkNegotiateLoaderLayerInterfaceVersion`) before anything else. Its
+#   manifest, the JSON file a loader finds a layer by, is not read: what it
+#   says is asked of the layer itself.
 # - The top is what FrontPane calls. With `vkCreateInstance` and
 #   `vkCreateDevice` it hands the layer the chain of structures a loader hands
 #   it: where the functions under it are found (VK_LAYER_LINK_INFO), and what
@@ -56,9 +57,9 @@
 # reasons above. What is relied on instead is the interface between loader
 # and layer, which has to stay compatible, and the layer is of a version
 # chosen here. If the part of a loader that is played here falls short of what
-# a newer layer asks, the tests show it when the artifact is changed
-# (FRONTPANE_TEST_VALIDATION=true runs all of them under the layer), not a
-# user's machine.
+# a newer layer asks, the tests show it when the compat bound of
+# Vulkan_ValidationLayers_jll is raised (FRONTPANE_TEST_VALIDATION=true runs
+# all of them under the layer), not a user's machine.
 #
 # The bottom also stands in for a graphics device that has no more than every
 # window has. The layer checks a call against what the device says it can do,
@@ -85,10 +86,6 @@
 #   there because of `validation = true`.
 
 const VALIDATION_LAYER_NAME = "VK_LAYER_KHRONOS_validation"
-const VALIDATION_LAYER_LIBRARY =
-    Sys.iswindows() ? joinpath("bin", "VkLayer_khronos_validation.dll") :
-    Sys.isapple() ? joinpath("lib", "libVkLayer_khronos_validation.dylib") :
-    joinpath("lib", "libVkLayer_khronos_validation.so")
 
 # --- vk_layer.h: what a loader and a layer say to each other.
 
@@ -207,17 +204,12 @@ end
 _validation_layer_problem() = @lock DRIVER_LOCK VALIDATION_LAYER_PROBLEM[]
 
 function _load_validation_layer()
-    VALIDATION_LAYER_ARTIFACT === nothing &&
+    Vulkan_ValidationLayers_jll.is_available() ||
         return C_NULL, "there is no build of it for this kind of machine"
-    path = joinpath(Artifacts.artifact_path(VALIDATION_LAYER_ARTIFACT), VALIDATION_LAYER_LIBRARY)
-    isfile(path) || return C_NULL, "its artifact is not installed (" * path * ")"
-    # The layer is written in C++, and uses the C++ library that comes with Julia.
-    @static isdefined(CompilerSupportLibraries_jll, :eager_mode) &&
-        CompilerSupportLibraries_jll.eager_mode()
-    handle = Libdl.dlopen(path, Libdl.RTLD_LAZY | Libdl.RTLD_DEEPBIND; throw_error = false)
-    handle === nothing &&
-        return C_NULL, "its library could not be loaded (`Libdl.dlopen(\"" * path * "\")` says why)"
-    negotiate = Libdl.dlsym(handle, :vkNegotiateLoaderLayerInterfaceVersion; throw_error = false)
+    # Vulkan_ValidationLayers_jll opened the library, and the C++ library it
+    # uses, when it was loaded.
+    negotiate = Libdl.dlsym(Vulkan_ValidationLayers_jll.libVkLayer_khronos_validation_handle,
+                            :vkNegotiateLoaderLayerInterfaceVersion; throw_error = false)
     negotiate === nothing && return C_NULL, "it has no `vkNegotiateLoaderLayerInterfaceVersion`"
     # The first call a loader makes to a layer: the newest version of the
     # interface the loader speaks goes in, the one both speak comes out, and

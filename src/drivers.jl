@@ -33,19 +33,10 @@ using Lavapipe_headless_jll: Lavapipe_headless_jll
 @static if Sys.isapple() && Sys.ARCH === :aarch64
     using KosmicKrisp_jll: KosmicKrisp_jll
 end
-# The libraries KosmicKrisp and the validation layer link against have to be
-# loaded before they are.
+# The library KosmicKrisp links against has to be loaded before it is.
 using Zlib_jll: Zlib_jll
-using CompilerSupportLibraries_jll: CompilerSupportLibraries_jll
-
-# Which artifact of the validation layer is for this kind of machine is worked
-# out when the package is precompiled; where it is is looked up when it is
-# needed, since that differs from one machine to the next.
-const VALIDATION_LAYER_ARTIFACT =
-    let toml = joinpath(dirname(@__DIR__), "Artifacts.toml")
-        include_dependency(toml)
-        Artifacts.artifact_hash("Vulkan_ValidationLayers", toml)
-    end
+# The validation layer: see layers.jl.
+using Vulkan_ValidationLayers_jll: Vulkan_ValidationLayers_jll
 
 const DRIVER_LOCK = ReentrantLock()
 # The entry point of each driver once it is loaded: `vk_icdGetInstanceProcAddr`.
