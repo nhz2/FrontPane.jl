@@ -981,7 +981,7 @@ memory is reached as `ccall` reaches it, with `Base.cconvert(Ptr{T}, data)`.
 
 This is the way to hand Julia's data to mapped memory: it keeps `data` alive
 while it is copied, as `ccall` would. [`write_buffer!`](@ref) does it for a
-[`GPUBuffer`](@ref).
+[`CPUBuffer`](@ref).
 """
 function copy_to_mapped!(mapped::Ptr, data::AbstractArray{T}; offset::Integer = 0) where {T}
     isbitstype(T) || throw(ArgumentError("only arrays of plain data can be copied to C's memory, not of `$T`"))

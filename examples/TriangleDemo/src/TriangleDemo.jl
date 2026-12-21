@@ -96,9 +96,10 @@ function step!(app::App)
     # The interface is complete. Record the frame: the triangles, and the interface over them.
     commands = begin_commands!(window)
     commands === nothing && return false    # dropped: the window is hidden, or was just resized
+    write_scene!(commands, app.scene; state.color)      # copied to the GPU, before any pass
     begin_pass!(commands)                   # the window's render pass, cleared to the background
     draw_scene(app.scene, window, commands.command_buffer, state.angle, state.distance,
-               state.yaw, state.pitch; state.color)
+               state.yaw, state.pitch)
     draw_gui!(commands)
     submit_commands!(commands)              # ends the pass; to the GPU and the display, and waits for them
     return true

@@ -14,8 +14,13 @@ custom Vulkan 3D scene with a 2D user interface drawn on top of it.
   `end_drawing!` in an application that records Vulkan commands of its own:
   a 3D scene under the interface, or any render passes it likes.
 - [`GPUBuffer`](@ref), [`GPUPipeline`](@ref) and [`draw_pipeline!`](@ref)
-  draw that scene. Its textures, each a [`GPUTexture`](@ref) (made from
-  colors or numbers, such as `Float16`s, or drawn to) or an image view of
+  draw that scene; data gets to and from a buffer through a
+  [`CPUBuffer`](@ref), which [`write_buffer!`](@ref), [`read_buffer!`](@ref)
+  and [`read_buffer`](@ref) copy into and out of on the CPU, and
+  [`copy_buffer!`](@ref) copies to and from in a frame ([`fill_buffer!`](@ref)
+  fills a buffer there). Its textures, each a
+  [`GPUTexture`](@ref) (made from colors or numbers, such as `Float16`s, or
+  drawn to) or an image view of
   your own in a [`TextureSlot`](@ref), are found by shaders by their index
   in one array, and the samplers that say how to look them up
   ([`SAMPLER_LINEAR`](@ref) and the rest, and yours in a
@@ -61,9 +66,9 @@ export open_window, WindowSettings, begin_drawing!, end_drawing!, Commands, begi
        get_clipboard_paths, set_clipboard_paths!,
        Cursor, Cursors, Gui,
        Window, Event, EventTag, EventTags, Button, Buttons, ButtonSet, Vertex, Rect, PixelRect,
-       GPUBuffer, GPUPipeline, GPUTexture, TextureSlot, SamplerSlot,
+       GPUBuffer, CPUBuffer, GPUPipeline, GPUTexture, TextureSlot, SamplerSlot,
        SAMPLER_NEAREST, SAMPLER_LINEAR, SAMPLER_ANISOTROPIC, SAMPLER_NEAREST_REPEAT, SAMPLER_LINEAR_REPEAT,
-       SAMPLER_ANISOTROPIC_REPEAT, SAMPLER_SHADOW, write_buffer!, write_texture!, is_srgb, draw_pipeline!, @glsl_file, compile_glsl, GLSLError,
+       SAMPLER_ANISOTROPIC_REPEAT, SAMPLER_SHADOW, write_buffer!, read_buffer!, read_buffer, copy_buffer!, fill_buffer!, write_texture!, is_srgb, draw_pipeline!, @glsl_file, compile_glsl, GLSLError,
        Font, JULIAMONO, DEJAVU_SANS, font_metrics, draw_text!, measure_text, measure_ink, clear_atlas!, draw_rect!,
        ID, Style, WidgetResult, label!, button!, checkbox!, slider!, choice!, text_field!, selectable_label!,
        TextArea, set_text!, append_text!, text_area!, selectable_text!, text_area_height,

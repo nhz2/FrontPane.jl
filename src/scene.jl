@@ -9,14 +9,36 @@
 # the shader with the draw call, and the shader reads what it wants from it.
 # Anything these do not cover is done with Vulkan's C API directly, on the
 # handles that the objects and the window expose.
+#
+# Data gets to and from the GPU as in any Vulkan program: the CPU reads and
+# writes memory that it sees (a `CPUBuffer`), and the GPU copies between
+# that and its own memory (a `GPUBuffer`) with copy commands recorded in a
+# frame (`copy_buffer!`).
 
 """
-    GPUBuffer(window, data::Array) -> GPUBuffer
     GPUBuffer(window, bytes::Integer) -> GPUBuffer
+    GPUBuffer(window, data::AbstractArray) -> GPUBuffer
 
-Memory on the GPU that shaders can read: a copy of `data`, or `bytes` bytes
-whose contents are not defined yet. Replace the contents with
-`write_buffer!(buffer, data)`.
+A buffer in the GPU's own memory, which shaders read and write: `bytes` bytes
+whose contents are not defined yet, or a copy of `data`.
+
+The CPU does not see this memory. Data gets into it and out of it as copies
+made by the GPU, recorded in a frame with [`copy_buffer!`](@ref), from and to
+a [`CPUBuffer`](@ref), which the CPU does see:
+
+- to give shaders data, write it into a `CPUBuffer` with [`write_buffer!`](@ref),
+  and copy that into the `GPUBuffer` with `copy_buffer!` before the commands
+  that use it;
+- to get back what a shader wrote, copy the `GPUBuffer` into a `CPUBuffer`
+  with `copy_buffer!`, and read that with [`read_buffer!`](@ref) once
+  [`submit_commands!`](@ref) has returned.
+
+`GPUBuffer(window, data)` makes the buffer and copies `data` into it
+straight away, through staging memory of its own: it submits that copy to the
+GPU by itself, apart from any frame, and returns once the GPU has made it.
+That is for data a buffer starts out with; data that changes goes the way
+above, in the frames that use it. A buffer can be made at any time, also
+while a frame is being recorded.
 
 A shader gets at the memory through its address, `buffer.address`, which is
 passed along with a draw call ([`draw_pipeline!`](@ref)). In GLSL the address
@@ -45,68 +67,347 @@ numbers, so a `vec3` is an `NTuple{3,Float32}` and nothing has to be padded.
 - `address::UInt64`: where shaders see the memory.
 - `size::Int`: in bytes.
 - `handle::VkBuffer`: for use with Vulkan's C API. The buffer can also be used
-  as a vertex, index, uniform or storage buffer.
+  as a vertex, index, uniform or storage buffer, and be copied to and from.
 
 The buffer is destroyed by `close(buffer)`, or with its window.
 """
 function GPUBuffer(window::Window, bytes::Integer)
-    window.open || throw(ArgumentError("the window is closed"))
-    bytes > 0 || throw(ArgumentError("a buffer needs a size of at least one byte"))
-    g = window.graphics
-    device = g.device
     usage = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
             VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
-            VK_BUFFER_USAGE_INDEX_BUFFER_BIT
-    info = @vkstruct VkBufferCreateInfo(size = bytes, usage = usage, sharingMode = VK_SHARING_MODE_EXCLUSIVE)
-    handle = @vkout VkBuffer vkCreateBuffer(g, device, info, C_NULL)
-    memory = VkDeviceMemory(C_NULL)
-    try
-        requirements = @vkout VkMemoryRequirements vkGetBufferMemoryRequirements(g, device, handle)
-        # Memory that the CPU can write to directly. It stays mapped.
-        kind = _memory_type(g, g.physical_device, requirements.memoryTypeBits,
-                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
-        info = @vkstruct VkMemoryAllocateInfo(allocationSize = requirements.size, memoryTypeIndex = kind,
-            pNext = @vkstruct(VkMemoryAllocateFlagsInfo(flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT)))
-        memory = @vkout VkDeviceMemory vkAllocateMemory(g, device, info, C_NULL)
-        @vkcheck vkBindBufferMemory(g, device, handle, memory, 0)
-        pointer = @vkout Ptr{Cvoid} vkMapMemory(g, device, memory, 0, bytes, 0)
-        address = vkGetBufferDeviceAddress(g, device, @vkstruct(VkBufferDeviceAddressInfo(buffer = handle)))
-        buffer = GPUBuffer(handle, memory, pointer, Int(bytes), UInt64(address), device, g.vk::VulkanFunctions, g.buffers, true)
-        push!(g.buffers, buffer)
-        return buffer
-    catch
-        vkDestroyBuffer(g, device, handle, C_NULL)
-        vkFreeMemory(g, device, memory, C_NULL)
-        rethrow()
+            VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+            VK_BUFFER_USAGE_TRANSFER_DST_BIT
+    return _make_buffer(window, bytes, usage) do g, requirements
+        kind = _memory_type(g, g.physical_device, requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+        flags = @vkstruct VkMemoryAllocateFlagsInfo(flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT)
+        return kind, flags
     end
 end
 
 function GPUBuffer(window::Window, data::AbstractArray{T}) where {T}
-    isbitstype(T) || throw(ArgumentError("only plain data can be copied to the GPU, not $T"))
+    _check_plain(T)
     buffer = GPUBuffer(window, length(data) * sizeof(T))
-    write_buffer!(buffer, data)
+    try
+        _upload!(buffer, data)
+    catch
+        close(buffer)
+        rethrow()
+    end
     return buffer
 end
 
 """
-    write_buffer!(buffer::GPUBuffer, data::AbstractArray{T}) -> buffer
+    CPUBuffer(window, bytes::Integer) -> CPUBuffer
+    CPUBuffer(window, data::AbstractArray) -> CPUBuffer
 
-Copy `data`, an array of plain data, to the start of the buffer. It can be
-called every frame, between frames: when [`submit_commands!`](@ref) returns,
-the GPU has finished with what was there.
+A buffer that the CPU reads and writes, `bytes` bytes whose contents are not
+defined yet, or a copy of `data`: in the computer's main memory, which stays
+mapped at `buffer.pointer` for as long as the buffer lives. It is where data
+for a [`GPUBuffer`](@ref) is put, and where data from one is copied back to,
+by the copies of [`copy_buffer!`](@ref), which the GPU makes.
+[`write_buffer!`](@ref) and [`read_buffer!`](@ref) copy into it and out of it
+on the CPU, as does anything that writes to or reads from `buffer.pointer`.
+Shaders do not use it.
 
-`data`'s elements must be laid out in memory as those of an `Array{T}` of
+The GPU uses the memory only while [`submit_commands!`](@ref) runs, which
+returns once the GPU has finished the frame. At any other time the CPU may
+read and write it, also while the frame is recorded, as the frame's commands
+do not run until it is submitted. So a copy recorded in a frame copies what is
+in the buffer when the frame is submitted, not when the copy is recorded, and
+one `CPUBuffer` can be written and copied from every frame.
+
+Where the GPU has it, the memory is cached by the CPU, so that reading it is
+as fast as reading any other memory.
+
+Code of your own that writes to `buffer.pointer` with non-temporal stores,
+which are not ordered as other writes are, must end them with a fence
+(`sfence` on x86) before the frame is submitted, as Vulkan asks. A `memcpy`
+that uses them, as `write_buffer!` may for large copies, does so itself.
+
+# Fields
+- `pointer::Ptr{Cvoid}`: where the CPU sees the memory.
+- `size::Int`: in bytes.
+- `handle::VkBuffer`: for use with Vulkan's C API. The buffer can be copied to
+  and from.
+
+The buffer is destroyed by `close(buffer)`, or with its window.
+"""
+function CPUBuffer(window::Window, bytes::Integer)
+    usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
+    return _make_buffer(window, bytes, usage) do g, requirements
+        # Coherent, so that nothing has to be flushed; cached if it can be.
+        coherent = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+        kind = something(
+            _find_memory_type(g, g.physical_device, requirements.memoryTypeBits,
+                              coherent | VK_MEMORY_PROPERTY_HOST_CACHED_BIT),
+            _memory_type(g, g.physical_device, requirements.memoryTypeBits, coherent))
+        return kind, nothing
+    end
+end
+
+function CPUBuffer(window::Window, data::AbstractArray{T}) where {T}
+    _check_plain(T)
+    buffer = CPUBuffer(window, length(data) * sizeof(T))
+    _copy_to_mapped!(buffer.pointer, data)
+    return buffer
+end
+
+# A buffer of `bytes` bytes for `usage`, in the memory type that
+# `memory(graphics, requirements)` gives, with what goes in the `pNext` of its
+# allocation.
+function _make_buffer(memory::F, window::Window, bytes::Integer, usage) where {F}
+    window.open || throw(ArgumentError("the window is closed"))
+    bytes > 0 || throw(ArgumentError("a buffer needs a size of at least one byte"))
+    g = window.graphics
+    device = g.device
+    info = @vkstruct VkBufferCreateInfo(size = bytes, usage = usage, sharingMode = VK_SHARING_MODE_EXCLUSIVE)
+    handle = @vkout VkBuffer vkCreateBuffer(g, device, info, C_NULL)
+    allocation = VkDeviceMemory(C_NULL)
+    try
+        requirements = @vkout VkMemoryRequirements vkGetBufferMemoryRequirements(g, device, handle)
+        kind, next = memory(g, requirements)
+        info = next === nothing ?
+            @vkstruct(VkMemoryAllocateInfo(allocationSize = requirements.size, memoryTypeIndex = kind)) :
+            @vkstruct(VkMemoryAllocateInfo(allocationSize = requirements.size, memoryTypeIndex = kind, pNext = next))
+        allocation = @vkout VkDeviceMemory vkAllocateMemory(g, device, info, C_NULL)
+        @vkcheck vkBindBufferMemory(g, device, handle, allocation, 0)
+        vk = g.vk::VulkanFunctions
+        if next === nothing
+            pointer = @vkout Ptr{Cvoid} vkMapMemory(g, device, allocation, 0, bytes, 0)
+            buffer = CPUBuffer(handle, allocation, pointer, Int(bytes), device, vk, g.cpu_buffers, g, true)
+            push!(g.cpu_buffers, buffer)
+        else
+            address = vkGetBufferDeviceAddress(g, device, @vkstruct(VkBufferDeviceAddressInfo(buffer = handle)))
+            buffer = GPUBuffer(handle, allocation, Int(bytes), UInt64(address), device, vk, g.buffers, g, true)
+            push!(g.buffers, buffer)
+        end
+        return buffer
+    catch
+        vkDestroyBuffer(g, device, handle, C_NULL)
+        vkFreeMemory(g, device, allocation, C_NULL)
+        rethrow()
+    end
+end
+
+# Copy `data` into the whole of a new `buffer`, by a copy of the GPU's of its
+# own, and wait for it.
+function _upload!(buffer::GPUBuffer, data::AbstractArray)
+    bytes = buffer.size
+    g = buffer.graphics::Graphics
+    staging = HostBuffer(g, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
+    try
+        _copy_to_mapped!(staging.pointer, data)
+        _run_commands(g) do cmd
+            vkCmdCopyBuffer(g, cmd, staging.buffer, buffer.handle, 1, Ref(VkBufferCopy(0, 0, bytes)))
+            _memory_barrier!(g, cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                             VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT)
+        end
+    finally
+        _destroy(g, staging)
+    end
+    return
+end
+
+"""
+    write_buffer!(buffer::CPUBuffer, data::AbstractArray; offset = 0) -> buffer
+
+Copy `data`, an array of plain data, into the buffer, `offset` bytes from its
+start, leaving the rest of the buffer as it was. To copy part of an array,
+pass a view of it, such as `view(data, 5:8)`.
+
+This is a copy on the CPU, done when it returns. For a frame to give the data
+to shaders, it copies it on to a [`GPUBuffer`](@ref) with
+[`copy_buffer!`](@ref).
+
+`data`'s elements must be laid out in memory as those of an `Array` of
 the same size are: one after another, in column-major order, as in an
 `Array`, a `Memory`, or a contiguous view or reinterpretation of one. Its
 memory is reached as `ccall` reaches it, with `Base.cconvert(Ptr{T}, data)`.
 """
-function write_buffer!(buffer::GPUBuffer, data::AbstractArray{T}) where {T}
-    isbitstype(T) || throw(ArgumentError("only plain data can be copied to the GPU, not $T"))
-    buffer.open || throw(ArgumentError("the buffer is closed"))
+function write_buffer!(buffer::CPUBuffer, data::AbstractArray{T}; offset::Integer = 0) where {T}
+    _check_plain(T)
     bytes = length(data) * sizeof(T)
-    bytes <= buffer.size || throw(ArgumentError("$bytes bytes do not fit in a buffer of $(buffer.size)"))
-    _copy_to_mapped!(buffer.pointer, data)
+    _check_range(buffer, offset, bytes)
+    bytes == 0 || _copy_to_mapped!(buffer.pointer + offset, data)
     return buffer
+end
+
+"""
+    read_buffer!(data::AbstractArray, buffer::CPUBuffer; offset = 0) -> data
+
+Copy `length(data)` elements' worth of bytes from the buffer, starting
+`offset` bytes from its start, into `data`, an array of plain data. To fill
+part of an array, pass a view of it.
+
+This is a copy on the CPU, done when it returns. What a frame copied into the
+buffer, with [`copy_buffer!`](@ref), is there once
+[`submit_commands!`](@ref) has returned.
+
+`data` must be laid out as [`write_buffer!`](@ref) describes.
+"""
+function read_buffer!(data::AbstractArray{T}, buffer::CPUBuffer; offset::Integer = 0) where {T}
+    _check_plain(T)
+    bytes = length(data) * sizeof(T)
+    _check_range(buffer, offset, bytes)
+    bytes == 0 && return data
+    return _copy_from_c!(data, buffer.pointer + offset)
+end
+
+"""
+    read_buffer(buffer::CPUBuffer, T = UInt8; offset = 0, count) -> Vector{T}
+
+Copy `count` elements of type `T` from the buffer, starting `offset` bytes
+from its start, into a new vector, as [`read_buffer!`](@ref) does: by default
+as many as fit between `offset` and the end of the buffer, so
+`read_buffer(buffer, Float32)` is the whole buffer as `Float32`s.
+"""
+function read_buffer(buffer::CPUBuffer, ::Type{T} = UInt8; offset::Integer = 0,
+                     count::Union{Nothing,Integer} = nothing) where {T}
+    _check_plain(T)
+    sizeof(T) > 0 || throw(ArgumentError("`$T` takes no bytes, so there is nothing to read"))
+    count = something(count, max(buffer.size - offset, 0) ÷ sizeof(T))
+    count >= 0 || throw(ArgumentError("cannot read $count elements"))
+    return read_buffer!(Vector{T}(undef, count), buffer; offset)
+end
+
+"""
+    copy_buffer!(commands::Commands, dst, src;
+                 dst_offset = 0, src_offset = 0, bytes = src.size - src_offset) -> dst
+
+Record a copy of `bytes` bytes from `src`, starting `src_offset` bytes from
+its start, to `dst`, starting `dst_offset` bytes from its start, as a command
+of the frame. Each is a [`GPUBuffer`](@ref) or a [`CPUBuffer`](@ref) of the
+frame's window; by default the copy is of the rest of `src`, from
+`src_offset` on.
+
+The GPU makes the copy when it runs the frame, in [`submit_commands!`](@ref):
+what the frame's commands before it do with `dst`, they do with what was
+there, and those after it see the copy. It is recorded outside render passes,
+as Vulkan copies are: between [`begin_commands!`](@ref) and the first
+[`begin_pass!`](@ref), or after an [`end_pass!`](@ref). Within one buffer, the
+two ranges may not overlap.
+
+To give shaders new data each frame, keep a `CPUBuffer` beside the
+`GPUBuffer`, write the data into it, and copy it on before the render pass:
+
+```julia
+vertices = GPUBuffer(window, sizeof(data))      # once
+staging = CPUBuffer(window, sizeof(data))
+
+write_buffer!(staging, data)                    # each frame
+commands = begin_commands!(window)
+if commands !== nothing
+    copy_buffer!(commands, vertices, staging)
+    begin_pass!(commands)
+    draw_pipeline!(commands.command_buffer, pipeline, Constants(transform, vertices.address);
+                   vertices = length(data))
+    draw_gui!(commands)
+    submit_commands!(commands)
+end
+```
+
+To read what a shader wrote, copy it into a `CPUBuffer` after the commands
+that wrote it, and read that once the frame is over:
+
+```julia
+copy_buffer!(commands, readback, results)
+submit_commands!(commands)
+read_buffer(readback, Float32)
+```
+"""
+function copy_buffer!(commands::Commands, dst::Union{GPUBuffer,CPUBuffer}, src::Union{GPUBuffer,CPUBuffer};
+                      dst_offset::Integer = 0, src_offset::Integer = 0,
+                      bytes::Union{Nothing,Integer} = nothing)
+    _check_transfer(commands, dst, src)
+    if bytes === nothing
+        _check_range(src, src_offset, 0, "the source")
+        bytes = src.size - src_offset
+    end
+    bytes >= 0 || throw(ArgumentError("cannot copy $bytes bytes"))
+    _check_range(src, src_offset, bytes, "the source")
+    _check_range(dst, dst_offset, bytes, "the destination")
+    dst === src && bytes > 0 && src_offset < dst_offset + bytes && dst_offset < src_offset + bytes &&
+        throw(ArgumentError("the ranges copied from and to overlap"))
+    bytes == 0 && return dst            # Vulkan copies at least a byte
+    g = commands.window.graphics
+    cmd = commands.command_buffer
+    _before_transfer!(g, cmd)
+    vkCmdCopyBuffer(g, cmd, src.handle, dst.handle, 1, Ref(VkBufferCopy(src_offset, dst_offset, bytes)))
+    _after_transfer!(g, cmd)
+    return dst
+end
+
+"""
+    fill_buffer!(commands::Commands, dst, value::UInt32; offset = 0, bytes = dst.size - offset) -> dst
+
+Record a command of the frame that fills `bytes` bytes of `dst`, a
+[`GPUBuffer`](@ref) or a [`CPUBuffer`](@ref), from `offset` bytes from its
+start, with `value` over and over. `fill_buffer!(commands, counters, UInt32(0))`
+zeroes a buffer; for another type of 4 bytes, reinterpret it:
+`fill_buffer!(commands, depths, reinterpret(UInt32, 1.0f0))` sets every
+`Float32` of one to 1.
+
+Vulkan fills whole 4-byte words, so `offset` and `bytes` must be multiples
+of 4. Like [`copy_buffer!`](@ref), the fill comes after the frame's commands
+before it and before those after it, and is recorded outside render passes.
+"""
+function fill_buffer!(commands::Commands, dst::Union{GPUBuffer,CPUBuffer}, value::UInt32;
+                      offset::Integer = 0, bytes::Union{Nothing,Integer} = nothing)
+    _check_transfer(commands, dst)
+    if bytes === nothing
+        _check_range(dst, offset, 0, "the buffer")
+        bytes = dst.size - offset
+    end
+    bytes >= 0 || throw(ArgumentError("cannot fill $bytes bytes"))
+    _check_range(dst, offset, bytes, "the buffer")
+    offset % 4 == 0 && bytes % 4 == 0 || throw(ArgumentError(
+        "Vulkan fills whole 4-byte words, so the offset, $offset, and the bytes, $bytes, must be multiples of 4"))
+    bytes == 0 && return dst
+    g = commands.window.graphics
+    cmd = commands.command_buffer
+    _before_transfer!(g, cmd)
+    vkCmdFillBuffer(g, cmd, dst.handle, offset, bytes, value)
+    _after_transfer!(g, cmd)
+    return dst
+end
+
+# What Vulkan asks of a copy or fill recorded with `commands`, so that a
+# mistake is an error here rather than undefined behavior.
+function _check_transfer(commands::Commands, buffers::Union{GPUBuffer,CPUBuffer}...)
+    _check_frame(commands)
+    window = commands.window
+    for buffer in buffers
+        buffer.open || throw(ArgumentError("the buffer is closed"))
+        buffer.graphics === window.graphics || throw(ArgumentError("the buffer belongs to another window"))
+    end
+    window.in_pass && throw(ArgumentError(
+        "a render pass is in progress, and copies and fills are recorded outside them; end it with `end_pass!` first"))
+    return
+end
+
+# Around a copy or fill: after what the commands before it do with the
+# buffers, so that what they wrote is what is copied and what they read is
+# read before it is written over; and before what the commands after it do.
+_before_transfer!(g, cmd) =
+    _memory_barrier!(g, cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+                     VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT)
+_after_transfer!(g, cmd) =
+    _memory_barrier!(g, cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT)
+
+_check_plain(::Type{T}) where {T} =
+    isbitstype(T) || throw(ArgumentError("only plain data can be copied to and from the GPU, not $T"))
+
+# `what` names the buffer in the message.
+function _check_range(buffer::Union{GPUBuffer,CPUBuffer}, offset::Integer, bytes::Integer,
+                      what::String = "the buffer")
+    buffer.open || throw(ArgumentError("$what is closed"))
+    offset >= 0 || throw(ArgumentError("the offset into $what, $offset, is negative"))
+    offset <= buffer.size || throw(ArgumentError(
+        "the offset into $what, $offset, is past its end, at $(buffer.size) bytes"))
+    offset + bytes <= buffer.size || throw(ArgumentError(
+        "$bytes bytes from an offset of $offset do not fit in $what, of $(buffer.size) bytes"))
+    return
 end
 
 """
@@ -614,13 +915,14 @@ function SamplerSlot(window::Window, sampler::VkSampler)
     return slot
 end
 
-Base.isopen(buffer::GPUBuffer) = buffer.open
+Base.isopen(buffer::Union{GPUBuffer,CPUBuffer}) = buffer.open
 Base.isopen(pipeline::GPUPipeline) = pipeline.open
 Base.isopen(texture::GPUTexture) = texture.open
 Base.isopen(slot::Union{TextureSlot,SamplerSlot}) = slot.open
 
 """
     close(buffer::GPUBuffer)
+    close(buffer::CPUBuffer)
     close(pipeline::GPUPipeline)
     close(texture::GPUTexture)
     close(slot::TextureSlot)
@@ -630,7 +932,7 @@ Destroy it, or for a slot, give its index back. Closing the window does this
 for whatever is left, so it is only needed for what an application replaces
 while it runs.
 """
-function Base.close(buffer::GPUBuffer)
+function Base.close(buffer::Union{GPUBuffer,CPUBuffer})
     buffer.open || return nothing
     filter!(other -> other !== buffer, buffer.siblings)
     return _destroy(buffer)
