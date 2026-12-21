@@ -111,8 +111,6 @@ mutable struct Window
 
     # Vulkan objects that live as long as the window.
     const graphics::Graphics
-    const frames::Vector{FrameSlot}               # the same vector as `graphics.frames`
-    frame_index::Int                              # the slot the next frame will use
     const max_texture_size::Int
 
     # Vulkan objects that are replaced as needed.
@@ -690,7 +688,7 @@ function _open_window(title::String, width::Int, height::Int, maximized::Bool, i
             graphics.instance, physical_device, device, queue, family,
             color_format, depth_format,
             inbox, handle, true,
-            graphics, graphics.frames, 1, Int(properties.limits.maxImageDimension2D),
+            graphics, Int(properties.limits.maxImageDimension2D),
             nothing, nothing, nothing,
             true,
             false, Vertex[], Batch[], FrameImage[], UInt8[], Tuple{Int,Int}[], (0, 0),
@@ -746,7 +744,7 @@ device. Closing a window twice is fine.
 
 Vulkan objects that the application created from `window.device` must be
 destroyed before this, while the device still exists. `close` first waits for
-the GPU to finish the frames that are pending.
+the GPU to finish what it is doing.
 """
 function Base.close(window::Window)
     window.open || return nothing
@@ -755,6 +753,7 @@ function Base.close(window::Window)
     _close_system_dialog!(window)
     window.open = false
     window.drawing = false
+    window.pending = 0          # a frame being recorded is over
     @lock OPEN_WINDOWS_LOCK delete!(OPEN_WINDOWS, window)
     _retire_inbox!(window.inbox)
     graphics = window.graphics
@@ -1972,7 +1971,7 @@ end
 Base.show(io::IO, commands::Commands) = print(io, "Commands(", commands.width, "×", commands.height, ")")
 
 _check_frame(commands::Commands) = commands.window.pending == commands.serial || throw(ArgumentError(
-    "this frame is over: it was ended, or another was started with `begin_drawing!`"))
+    "this frame is over: it was ended, another was started with `begin_drawing!`, or the window was closed"))
 
 # What every frame ends with, drawn or dropped.
 function _frame_over!(window::Window)
@@ -2107,7 +2106,7 @@ function begin_commands!(window::Window)
     window.pass_target = window.pass_depth = nothing
     window.graphics.pass_known = false
     window.pending = window.frame_serial += 1
-    return Commands(window, window.frames[window.frame_index].command_buffer,
+    return Commands(window, window.graphics.frame_commands,
                  target.color_images[index + 1], target.color_views[index + 1],
                  target.width, target.height, target.depth_image, target.depth_view,
                  index, window.pending)
@@ -2341,7 +2340,7 @@ function draw_gui!(commands::Commands; color_format::VkFormat = _pass_color(comm
     window = commands.window
     _check_pass(window.graphics, color_format, depth_format, samples, true)
     pipeline = _gui_pipeline!(window.graphics, color_format, depth_format, stencil_format, samples)
-    _record_gui!(window, window.frames[window.frame_index], pipeline)
+    _record_gui!(window, pipeline)
     return nothing
 end
 
@@ -2359,7 +2358,7 @@ began and that is still in progress is ended first. `commands.image` must be
 in the layout it had when the frame began.
 
 When this returns the GPU has finished the frame, so the buffers it read can
-be filled again for the next one and nothing has to be kept per pending frame.
+be filled again for the next one.
 Like `end_drawing!`, it yields to other tasks once.
 """
 function submit_commands!(commands::Commands)
