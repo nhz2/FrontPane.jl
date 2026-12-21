@@ -163,24 +163,36 @@ mutable struct HostBuffer
     const size::Int
 end
 
+# `Graphics` holds the buffers, pipelines and textures, and they need it, so one of
+# the types has to be named before it exists.
+abstract type AbstractGraphics end
+
 # What an application makes for a scene of its own; see scene.jl. They are
 # defined here because the window keeps a list of them, to destroy what is
 # left of them when it closes.
 mutable struct GPUBuffer
     const handle::VkBuffer
-    const memory::VkDeviceMemory
-    const pointer::Ptr{Cvoid}           # where the CPU sees the memory
+    const memory::VkDeviceMemory        # the GPU's own
     const size::Int                     # in bytes
     const address::UInt64               # where shaders see it
     const device::VkDevice
     const vk::VulkanFunctions           # of its window
     const siblings::Vector{GPUBuffer}   # the list of its window
+    const graphics::AbstractGraphics    # its window's
     open::Bool
 end
 
-# `Graphics` holds the pipelines and the textures, and they need it, so one of
-# the types has to be named before it exists.
-abstract type AbstractGraphics end
+mutable struct CPUBuffer
+    const handle::VkBuffer
+    const memory::VkDeviceMemory        # memory the CPU sees, which stays mapped
+    const pointer::Ptr{Cvoid}           # where the CPU sees it
+    const size::Int                     # in bytes
+    const device::VkDevice
+    const vk::VulkanFunctions           # of its window
+    const siblings::Vector{CPUBuffer}   # the list of its window
+    const graphics::AbstractGraphics    # its window's
+    open::Bool
+end
 
 mutable struct GPUPipeline
     const handle::VkPipeline
@@ -297,6 +309,7 @@ Base.@kwdef mutable struct Graphics <: AbstractGraphics
     gui_pipelines::Dict{Tuple{VkFormat,VkFormat,VkFormat,VkSampleCountFlagBits},VkPipeline} =
         Dict{Tuple{VkFormat,VkFormat,VkFormat,VkSampleCountFlagBits},VkPipeline}()
     buffers::Vector{GPUBuffer} = GPUBuffer[]
+    cpu_buffers::Vector{CPUBuffer} = CPUBuffer[]
     pipelines::Vector{GPUPipeline} = GPUPipeline[]
     # The formats of the render pass in progress, where `begin_pass!` began
     # it for the window or for a texture and so knows them (`pass_known`):
@@ -337,6 +350,13 @@ end
 _flags(flags::Integer) = UInt32(flags)
 
 function _memory_type(vk, physical_device::VkPhysicalDevice, type_bits::Integer, flags)
+    kind = _find_memory_type(vk, physical_device, type_bits, flags)
+    kind === nothing && error("the graphics device has no suitable memory type")
+    return kind
+end
+
+# Or `nothing`, if there is none.
+function _find_memory_type(vk, physical_device::VkPhysicalDevice, type_bits::Integer, flags)
     wanted = _flags(flags)
     properties = @vkout VkPhysicalDeviceMemoryProperties vkGetPhysicalDeviceMemoryProperties(vk, physical_device)
     for i in 1:Int(properties.memoryTypeCount)
@@ -344,7 +364,7 @@ function _memory_type(vk, physical_device::VkPhysicalDevice, type_bits::Integer,
             return i - 1
         end
     end
-    error("the graphics device has no suitable memory type")
+    return nothing
 end
 
 """
@@ -390,7 +410,7 @@ function HostBuffer(g::Graphics, size::Integer, usage)
     end
 end
 
-function _destroy(buffer::GPUBuffer)
+function _destroy(buffer::Union{GPUBuffer,CPUBuffer})
     buffer.open || return nothing
     buffer.open = false
     vkDestroyBuffer(buffer.vk, buffer.device, buffer.handle, C_NULL)
@@ -1369,11 +1389,13 @@ function _release!(g::Graphics)
         vkDeviceWaitIdle(g, device)
         # What the application made for its scene and did not close itself.
         foreach(_destroy, g.buffers)
+        foreach(_destroy, g.cpu_buffers)
         foreach(_destroy, g.pipelines)
         foreach(_destroy, g.textures)
         foreach(_destroy, g.texture_slots)
         foreach(_destroy, g.sampler_slots)
         empty!(g.buffers)
+        empty!(g.cpu_buffers)
         empty!(g.pipelines)
         empty!(g.textures)
         empty!(g.texture_slots)
@@ -1573,6 +1595,14 @@ function _transition!(vk, cmd::VkCommandBuffer, image::VkImage, from_access, to_
         srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         image = image, subresourceRange = VkImageSubresourceRange(aspect, level, levels, 0, 1))
     vkCmdPipelineBarrier(vk, cmd, from_stage, to_stage, 0, 0, C_NULL, 0, C_NULL, 1, barrier)
+    return
+end
+
+# Make what `from_access` did at `from_stage`, in the commands before this
+# one, visible to what `to_access` does at `to_stage` in the commands after it.
+function _memory_barrier!(vk, cmd::VkCommandBuffer, from_stage, from_access, to_stage, to_access)
+    barrier = @vkstruct VkMemoryBarrier(srcAccessMask = from_access, dstAccessMask = to_access)
+    vkCmdPipelineBarrier(vk, cmd, from_stage, to_stage, 0, 1, barrier, 0, C_NULL, 0, C_NULL)
     return
 end
 
@@ -1923,6 +1953,10 @@ function _end_frame!(w, image_index::Int)
                                      1, barrier, 0, C_NULL, 0, C_NULL)
             end
         end
+        # Whatever the frame wrote, the CPU sees once it is done: in a
+        # `CPUBuffer` that a copy of the frame went to, for one.
+        _memory_barrier!(w, cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+                         VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT)
         @vkcheck vkEndCommandBuffer(w, cmd)
         if onscreen
             _submit(w, slot, slot.image_available, target.render_finished[image_index + 1])

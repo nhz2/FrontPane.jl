@@ -1148,6 +1148,7 @@ end
     picture = GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; depth = false)
     other = GPUPipeline(window, PICTURE_VERTEX, PICTURE_FRAGMENT; depth = false, blend = true)
     by_address, in_set = GPUBuffer(window, 16), GPUBuffer(window, 16)
+    back = CPUBuffer(window, 32)
 
     compute_pipeline(code, layout) = begin
         shader = @vkout VkShaderModule vkCreateShaderModule(window, device,
@@ -1191,6 +1192,8 @@ end
     vkCmdBindDescriptorSets(commands, cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 1, 1, Ref(set), 0, C_NULL)
     vkCmdPushConstants(commands, cmd, layout, VK_SHADER_STAGE_ALL, 0, 4, Ref(numbers.index))
     vkCmdDispatch(commands, cmd, 1, 1, 1)
+    copy_buffer!(commands, back, by_address)
+    copy_buffer!(commands, back, in_set; dst_offset = 16)
     # Then the window's pass: a pipeline, the interface over its right half,
     # and another pipeline over the interface, blending nothing in.
     begin_pass!(commands)
@@ -1199,8 +1202,8 @@ end
     clear = GPUTexture(window, fill(RGBA{N0f8}(0, 0, 0, 0), 1, 1); mipmaps = false)   # made in the frame
     draw_pipeline!(cmd, other, PictureConstants(clear.index, 0, 1); vertices = 3)
     submit_commands!(commands)
-    @test FrontPane.copy_from_mapped!(zeros(Float32, 4), by_address.pointer) == [2, 0, 0, 1]
-    @test FrontPane.copy_from_mapped!(zeros(Float32, 4), in_set.pointer) == [3, 0, 0, 1]
+    # What the shaders wrote, copied back.
+    @test read_buffer(back, Float32) == [2, 0, 0, 1, 3, 0, 0, 1]
     shot = screenshot(window)
     @test all(==(red), shot[:, 1:10]) && all(==(blue), shot[:, 11:20])
 
@@ -1512,9 +1515,16 @@ end
     @test buffer.address != 0 && buffer.size == 3 * sizeof(SceneVertex)
     @test !isnull(buffer.handle) && !isnull(pipeline.handle) && !isnull(pipeline.layout)
     @test isopen(buffer) && isopen(pipeline)
-    function frame(draws)
+    staging = CPUBuffer(window, buffer.size)
+    # With `copy`, a buffer => vertices, those vertices are copied into the
+    # buffer first.
+    function frame(draws; copy = nothing)
         begin_drawing!(window)
         recording = begin_commands!(window)
+        if copy !== nothing
+            write_buffer!(staging, copy.second)
+            copy_buffer!(recording, copy.first, staging)
+        end
         begin_pass!(recording)
         draws(recording.command_buffer)
         draw_gui!(recording)
@@ -1526,10 +1536,8 @@ end
     @test all(==(RGBA{N0f8}(0, 1, 0, 1)), frame(c -> draw(c, pipeline, buffer, 0.5)))
 
     # New contents for the same buffer.
-    @test write_buffer!(buffer, covering(red)) === buffer
-    @test all(==(RGBA{N0f8}(1, 0, 0, 1)), frame(c -> draw(c, pipeline, buffer, 0.5)))
-    @test_throws ArgumentError write_buffer!(buffer, vcat(covering(red), covering(red)))
-    @test_throws ArgumentError write_buffer!(buffer, Any[1, 2])
+    @test all(==(RGBA{N0f8}(1, 0, 0, 1)), frame(c -> draw(c, pipeline, buffer, 0.5); copy = buffer => covering(red)))
+    @test all(==(RGBA{N0f8}(1, 0, 0, 1)), frame(c -> draw(c, pipeline, buffer, 0.5)))      # and they stay
 
     # With depth, what is nearer stays; without it, what is drawn last does.
     farther = GPUBuffer(window, covering(blue))
@@ -1543,9 +1551,8 @@ end
 
     # Blending lays a half transparent color over the background.
     blended = GPUPipeline(window, SCENE_VERTEX, SCENE_FRAGMENT; blend = true)
-    write_buffer!(farther, covering((0, 0, 0.5, 0.5)))
     window.background = RGBA(1, 0, 0, 1)
-    image = frame(c -> draw(c, blended, farther, 0.5))
+    image = frame(c -> draw(c, blended, farther, 0.5); copy = farther => covering((0, 0, 0.5, 0.5)))
     @test all(pixel -> pixel.r > 0.6 && pixel.b > 0.6 && pixel.g == 0, image)
 
     # The 2D drawing still goes on top.
@@ -1568,18 +1575,235 @@ end
     close(farther)
     close(farther)
     @test !isopen(farther)
-    @test_throws ArgumentError write_buffer!(farther, covering(red))
+    @test_throws ArgumentError frame(c -> nothing; copy = farther => covering(red))
     close(flat)
     @test_throws ArgumentError frame(c -> draw(c, flat, buffer, 0.5))
     @test_throws ArgumentError GPUBuffer(window, 0)
     @test_throws ArgumentError GPUPipeline(window, UInt8[1, 2, 3], collect(reinterpret(UInt8, SCENE_FRAGMENT)))
 
-    # The window destroys what is left: `buffer`, `pipeline` and `blended`.
+    # The window destroys what is left: `buffer`, `staging`, `pipeline` and `blended`.
     close(window)
-    @test !isopen(buffer) && !isopen(pipeline) && !isopen(blended)
+    @test !isopen(buffer) && !isopen(staging) && !isopen(pipeline) && !isopen(blended)
     close(buffer)
+    close(staging)
+    @test_throws ArgumentError CPUBuffer(window, 16)
     @test_throws ArgumentError GPUBuffer(window, 16)
     @test_throws ArgumentError GPUPipeline(window, SCENE_VERTEX, SCENE_FRAGMENT)
+end
+
+@testset "buffer copies" begin
+    # Under the validation layer, which would remark on a copy that is not
+    # in step with the GPU.
+    window = open_window(; headless = true, software = !GPU, size = (20, 10), validation = true)
+
+    # On the CPU, to and from memory it sees.
+    buffer = CPUBuffer(window, 32)
+    @test buffer.size == 32 && buffer.pointer != C_NULL && !isnull(buffer.handle) && isopen(buffer)
+    numbers = Float32.(1:8)
+    @test write_buffer!(buffer, numbers) === buffer
+    @test read_buffer(buffer, Float32) == numbers
+    @test read_buffer(buffer) == reinterpret(UInt8, numbers)
+    @test read_buffer!(zeros(Float32, 8), buffer) == numbers
+    @test FrontPane.copy_from_mapped!(zeros(Float32, 8), buffer.pointer) == numbers
+    # Part of it, `offset` bytes in: the rest is left as it was.
+    write_buffer!(buffer, Float32[10, 11]; offset = 8)
+    @test read_buffer(buffer, Float32) == Float32[1, 2, 10, 11, 5, 6, 7, 8]
+    write_buffer!(buffer, view(Float32[0, 20, 21, 0], 2:3); offset = 24)
+    @test read_buffer(buffer, Float32) == Float32[1, 2, 10, 11, 5, 6, 20, 21]
+    @test read_buffer(buffer, Float32; offset = 4, count = 3) == Float32[2, 10, 11]
+    @test read_buffer(buffer, Float32; offset = 12) == Float32[11, 5, 6, 20, 21]
+    @test read_buffer(buffer, NTuple{2,Float32}; count = 1) == [(1.0f0, 2.0f0)]
+    into = zeros(Float32, 4)
+    read_buffer!(view(into, 2:3), buffer; offset = 8)
+    @test into == Float32[0, 10, 11, 0]
+    write_buffer!(buffer, UInt8[0xff]; offset = 31)                 # the last byte
+    @test read_buffer(buffer; offset = 31) == [0xff]
+    @test read_buffer(buffer; offset = 32) == UInt8[]               # nothing at the end
+    @test write_buffer!(buffer, Float32[]; offset = 32) === buffer
+    # Outside the buffer, and what cannot be copied.
+    @test_throws ArgumentError write_buffer!(buffer, zeros(Float32, 9))
+    @test_throws ArgumentError write_buffer!(buffer, zeros(Float32, 2); offset = 25)
+    @test_throws ArgumentError write_buffer!(buffer, zeros(Float32, 1); offset = -1)
+    @test_throws ArgumentError write_buffer!(buffer, Any[1])
+    @test_throws ArgumentError read_buffer!(zeros(Float32, 9), buffer)
+    @test_throws ArgumentError read_buffer(buffer, Float32; offset = 4, count = 8)
+    @test_throws ArgumentError read_buffer(buffer; offset = -1)
+    @test_throws ArgumentError read_buffer(buffer; count = -1)
+    @test_throws ArgumentError read_buffer!(Any[1], buffer)
+    @test_throws ArgumentError read_buffer(buffer, Any)
+    @test_throws ArgumentError read_buffer(buffer, Nothing)
+    @test read_buffer(CPUBuffer(window, UInt32[1, 2, 3]), UInt32) == [1, 2, 3]
+    @test_throws ArgumentError CPUBuffer(window, 0)
+    @test_throws ArgumentError CPUBuffer(window, Any[1])
+    close(buffer)
+    close(buffer)
+    @test !isopen(buffer)
+    @test_throws ArgumentError write_buffer!(buffer, numbers)
+    @test_throws ArgumentError read_buffer(buffer)
+
+    # The GPU's own memory, with what it starts with, copied back in a frame.
+    gpu = GPUBuffer(window, numbers)
+    @test gpu.size == 32 && gpu.address != 0
+    back = CPUBuffer(window, 32)
+    function in_frame(record)
+        begin_drawing!(window)
+        commands = begin_commands!(window)
+        record(commands)
+        submit_commands!(commands)
+    end
+    in_frame(commands -> @test copy_buffer!(commands, back, gpu) === back)
+    @test read_buffer(back, Float32) == numbers
+
+    # Each copy comes where it is recorded, after the commands before it and
+    # before those after it; it copies what is in a `CPUBuffer` when the
+    # frame runs.
+    staging = CPUBuffer(window, Float32[10, 11, 12, 13])
+    early, late = CPUBuffer(window, 32), CPUBuffer(window, 32)
+    begin_drawing!(window)
+    commands = begin_commands!(window)
+    copy_buffer!(commands, early, gpu)
+    copy_buffer!(commands, gpu, staging; dst_offset = 8, src_offset = 4, bytes = 8)
+    copy_buffer!(commands, late, gpu)
+    copy_buffer!(commands, late, late; src_offset = 16, bytes = 8)      # within one buffer
+    copy_buffer!(commands, gpu, staging; dst_offset = 28, src_offset = 12)
+    write_buffer!(staging, Float32[20]; offset = 12)                   # before the frame runs
+    made = GPUBuffer(window, UInt32[4, 5])                              # made while it is recorded
+    copy_buffer!(commands, back, made)
+    copy_buffer!(commands, back, gpu; bytes = 0)                       # nothing
+    # Not in a render pass, outside a buffer, or between overlapping ranges.
+    begin_pass!(commands)
+    @test_throws ArgumentError copy_buffer!(commands, back, gpu)
+    end_pass!(commands)
+    @test_throws ArgumentError copy_buffer!(commands, back, staging; dst_offset = 20)
+    @test_throws ArgumentError copy_buffer!(commands, back, gpu; src_offset = 4, dst_offset = 8)
+    @test_throws ArgumentError copy_buffer!(commands, back, gpu; src_offset = -4, bytes = 4)
+    @test_throws ArgumentError copy_buffer!(commands, back, gpu; bytes = -1)
+    @test_throws ArgumentError copy_buffer!(commands, late, late; src_offset = 4, bytes = 8)
+    @test_throws ArgumentError copy_buffer!(commands, back, buffer)                  # closed
+    submit_commands!(commands)
+    @test read_buffer(early, Float32) == numbers
+    @test read_buffer(late, Float32) == Float32[5, 6, 11, 12, 5, 6, 7, 8]
+    @test read_buffer(back, UInt32; count = 2) == [4, 5]
+    in_frame(commands -> copy_buffer!(commands, back, gpu))
+    @test read_buffer(back, Float32) == Float32[1, 2, 11, 12, 5, 6, 7, 20]
+    @test_throws ArgumentError copy_buffer!(commands, back, gpu)                     # the frame is over
+
+    # Fills, in order with copies, of either kind of buffer.
+    filled = GPUBuffer(window, 32)
+    in_frame() do commands
+        @test fill_buffer!(commands, filled, UInt32(0)) === filled
+        fill_buffer!(commands, filled, reinterpret(UInt32, 1.0f0); offset = 8, bytes = 8)
+        fill_buffer!(commands, filled, 0xffffffff; offset = 28)             # to the end
+        copy_buffer!(commands, back, filled)
+        fill_buffer!(commands, back, 0x00000002; offset = 24, bytes = 4)   # after the copy
+        fill_buffer!(commands, filled, UInt32(0); bytes = 0)                      # nothing
+        @test_throws ArgumentError fill_buffer!(commands, filled, UInt32(0); offset = 2)
+        @test_throws ArgumentError fill_buffer!(commands, filled, UInt32(0); bytes = 6)
+        @test_throws ArgumentError fill_buffer!(commands, filled, UInt32(0); offset = 36)
+        @test_throws ArgumentError fill_buffer!(commands, filled, UInt32(0); offset = 16, bytes = 20)
+        @test_throws ArgumentError fill_buffer!(commands, filled, UInt32(0); bytes = -4)
+        @test_throws MethodError fill_buffer!(commands, filled, 1.0f0)      # reinterpret it first
+        begin_pass!(commands)
+        @test_throws ArgumentError fill_buffer!(commands, filled, UInt32(0))
+        end_pass!(commands)
+    end
+    one = reinterpret(UInt32, 1.0f0)
+    @test read_buffer(back, UInt32) == [0, 0, one, one, 0, 0, 2, 0xffffffff]
+    @test_throws ArgumentError fill_buffer!(commands, filled, UInt32(0))       # the frame is over
+
+    # The errors say what is wrong.
+    message(f) = try f(); "" catch e; e.msg end
+    in_frame() do commands
+        @test occursin("past its end", message(() -> copy_buffer!(commands, back, gpu; src_offset = 36)))
+        @test occursin("the destination", message(() -> copy_buffer!(commands, back, gpu; dst_offset = 8)))
+        @test occursin("the source", message(() -> copy_buffer!(commands, back, gpu; bytes = 40)))
+        @test occursin("closed", message(() -> copy_buffer!(commands, back, buffer)))
+        @test occursin("4-byte words", message(() -> fill_buffer!(commands, filled, UInt32(0); offset = 2)))
+    end
+
+    # One `CPUBuffer` written and copied from every frame, there and back.
+    n = 300_000
+    big, there, again = GPUBuffer(window, 4n), CPUBuffer(window, 4n), CPUBuffer(window, 4n)
+    values = rand(Float32, n)
+    for round in 1:3
+        write_buffer!(there, values)
+        in_frame() do commands
+            copy_buffer!(commands, big, there)
+            copy_buffer!(commands, again, big)
+        end
+        @test read_buffer(again, Float32) == values
+        values .+= 1
+    end
+
+    # A frame that is not submitted copies nothing.
+    write_buffer!(back, zeros(Float32, 8))
+    begin_drawing!(window)
+    commands = begin_commands!(window)
+    copy_buffer!(commands, back, gpu)
+    begin_drawing!(window)                      # gives the frame up
+    end_drawing!(window)
+    @test read_buffer(back, Float32) == zeros(Float32, 8)
+
+    # A buffer of another window.
+    other = headless(size = (4, 4))
+    theirs, mine = GPUBuffer(other, 16), CPUBuffer(other, 16)
+    in_frame() do commands
+        @test_throws ArgumentError copy_buffer!(commands, back, theirs)
+        @test_throws ArgumentError copy_buffer!(commands, mine, gpu; bytes = 16)
+    end
+    close(other)
+    @test !isopen(theirs) && !isopen(mine)
+
+    # Shaders draw what is copied in the frame before the pass.
+    covering(color) = [SceneVertex((x, y, 0, 1), color) for (x, y) in ((-1, -1), (3, -1), (-1, 3))]
+    pipeline = GPUPipeline(window, SCENE_VERTEX, SCENE_FRAGMENT)
+    vertices = GPUBuffer(window, covering((0, 1, 0, 1)))
+    staging = CPUBuffer(window, vertices.size)
+    function frame(copy = commands -> nothing)
+        begin_drawing!(window)
+        commands = begin_commands!(window)
+        copy(commands)
+        begin_pass!(commands)
+        draw_pipeline!(commands.command_buffer, pipeline, SceneConstants(vertices.address, 0.5, 0); vertices = 3)
+        submit_commands!(commands)
+        return screenshot(window)
+    end
+    @test all(==(RGBA{N0f8}(0, 1, 0, 1)), frame())
+    write_buffer!(staging, covering((1, 0, 0, 1)))
+    @test all(==(RGBA{N0f8}(1, 0, 0, 1)), frame(c -> copy_buffer!(c, vertices, staging)))
+    @test all(==(RGBA{N0f8}(1, 0, 0, 1)), frame())      # and it stays
+    # Only the colors, which follow the positions in each vertex.
+    blue = (0.0f0, 0.0f0, 1.0f0, 1.0f0)
+    write_buffer!(staging, [blue])
+    @test all(==(RGBA{N0f8}(0, 0, 1, 1)), frame() do commands
+        for i in 0:2
+            copy_buffer!(commands, vertices, staging; dst_offset = i * sizeof(SceneVertex) + 16, bytes = 16)
+        end
+        copy_buffer!(commands, staging, vertices)           # after them, to see
+    end)
+    @test read_buffer(staging, SceneVertex) == covering(blue)
+
+    # The arguments of a draw, in a buffer, read by the GPU (`vkCmdDrawIndirect`).
+    arguments = GPUBuffer(window, UInt32[3, 1, 0, 0])   # vertices, instances, first vertex, first instance
+    indirect(change = commands -> nothing) = begin
+        begin_drawing!(window)
+        commands = begin_commands!(window)
+        change(commands)
+        begin_pass!(commands)
+        cmd = commands.command_buffer
+        vkCmdBindPipeline(window, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.handle)
+        vkCmdPushConstants(window, cmd, pipeline.layout, FrontPane.PUSH_CONSTANT_STAGES, 0, sizeof(SceneConstants),
+                           Ref(SceneConstants(vertices.address, 0.5, 0)))
+        vkCmdDrawIndirect(window, cmd, arguments.handle, 0, 1, 16)
+        submit_commands!(commands)
+        screenshot(window)
+    end
+    window.background = RGBA(0, 0, 0, 1)
+    @test all(==(RGBA{N0f8}(0, 0, 1, 1)), indirect())
+    # No vertices, set in the frame: nothing is drawn.
+    @test all(==(RGBA{N0f8}(0, 0, 0, 1)), indirect(c -> fill_buffer!(c, arguments, UInt32(0); bytes = 4)))
+    close(window)
+    @test !isopen(vertices) && !isopen(staging) && !isopen(arguments)
 end
 
 @testset "many windows and frames" begin

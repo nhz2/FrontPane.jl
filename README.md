@@ -380,8 +380,11 @@ draw_pipeline!(commands.command_buffer, pipeline, Constants(transform, corners.a
 |---|---|
 | `compile_glsl(source, :vert)` | GLSL compiled to SPIR-V; use `:vert` for a vertex shader and `:frag` for a fragment shader. |
 | `@glsl_file "path.frag"` | A GLSL file, relative to the Julia file, compiled with your code; the extension is the stage. |
-| `GPUBuffer(window, data)`, `GPUBuffer(window, bytes)` | A copy of an array of plain data, or empty. `buffer.address` goes to shaders. |
-| `write_buffer!(buffer, data)` | New contents, read by the draws of the frame it is next submitted in; fine every frame. |
+| `GPUBuffer(window, data)`, `GPUBuffer(window, bytes)` | Memory in the GPU's own memory, for shaders: a copy of an array of plain data, or empty. `buffer.address` goes to shaders. The CPU does not see it. |
+| `CPUBuffer(window, data)`, `CPUBuffer(window, bytes)` | Memory the CPU reads and writes, mapped at `buffer.pointer`: where data for a `GPUBuffer` is put, and where data from one is copied back to. Shaders do not use it. |
+| `write_buffer!(cpu_buffer, data; offset = 0)`, `read_buffer!(data, cpu_buffer; offset = 0)`, `read_buffer(cpu_buffer, T)` | Copy into or out of all or part of a `CPUBuffer`, on the CPU. |
+| `copy_buffer!(commands, dst, src; dst_offset, src_offset, bytes)` | A copy between two buffers of either kind, made by the GPU as a command of the frame, outside render passes: the commands after it see the copy. |
+| `fill_buffer!(commands, dst, value::UInt32; offset, bytes)` | Fill all or part of a buffer with a `UInt32`, such as `UInt32(0)`, as a command of the frame; reinterpret other 4-byte values. |
 | `GPUPipeline(window, vertex, fragment; depth = true, blend = false)` | `depth`: nearer hides farther. `blend`: lay colors over what is there by their alpha, which must be multiplied in. |
 | `draw_pipeline!(command_buffer, pipeline, constants; vertices, instances = 1)` | Draw `vertices` corners, three to a triangle. `constants`, up to 128 bytes, must match the push-constant layout declared by the shaders that use them. |
 
@@ -392,6 +395,13 @@ draw_pipeline!(commands.command_buffer, pipeline, Constants(transform, corners.a
 - **Coordinates.** Clip space has y pointing **down** and depth from 0
   (near) to 1 (far). A `mat4` is column-major, as a Julia matrix is.
   Fragment shaders write linear light. Both sides of a triangle are drawn.
+- **Getting data in and out.** As in any Vulkan program, the CPU writes
+  into a `CPUBuffer` and the frame copies that into a `GPUBuffer`, before
+  the commands that use it; to read what a shader wrote, the frame copies
+  it into a `CPUBuffer`, read once `submit_commands!` has returned. The GPU
+  uses a `CPUBuffer` only during `submit_commands!`, so one can be written
+  and copied from every frame. `GPUBuffer(window, data)` makes such a copy
+  by itself, and waits for it: for what a buffer starts out with.
 - **Lifetime.** Buffers, pipelines and textures are destroyed with their
   window, or earlier with `close`. When `submit_commands!` returns, the GPU
   is done with the frame, so anything can be changed or closed.
@@ -421,7 +431,8 @@ See `?GPUTexture` for the GLSL declarations and sampling example.
 
 `write_texture!` replaces a texture's contents but waits for the GPU.
 For an image that changes every frame, use `draw_image!`; for an array of
-shader data, `write_buffer!` is suitable every frame.
+shader data, write it into a `CPUBuffer` and `copy_buffer!` it to a
+`GPUBuffer` in the frame, which is suitable every frame.
 
 Texture formats differ in whether they support filtering, blending and
 rendering. FrontPane enforces a portable baseline on every device, including

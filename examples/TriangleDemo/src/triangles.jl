@@ -121,21 +121,30 @@ const FRAGMENT_SHADER = compile_glsl("""
 # What the triangles need on the GPU. It belongs to the window and is freed with it.
 struct Scene
     pipeline::GPUPipeline           # the two shaders
-    triangles::GPUBuffer            # room for the two triangles, written as they are drawn
+    triangles::GPUBuffer            # the two triangles, in the GPU's own memory
+    staging::CPUBuffer              # where they are written, to be copied to `triangles`
 end
 
-Scene(window::Window) =
-    Scene(GPUPipeline(window, VERTEX_SHADER, FRAGMENT_SHADER), GPUBuffer(window, 2 * sizeof(Triangle)))
+function Scene(window::Window)
+    bytes = 2 * sizeof(Triangle)
+    return Scene(GPUPipeline(window, VERTEX_SHADER, FRAGMENT_SHADER), GPUBuffer(window, bytes),
+                 CPUBuffer(window, bytes))
+end
 
-# Draw the two triangles, the first in `color`, in the window's render pass, on
-# the command buffer of the frame.
+# Copy the two triangles, the first in `color`, to the GPU, as a command of the
+# frame: every frame, so that a color just picked shows. Copies are recorded
+# outside render passes, so this goes before the window's.
+function write_scene!(commands::Commands, scene::Scene; color::Colorant)
+    write_buffer!(scene.staging, triangles(color))          # the GPU is not using it now
+    copy_buffer!(commands, scene.triangles, scene.staging)
+    return
+end
+
+# Draw the two triangles in the window's render pass, on the command buffer of
+# the frame.
 function draw_scene(scene::Scene, window::Window, command_buffer, angle, distance,
-                    yaw = 0.0, pitch = 0.0; color::Colorant)
-    # Written every frame, so that a color just picked shows. The GPU has
-    # finished with the last frame's by now.
-    shown = triangles(color)
-    write_buffer!(scene.triangles, shown)
+                    yaw = 0.0, pitch = 0.0)
     constants = Constants(scene_transform(window.size..., angle, distance, yaw, pitch), scene.triangles.address)
-    draw_pipeline!(command_buffer, scene.pipeline, constants; vertices = 3 * length(shown))
+    draw_pipeline!(command_buffer, scene.pipeline, constants; vertices = 6)    # two triangles
     return
 end

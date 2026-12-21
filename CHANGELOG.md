@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+- `GPUBuffer` is in the GPU's own memory, which the CPU does not see; it no
+  longer has a `pointer`, and `write_buffer!` no longer takes one. It can
+  also hold the arguments of indirect draws and dispatches.
+- `CPUBuffer` is memory the CPU reads and writes, mapped at `buffer.pointer`,
+  which shaders do not use. `write_buffer!(buffer, data; offset)`,
+  `read_buffer!(data, buffer; offset)` and `read_buffer(buffer, T; offset, count)`
+  copy into and out of all or part of one.
+- `copy_buffer!(commands, dst, src; dst_offset, src_offset, bytes)` records a
+  copy between buffers of either kind in the frame, and
+  `fill_buffer!(commands, dst, value::UInt32; offset, bytes)` a fill of one.
+- Every frame ends with a barrier that makes what it wrote visible to the CPU.
+
 ## [v0.1.0](https://github.com/nhz2/FrontPane.jl/tree/v0.1.0) - 2026-12-17
 
 - Initial release
