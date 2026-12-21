@@ -67,15 +67,17 @@ numbers, so a `vec3` is an `NTuple{3,Float32}` and nothing has to be padded.
 - `address::UInt64`: where shaders see the memory.
 - `size::Int`: in bytes.
 - `handle::VkBuffer`: for use with Vulkan's C API. The buffer can also be used
-  as a vertex, index, uniform or storage buffer, and be copied to and from.
+  as a vertex, index, uniform or storage buffer, hold the arguments of an
+  indirect draw or dispatch (`vkCmdDrawIndirect`, `vkCmdDispatchIndirect`),
+  and be copied to and from.
 
 The buffer is destroyed by `close(buffer)`, or with its window.
 """
 function GPUBuffer(window::Window, bytes::Integer)
     usage = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
             VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
-            VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-            VK_BUFFER_USAGE_TRANSFER_DST_BIT
+            VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+            VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
     return _make_buffer(window, bytes, usage) do g, requirements
         kind = _memory_type(g, g.physical_device, requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
         flags = @vkstruct VkMemoryAllocateFlagsInfo(flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT)

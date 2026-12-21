@@ -7,7 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## Unreleased
 
 - `GPUBuffer` is in the GPU's own memory, which the CPU does not see; it no
-  longer has a `pointer`, and `write_buffer!` no longer takes one.
+  longer has a `pointer`, and `write_buffer!` no longer takes one. It can
+  also hold the arguments of indirect draws and dispatches.
 - `CPUBuffer` is memory the CPU reads and writes, mapped at `buffer.pointer`,
   which shaders do not use. `write_buffer!(buffer, data; offset)`,
   `read_buffer!(data, buffer; offset)` and `read_buffer(buffer, T; offset, count)`

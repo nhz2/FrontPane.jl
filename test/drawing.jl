@@ -1782,8 +1782,28 @@ end
         copy_buffer!(commands, staging, vertices)           # after them, to see
     end)
     @test read_buffer(staging, SceneVertex) == covering(blue)
+
+    # The arguments of a draw, in a buffer, read by the GPU (`vkCmdDrawIndirect`).
+    arguments = GPUBuffer(window, UInt32[3, 1, 0, 0])   # vertices, instances, first vertex, first instance
+    indirect(change = commands -> nothing) = begin
+        begin_drawing!(window)
+        commands = begin_commands!(window)
+        change(commands)
+        begin_pass!(commands)
+        cmd = commands.command_buffer
+        vkCmdBindPipeline(window, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.handle)
+        vkCmdPushConstants(window, cmd, pipeline.layout, FrontPane.PUSH_CONSTANT_STAGES, 0, sizeof(SceneConstants),
+                           Ref(SceneConstants(vertices.address, 0.5, 0)))
+        vkCmdDrawIndirect(window, cmd, arguments.handle, 0, 1, 16)
+        submit_commands!(commands)
+        screenshot(window)
+    end
+    window.background = RGBA(0, 0, 0, 1)
+    @test all(==(RGBA{N0f8}(0, 0, 1, 1)), indirect())
+    # No vertices, set in the frame: nothing is drawn.
+    @test all(==(RGBA{N0f8}(0, 0, 0, 1)), indirect(c -> fill_buffer!(c, arguments, UInt32(0); bytes = 4)))
     close(window)
-    @test !isopen(vertices) && !isopen(staging)
+    @test !isopen(vertices) && !isopen(staging) && !isopen(arguments)
 end
 
 @testset "many windows and frames" begin
