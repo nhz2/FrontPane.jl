@@ -21,7 +21,8 @@
     @test instances(EventTag) === (EventTags.button, EventTags.resize, EventTags.close, EventTags.motion,
                                    EventTags.scroll, EventTags.text, EventTags.visibility, EventTags.focus,
                                    EventTags.composition, EventTags.drag, EventTags.drag_end,
-                                   EventTags.drop_text, EventTags.drop_paths, EventTags.file_dialog)
+                                   EventTags.drop_text, EventTags.drop_paths, EventTags.file_dialog,
+                                   EventTags.frame_info)
     @test sizeof(ButtonSet) == 32                    # a bit for every UInt8 value
     @test sprint(show, ButtonSet([Buttons.key_a])) == "ButtonSet([Buttons.key_a])"
     # Every key has a window-system code, and no two share one.
@@ -251,6 +252,32 @@ end
     feed_time!(window, 500); wait(sleeping)
     @test isempty(window.events) && length(poll_events!(window)) == 1
     empty!(window.events)
+
+    # When a frame was presented. For a headless window the event is fed.
+    @test_throws ArgumentError request_frame_info!(window)      # not in a frame
+    before = window.frame
+    begin_drawing!(window)
+    @test window.frame == before + 1
+    @test request_frame_info!(window) === true
+    @test end_drawing!(window)
+    @test isempty(poll_events!(window))
+    info = FrameInfo(window.frame, true, 5000, 8_333_333)
+    waiting = @async wait_events!(window)
+    yield()
+    feed_frame_info!(window, info); wait(waiting)
+    feed_frame_info!(window, FrameInfo(window.frame, false, 0, 0))
+    feed_button!(window, Buttons.key_f, true)
+    begin_drawing!(window)
+    @test window.frame == before + 2
+    @test [event.tag for event in window.frame_events] ==
+          [EventTags.frame_info, EventTags.frame_info, EventTags.button]
+    @test window.frame_events[1].frame_info === info && !window.frame_events[2].frame_info.shown
+    @test window.frame_events[3].frame_info.frame == 0
+    @test sprint(show, window.frame_events[1]) == "Event(frame_info, $(before + 1) shown)"
+    @test sprint(show, window.frame_events[2]) == "Event(frame_info, $(before + 1) not shown)"
+    end_drawing!(window)
+    feed_button!(window, Buttons.key_f, false)
+    empty!(poll_events!(window))
 
     # Asking the window to close ends waiting and sleeping, and they do not
     # start while it should close.

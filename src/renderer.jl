@@ -1933,7 +1933,7 @@ function _end_frame!(w, image_index::Int)
     try
         if onscreen
             # Queues the image for display; the GPU may not have drawn it yet.
-            _before_present(w.handle)
+            _before_present(w.handle, w.frame, w.wants_frame_info)
             code = _queue_present(w, target, image_index)
             if code == VK_ERROR_OUT_OF_DATE_KHR || code == VK_SUBOPTIMAL_KHR
                 target.stale = true
@@ -1945,6 +1945,7 @@ function _end_frame!(w, image_index::Int)
             @atomic w.inbox.frames += 1
         end
     finally
+        onscreen && !queued && _present_failed(w.handle, w.frame)
         # The frame is not done until the GPU has drawn it, and the next one is
         # not started before that: frames that wait for the GPU are frames drawn
         # from old input. There is no limit on this wait. A program whose frames
@@ -1971,9 +1972,9 @@ function _show_frame!(w, target::Target)
     g = w.graphics
     platform = PLATFORM[]::Platform
     readback = target.readback::CPUBuffer
-    _before_present(w.handle)
+    _before_present(w.handle, w.frame, w.wants_frame_info)
     _request(platform, :show; handle = w.handle, width = target.width,
-             height = target.height, pixels = readback.pointer)
+             height = target.height, pixels = readback.pointer, frame = w.frame)
     @atomic w.inbox.presented = _pack_size(target.width, target.height)
     @atomic w.inbox.frames += 1
     # Frames are due at even intervals, whatever the time it took to draw and

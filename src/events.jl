@@ -257,7 +257,7 @@ The kind of an [`Event`](@ref): `EventTags.button`, `EventTags.text`,
 `EventTags.motion`, `EventTags.scroll`, `EventTags.resize`, `EventTags.close`,
 `EventTags.visibility`, `EventTags.focus`, `EventTags.composition`,
 `EventTags.drag`, `EventTags.drag_end`, `EventTags.drop_text`,
-`EventTags.drop_paths` or `EventTags.file_dialog`. See
+`EventTags.drop_paths`, `EventTags.file_dialog` or `EventTags.frame_info`. See
 [`Event`](@ref) for what each one means.
 
 More tags will be added over time, so code that handles events should ignore
@@ -278,7 +278,30 @@ tags it does not know.
     drop_text
     drop_paths
     file_dialog
+    frame_info
 end
+
+"""
+    FrameInfo
+
+When a frame was presented; see [`request_frame_info!`](@ref).
+
+- `frame::Int`: its `window.frame`.
+- `shown::Bool`: `false` if it never was, as when a newer one replaced it. The
+  times are then 0.
+- `time::Int64`: when, on the window's clock, in nanoseconds.
+- `refresh::Int64`: nanoseconds from `time` to the display's next refresh; 0 if
+  not known, as with a variable refresh rate.
+"""
+struct FrameInfo
+    frame::Int
+    shown::Bool
+    time::Int64
+    refresh::Int64
+end
+
+# The `frame_info` of every event that is not about a frame.
+const _NO_FRAME_INFO = FrameInfo(0, false, 0, 0)
 
 """
     Event
@@ -353,6 +376,8 @@ type; `tag` says which kind it is and which other fields are meaningful.
   or was dropped, in pixels like `mouse`; `NaN`s otherwise. It is not the
   mouse's position: `mouse` stays what it was while something is dragged over
   the window from another program.
+- `frame_info::FrameInfo`: for `EventTags.frame_info` events, the
+  [`FrameInfo`](@ref); its `frame` is 0 otherwise.
 
 # Tags
 - `EventTags.button`: a keyboard key or mouse button was pressed or released,
@@ -414,6 +439,9 @@ type; `tag` says which kind it is and which other fields are meaningful.
   `paths` in it, or, if that is empty, closed it without choosing. The file
   dialog returns the answer in the next frame; this event is what wakes a loop that
   waits for events while the dialog is open.
+- `EventTags.frame_info`: `frame_info` says when a frame was presented, or that
+  it never will be. Only comes for frames that
+  [`request_frame_info!`](@ref) was called for.
 - `EventTags.close`: the user asked for the window to be closed. This also makes
   [`should_close`](@ref) return `true`. Nothing else happens unless the application
   responds, typically by leaving its loop and calling `close(window)`.
@@ -438,6 +466,7 @@ struct Event
     paths::Vector{String}
     target::ID
     position::Tuple{Float64,Float64}
+    frame_info::FrameInfo
 end
 
 # The `paths` of every event that is not a drop.
@@ -471,6 +500,9 @@ function Base.show(io::IO, event::Event)
             show(io, path)
         end
         print(io, "], ", event.target)
+    elseif event.tag === EventTags.frame_info
+        info = event.frame_info
+        print(io, ", ", info.frame, info.shown ? " shown" : " not shown")
     end
     print(io, ")")
 end
@@ -657,7 +689,8 @@ _unpack_size(packed::UInt64) = (Int(packed >> 32), Int(packed % UInt32))
 function _post!(inbox::Inbox, tag::EventTag; button::Int = 0, pressed::Bool = false,
                 repeat::Bool = false, x::Real = NaN, y::Real = NaN,
                 text::String = "", state::Bool = false, relative::Bool = false,
-                paths::Vector{String} = _NO_PATHS, target::DropTarget = _NO_TARGET)
+                paths::Vector{String} = _NO_PATHS, target::DropTarget = _NO_TARGET,
+                frame_info::FrameInfo = _NO_FRAME_INFO)
     button_index = button
     posted = false
     lock(inbox.lock)
@@ -695,7 +728,7 @@ function _post!(inbox::Inbox, tag::EventTag; button::Int = 0, pressed::Bool = fa
             end
             push!(inbox.pending, Event(tag, _clock(inbox), which, pressed, repeat, inbox.buttons,
                                        inbox.mouse, motion, scroll, text, inbox.visible,
-                                       inbox.focused, inbox.locked, paths, target.id, position))
+                                       inbox.focused, inbox.locked, paths, target.id, position, frame_info))
             posted = true
         end
     finally
@@ -718,7 +751,8 @@ function _answer_file_dialog!(inbox::Inbox, serial::UInt64, paths::Vector{String
             inbox.file_dialog = 0
             push!(inbox.pending, Event(EventTags.file_dialog, _clock(inbox), Buttons.none, false, false,
                                        inbox.buttons, inbox.mouse, (0.0, 0.0), (0.0, 0.0), "", inbox.visible,
-                                       inbox.focused, inbox.locked, paths, inbox.file_dialog_target, (NaN, NaN)))
+                                       inbox.focused, inbox.locked, paths, inbox.file_dialog_target, (NaN, NaN),
+                                       _NO_FRAME_INFO))
             posted = true
         end
     finally
@@ -785,7 +819,7 @@ function _start_events!(inbox::Inbox)
         now = _clock(inbox)
         start(tag::EventTag, visible::Bool) = Event(tag, now, Buttons.none, false, false,
             inbox.buttons, inbox.mouse, (0.0, 0.0), (0.0, 0.0), "", visible,
-            inbox.focused, inbox.locked, _NO_PATHS, NO_ID, (NaN, NaN))
+            inbox.focused, inbox.locked, _NO_PATHS, NO_ID, (NaN, NaN), _NO_FRAME_INFO)
         push!(pending, start(EventTags.resize, true))
         inbox.visible || push!(pending, start(EventTags.visibility, false))
     finally

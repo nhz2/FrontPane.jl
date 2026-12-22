@@ -101,6 +101,9 @@ angle += speed * window.dt / 1e9                       # animate in seconds
 sleep_until(window, window.time + 16_666_667)          # at most 60 frames a second
 ```
 
+On Wayland, `request_frame_info!(window)` asks for an event that tells when a
+frame was presented.
+
 **Pixels and `window.scale`.** Drawing functions and mouse positions are in
 pixels from the window's top-left corner. `window.scale` is the display's
 scale, 1 or 2 or in between; multiply sizes by it to keep their physical

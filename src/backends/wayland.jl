@@ -191,6 +191,7 @@ const ZWP_TEXT_INPUT_MANAGER_GET_TEXT_INPUT = 1
 const ZWP_TEXT_INPUT_ENABLE, ZWP_TEXT_INPUT_DISABLE, ZWP_TEXT_INPUT_SET_CONTENT_TYPE = 1, 2, 5
 const ZWP_TEXT_INPUT_SET_CURSOR_RECTANGLE, ZWP_TEXT_INPUT_COMMIT = 6, 7
 const ZXDG_EXPORTER_EXPORT_TOPLEVEL, ZXDG_EXPORTED_DESTROY = 1, 0
+const WP_PRESENTATION_FEEDBACK = 1
 const XDG_TOPLEVEL_ICON_MANAGER_CREATE_ICON, XDG_TOPLEVEL_ICON_MANAGER_SET_ICON = 1, 2
 const XDG_TOPLEVEL_ICON_DESTROY, XDG_TOPLEVEL_ICON_ADD_BUFFER = 0, 2
 const XDG_TOPLEVEL_STATE_MAXIMIZED, XDG_TOPLEVEL_STATE_FULLSCREEN = UInt32(1), UInt32(2)
@@ -216,7 +217,7 @@ const WAYLAND_CURSOR_SHAPES = (
 const WL_REGISTRY, WL_WM_BASE, WL_XDG_SURFACE, WL_TOPLEVEL, WL_SURFACE, WL_FRACTIONAL_SCALE = 1, 2, 3, 4, 5, 6
 const WL_SEAT, WL_POINTER, WL_KEYBOARD, WL_DATA_DEVICE, WL_DATA_OFFER, WL_DATA_SOURCE = 7, 8, 9, 10, 11, 12
 const WL_DECORATION, WL_FRAME, WL_LOCKED_POINTER, WL_RELATIVE_POINTER, WL_BUFFER = 13, 14, 15, 16, 17
-const WL_TEXT_INPUT, WL_EXPORTED = 18, 19
+const WL_TEXT_INPUT, WL_EXPORTED, WL_PRESENTATION, WL_FEEDBACK = 18, 19, 20, 21
 
 # ---------------------------------------------------------------------------
 # State.
@@ -251,6 +252,9 @@ mutable struct WaylandWindow
     suspended::Bool
     configured::Bool                    # the compositor has said how it wants the window
     frame_callback::Ptr{Cvoid}          # answers when the compositor has taken the last frame; null once it has
+    # The wp_presentation_feedback of each frame that a `frame_info` event is
+    # still to come for, with the frame's number.
+    const feedbacks::Vector{Tuple{Ptr{Cvoid},Int}}
     const frames::Vector{WaylandFrame}  # what the software renderer's frames are shown from
     cursor::Cursor
     # The lock of the mouse, while the application wants it: the
@@ -341,6 +345,8 @@ mutable struct WaylandBackend <: Backend
     next_text::String
     exporter::Ptr{Cvoid}                # the zxdg_exporter_v2, which names windows for other programs, or null
     icon_manager::Ptr{Cvoid}            # the xdg_toplevel_icon_manager_v1, which takes windows' icons, or null
+    presentation::Ptr{Cvoid}            # the wp_presentation, which says when frames are presented, or null
+    presentation_clock::Cint            # the clock it says that in, for `clock_gettime`; -1 until it says which
 end
 
 # Events arrive with nothing but the object they are for. Platform thread only.
@@ -436,6 +442,28 @@ function _wl_event!(backend::WaylandBackend, kind::Int, proxy::Ptr{Cvoid}, opcod
         # The compositor has taken the frame and is ready for the next one.
         for window in values(backend.windows)
             window.frame_callback == proxy && (window.frame_callback = C_NULL)
+        end
+        ccall((:wl_proxy_destroy, libwayland), Cvoid, (Ptr{Cvoid},), proxy)
+    elseif kind == WL_PRESENTATION
+        opcode == 0 && (backend.presentation_clock = _arg_uint(arguments, 1) % Cint)
+    elseif kind == WL_FEEDBACK
+        # presented (1): seconds as two halves, nanoseconds, the time to the
+        # next refresh, and more; or discarded (2).
+        opcode == 0 && return
+        for window in values(backend.windows)
+            index = findfirst(feedback -> feedback[1] == proxy, window.feedbacks)
+            index === nothing && continue
+            frame = window.feedbacks[index][2]
+            deleteat!(window.feedbacks, index)
+            if opcode == 1
+                seconds = Int64(_arg_uint(arguments, 1)) << 32 | _arg_uint(arguments, 2)
+                presented_ns = _wl_presentation_time(backend, seconds * 1_000_000_000 + _arg_uint(arguments, 3))
+                shown_at = presented_ns - window.inbox.opened % Int64      # on the window's clock
+                info = FrameInfo(frame, true, shown_at, _arg_uint(arguments, 4))
+            else
+                info = FrameInfo(frame, false, 0, 0)
+            end
+            _post!(window.inbox, EventTags.frame_info; frame_info = info)
         end
         ccall((:wl_proxy_destroy, libwayland), Cvoid, (Ptr{Cvoid},), proxy)
     elseif kind == WL_SEAT
@@ -569,6 +597,10 @@ function _wl_global!(backend::WaylandBackend, name::UInt32, interface::String, v
     elseif interface == "xdg_toplevel_icon_manager_v1"
         # It says which sizes it would like icons in; it is given the ones there are.
         backend.icon_manager = extension(1)
+    elseif interface == "wp_presentation"
+        # Version 1: the time to the next refresh is 0 when the rate varies.
+        # Version 2 may give some rate then, without saying that it varies.
+        backend.presentation = _wl_listen(extension(1), WL_PRESENTATION)
     elseif interface == "wl_shm"
         backend.shm = bind(_wl_core_interface(:wl_shm_interface), 1)
     end
@@ -1033,6 +1065,10 @@ function _wayland_interfaces()
             request("icon_size" => "i", "done" => "")),
         "xdg_toplevel_icon_v1" => _wl_interface("xdg_toplevel_icon_v1", 1,
             request("destroy" => "", "set_name" => "s", "add_buffer" => "oi"), none),
+        "wp_presentation" => _wl_interface("wp_presentation", 1,
+            request("destroy" => "", "feedback" => "on"), request("clock_id" => "u")),
+        "wp_presentation_feedback" => _wl_interface("wp_presentation_feedback", 1, none,
+            request("sync_output" => "o", "presented" => "uuuuuuu", "discarded" => "")),
     )
 end
 
@@ -1063,7 +1099,8 @@ function _start_backend(::Type{WaylandBackend}, platform::Platform)
         C_NULL, C_NULL, 0, 0, 0, "", 0, 0,
         C_NULL, Dict{Ptr{Cvoid},Vector{String}}(), C_NULL, C_NULL, "", "", C_NULL, nothing, (NaN, NaN), UInt32(0), false, "", "", "", UInt32(0),
         zeros(UInt8, 256),
-        C_NULL, C_NULL, nothing, false, (Int32(0), Int32(0), Int32(0), Int32(0)), "", "", "", C_NULL, C_NULL)
+        C_NULL, C_NULL, nothing, false, (Int32(0), Int32(0), Int32(0), Int32(0)), "", "", "", C_NULL, C_NULL,
+        C_NULL, Cint(-1))
     WAYLAND[] = backend
     try
         backend.registry = _wl_listen(_wl_send(display, WL_DISPLAY_GET_REGISTRY, WL_NEW;
@@ -1218,7 +1255,8 @@ function _create_window!(backend::WaylandBackend, platform::Platform, request::R
     inbox = request.inbox::Inbox
     window = WaylandWindow(surface, xdg_surface, toplevel, decoration, viewport, fractional_scale, inbox,
                            request.width, request.height, 120, request.width, request.height,
-                           request.width, request.height, false, false, C_NULL, WaylandFrame[], Cursors.arrow, C_NULL, false,
+                           request.width, request.height, false, false, C_NULL, Tuple{Ptr{Cvoid},Int}[], WaylandFrame[],
+                           Cursors.arrow, C_NULL, false,
                            false, (0.0, 0.0, 0.0, 0.0), C_NULL, "")
     backend.windows[surface] = window
     _wl_apply_size!(window, window.width, window.height, window.scale)
@@ -1248,6 +1286,10 @@ function _destroy_window!(backend::WaylandBackend, platform::Platform, handle::P
     window.frame_callback == C_NULL ||
         ccall((:wl_proxy_destroy, libwayland), Cvoid, (Ptr{Cvoid},), window.frame_callback)
     window.frame_callback = C_NULL
+    for (feedback, _) in window.feedbacks
+        ccall((:wl_proxy_destroy, libwayland), Cvoid, (Ptr{Cvoid},), feedback)
+    end
+    empty!(window.feedbacks)
     foreach(_wl_destroy_frame, window.frames)
     empty!(window.frames)
     _wl_destroy(window.locked_pointer, ZWP_LOCKED_POINTER_DESTROY)
@@ -1264,12 +1306,42 @@ function _destroy_window!(backend::WaylandBackend, platform::Platform, handle::P
     return
 end
 
-# Ask to be told when the compositor has taken the frame that is about to be
-# handed over. The request takes effect with that frame.
-function _frame_begins(backend::WaylandBackend, handle::Ptr{Cvoid})
+# A time on the compositor's clock, in nanoseconds, as a `time_ns()` value. It
+# can be a little ahead of now; `age` is then negative.
+function _wl_presentation_time(backend::WaylandBackend, time::Int64)
+    now = Ref((Clong(0), Clong(0)))     # struct timespec
+    ccall(:clock_gettime, Cint, (Cint, Ptr{Cvoid}), backend.presentation_clock, now)
+    age = Int64(now[][1]) * 1_000_000_000 + now[][2] - time
+    return time_ns() % Int64 - age
+end
+
+function _frame_withdrawn(backend::WaylandBackend, handle::Ptr{Cvoid}, frame::Int)
     window = get(backend.windows, handle, nothing)
+    window === nothing && return
+    index = findfirst(feedback -> feedback[2] == frame, window.feedbacks)
+    index === nothing && return
+    proxy, _ = window.feedbacks[index]
+    deleteat!(window.feedbacks, index)
+    ccall((:wl_proxy_destroy, libwayland), Cvoid, (Ptr{Cvoid},), proxy)
+    _post!(window.inbox, EventTags.frame_info; frame_info = FrameInfo(frame, false, 0, 0))
+    return
+end
+
+_has_frame_info(backend::WaylandBackend) = backend.presentation_clock != -1
+
+# Ask to be told when the compositor has taken the frame that is about to be
+# handed over, and, if wanted, when it is presented. The requests take effect
+# with that frame.
+function _frame_begins(backend::WaylandBackend, handle::Ptr{Cvoid}, frame::Int, wants_info::Bool)
+    window = get(backend.windows, handle, nothing)
+    window === nothing && return
+    if wants_info
+        feedback = _wl_listen(_wl_send(backend.presentation, WP_PRESENTATION_FEEDBACK, _wl_object(window.surface),
+            WL_NEW; interface = backend.interfaces["wp_presentation_feedback"]), WL_FEEDBACK)
+        push!(window.feedbacks, (feedback, frame))
+    end
     # One that was never answered (the window is covered) still stands.
-    (window === nothing || window.frame_callback != C_NULL) && return
+    window.frame_callback == C_NULL || return
     window.frame_callback = _wl_listen(_wl_send(window.surface, WL_SURFACE_FRAME, WL_NEW;
         interface = _wl_core_interface(:wl_callback_interface), version = 1), WL_FRAME)
     return
@@ -1289,16 +1361,22 @@ end
 function _show_pixels!(backend::WaylandBackend, request::Request)
     window = get(backend.windows, request.handle, nothing)
     window === nothing && return
+    _wl_commit_pixels!(backend, window, request) || _frame_withdrawn(backend, request.handle, request.frame)
+    return
+end
+
+# Returns whether the frame was committed.
+function _wl_commit_pixels!(backend::WaylandBackend, window::WaylandWindow, request::Request)
     if backend.shm == C_NULL
         request.error = "the Wayland compositor offers no shared memory (wl_shm) to show frames in"
-        return
+        return false
     end
     width, height = Int(request.width), Int(request.height)
     # A frame drawn for a scale the window no longer has (it moved to another
     # screen meanwhile) is left out: a buffer must be a whole multiple of the
     # buffer scale, or the compositor ends the connection.
     factor = window.viewport == C_NULL ? cld(Int(window.scale), 120) : 1
-    (width % factor == 0 && height % factor == 0) || return
+    (width % factor == 0 && height % factor == 0) || return false
     # Memory of another size is of no use any more, once it is free.
     filter!(window.frames) do frame
         (frame.busy || (frame.width, frame.height) == (width, height)) && return true
@@ -1310,7 +1388,7 @@ function _show_pixels!(backend::WaylandBackend, request::Request)
         created = _wl_create_frame(backend, width, height)
         if created === nothing
             request.error = "could not make shared memory for a frame"
-            return
+            return false
         end
         push!(window.frames, created)
         created
@@ -1325,7 +1403,7 @@ function _show_pixels!(backend::WaylandBackend, request::Request)
              _wl_int(typemax(Int32)), _wl_int(typemax(Int32)))
     _wl_send(surface, WL_SURFACE_COMMIT)
     ccall((:wl_display_flush, libwayland), Cint, (Ptr{Cvoid},), backend.display)
-    return
+    return true
 end
 
 function _wl_create_frame(backend::WaylandBackend, width::Int, height::Int)
