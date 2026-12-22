@@ -326,8 +326,7 @@ Base.@kwdef mutable struct Graphics <: AbstractGraphics
     # opened for beyond it (see `BASELINE_FORMATS`).
     formats::Vector{Pair{VkFormat,UInt32}} = Pair{VkFormat,UInt32}[]
     upload_commands::VkCommandBuffer = VkCommandBuffer(C_NULL)   # for `_run_commands`, between or during frames
-    show_due::UInt64 = 0                        # `_show_frame!`: when the next frame may be shown,
-    show_paced::Bool = false                    # unless the window system paced the last one
+    show_due::UInt64 = 0                        # `_show_frame!`: when the next frame may be started
 end
 
 # ---------------------------------------------------------------------------
@@ -1971,10 +1970,6 @@ const SHOW_INTERVAL_NS = 16_666_667        # 60 a second
 function _show_frame!(w, target::Target)
     g = w.graphics
     platform = PLATFORM[]::Platform
-    # The window system did not pace the last frame: hold this one back until
-    # it is due. The thread sleeps, as it would in the driver with a GPU: a
-    # task's `sleep` is too coarse to keep a steady 60 a second.
-    g.show_paced || _sleep_ns(Int64(g.show_due) - Int64(time_ns()))
     readback = target.readback::CPUBuffer
     _before_present(w.handle)
     _request(platform, :show; handle = w.handle, width = target.width,
@@ -1985,7 +1980,12 @@ function _show_frame!(w, target::Target)
     # to show this one, unless that was more than an interval.
     g.show_due = max(g.show_due + SHOW_INTERVAL_NS, time_ns())
     _after_present(w.handle)
-    g.show_paced = (@atomic platform.state) === :running && _pace_shown!(platform.backend::Backend, w.handle)
+    (@atomic platform.state) === :running && _pace_shown!(platform.backend::Backend, w.handle) && return
+    # The window system does not pace the frames: wait until the next is due.
+    # Now, not once it is drawn, so that it is drawn from input as new as can
+    # be. The thread sleeps, as it would in the driver with a GPU: a task's
+    # `sleep` is too coarse to keep a steady 60 a second.
+    _sleep_ns(Int64(g.show_due) - Int64(time_ns()))
     return
 end
 
