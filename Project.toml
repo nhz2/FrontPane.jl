@@ -1,6 +1,6 @@
 name = "FrontPane"
 uuid = "a08fe05d-d568-4674-a0ae-365d40055f13"
-version = "0.2.0-dev"
+version = "0.2.0"
 authors = ["nhz2 <nzimmerberg@gmail.com>"]
 
 [workspace]
