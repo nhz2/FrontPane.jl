@@ -669,8 +669,15 @@ function _open_window(title::String, width::Int, height::Int, maximized::Bool, i
            !("VK_KHR_portability_subset" in device_extensions)
             push!(device_extensions, "VK_KHR_portability_subset")
         end
+        graphics.present_wait = !offscreen && _paced_by_driver((PLATFORM[]::Platform).backend::Backend) &&
+                                _has_present_wait(graphics, physical_device)
+        if graphics.present_wait
+            for extension in PRESENT_WAIT_EXTENSIONS
+                extension in device_extensions || push!(device_extensions, extension)
+            end
+        end
         device = graphics.device = _create_device(graphics, physical_device, family, device_extensions,
-                                                  basic[], chain)
+                                                  basic[], chain, graphics.present_wait)
         queue = graphics.queue = @vkout VkQueue vkGetDeviceQueue(graphics, device, family, 0)
         # A frame that is copied to a window is laid out as the window systems
         # take one: B G R and a byte they do not look at (see `_show_pixels!`).
@@ -2012,9 +2019,10 @@ not shown.
 The two waits differ:
 - The GPU is always waited for, on every system and for as long as it takes.
   This holds for windows that are not shown (`headless = true`) as well.
-- The display is waited for only where the window system says when it has
-  taken a frame, which is Wayland, and for at most $(FRAME_WAIT_NS ÷ 1_000_000) ms after the
-  GPU has finished. A window that is covered is not asked for frames, and is
+- The display is waited for only where something says when it has taken a
+  frame, and for at most $(FRAME_WAIT_NS ÷ 1_000_000) ms after the GPU has finished: the window
+  system on Wayland, and on X11 the graphics driver, if it has
+  `VK_KHR_present_wait`. A window that is covered is not asked for frames, and is
   then drawn about ten times a second. Elsewhere the graphics driver holds the
   loop to the display's rate, and one or two finished frames can be waiting.
 

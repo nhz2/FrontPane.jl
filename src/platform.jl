@@ -447,6 +447,9 @@ end
 _show_pixels!(::Backend, request::Request) =
     (request.error = "this window system cannot show frames drawn by the software renderer"; nothing)
 _pace_shown!(::Backend, handle::Ptr{Cvoid}) = false
+# Whether `_end_frame!` is to wait until the graphics driver has presented the
+# frame, where the driver can say so (`_wait_presented`).
+_paced_by_driver(::Backend) = false
 
 # What a backend has to do after the drawing task has used the window system
 # for a frame; nothing, for most.
