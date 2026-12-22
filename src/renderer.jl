@@ -6,13 +6,10 @@
 # `submit_commands!` hands the frame to the GPU and to the display's queue, waits
 # for the GPU to finish drawing it, however long that takes, and then, where
 # the window system says so, for the display to take it (see its documentation
-# and `_after_present`). So only one frame is ever in the works. A frame uses
-# a `FrameSlot` of the things it needs while it is drawn: its command buffer,
-# its vertex data and so on. There are `FRAMES_IN_FLIGHT` of them, used in
-# turn; since a frame is finished before the next is started, a slot is always
-# free when its turn comes. Anything that is shared between frames and has to
-# be replaced (the render target, a texture of a new size) still waits for the
-# GPU to go idle first, which now costs nothing.
+# and `_after_present`). So only one frame is ever in the works, and the GPU is
+# idle whenever none is: the window has one of each thing a frame needs (its
+# command buffer, the buffers its uploads are copied from, ...), and anything
+# can be replaced between frames without waiting.
 
 """
     Vertex(x, y, u, v, color)
@@ -155,14 +152,6 @@ struct FrameImage
     vertex::Int     # the first of its six vertices, zero-based
 end
 
-# A buffer in host-visible memory that stays mapped for its whole life.
-mutable struct HostBuffer
-    const buffer::VkBuffer
-    const memory::VkDeviceMemory
-    const pointer::Ptr{Cvoid}
-    const size::Int
-end
-
 # `Graphics` holds the buffers, pipelines and textures, and they need it, so one of
 # the types has to be named before it exists.
 abstract type AbstractGraphics end
@@ -250,18 +239,6 @@ mutable struct SamplerSlot
     open::Bool
 end
 
-const FRAMES_IN_FLIGHT = 2
-
-# What one pending frame keeps using until the GPU has finished it.
-mutable struct FrameSlot
-    const command_buffer::VkCommandBuffer
-    fence::VkFence                  # signaled when the slot's frame has finished
-    image_available::VkSemaphore    # signaled when the acquired image may be drawn to
-    vertex_buffer::Union{Nothing,HostBuffer}
-    staging::Union{Nothing,HostBuffer}          # for uploading rows of the atlas
-    image_staging::Union{Nothing,HostBuffer}    # for uploading the frame's color images
-end
-
 # Everything whose lifetime is tied to one drawable size.
 mutable struct Target
     const width::Int
@@ -280,7 +257,7 @@ mutable struct Target
     rendered::Bool   # offscreen only: the color image holds a finished frame
     # An on-screen window that the software renderer draws: where each frame
     # is copied to, for the window system to show (`_show_frame!`).
-    readback::Union{Nothing,HostBuffer}
+    readback::Union{Nothing,CPUBuffer}
 end
 
 # The Vulkan objects that live as long as the window. They are filled in one
@@ -296,7 +273,14 @@ Base.@kwdef mutable struct Graphics <: AbstractGraphics
     queue::VkQueue = VkQueue(C_NULL)
     api_version::UInt32 = 0                     # of Vulkan, as asked of the instance
     command_pool::VkCommandPool = VkCommandPool(C_NULL)
-    frames::Vector{FrameSlot} = FrameSlot[]
+    # The frame in the works: what its commands are recorded in, and what is
+    # signaled when the swapchain image it draws to may be drawn to.
+    frame_commands::VkCommandBuffer = VkCommandBuffer(C_NULL)
+    image_available::VkSemaphore = VkSemaphore(C_NULL)
+    # What its uploads are copied from (see `_upload_frame!`), and the buffer
+    # the interface draws its vertices from, which grow as needed.
+    staging::Union{Nothing,CPUBuffer} = nothing
+    vertex_buffer::Union{Nothing,GPUBuffer} = nothing
     # The one layout of every pipeline, the interface's and the application's:
     # the arrays of textures and samplers as set 0, and push constants. With
     # it, the set is bound once for a frame and stays bound, whichever
@@ -339,7 +323,7 @@ Base.@kwdef mutable struct Graphics <: AbstractGraphics
     # What the window may do with each format: the baseline, and what it was
     # opened for beyond it (see `BASELINE_FORMATS`).
     formats::Vector{Pair{VkFormat,UInt32}} = Pair{VkFormat,UInt32}[]
-    upload_commands::VkCommandBuffer = VkCommandBuffer(C_NULL)   # for filling textures, between or during frames
+    upload_commands::VkCommandBuffer = VkCommandBuffer(C_NULL)   # for `_run_commands`, between or during frames
     show_due::UInt64 = 0                        # `_show_frame!`: when the next frame may be shown,
     show_paced::Bool = false                    # unless the window system paced the last one
 end
@@ -392,24 +376,6 @@ function _allocate(g::Graphics, requirements::VkMemoryRequirements, flags)
     return @vkout VkDeviceMemory vkAllocateMemory(g, g.device, info, C_NULL)
 end
 
-function HostBuffer(g::Graphics, size::Integer, usage)
-    device = g.device
-    info = @vkstruct VkBufferCreateInfo(size = size, usage = usage, sharingMode = VK_SHARING_MODE_EXCLUSIVE)
-    buffer = @vkout VkBuffer vkCreateBuffer(g, device, info, C_NULL)
-    memory = VkDeviceMemory(C_NULL)
-    try
-        requirements = @vkout VkMemoryRequirements vkGetBufferMemoryRequirements(g, device, buffer)
-        memory = _allocate(g, requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
-        @vkcheck vkBindBufferMemory(g, device, buffer, memory, 0)
-        pointer = @vkout Ptr{Cvoid} vkMapMemory(g, device, memory, 0, size, 0)
-        return HostBuffer(buffer, memory, pointer, size)
-    catch
-        vkDestroyBuffer(g, device, buffer, C_NULL)
-        vkFreeMemory(g, device, memory, C_NULL)
-        rethrow()
-    end
-end
-
 function _destroy(buffer::Union{GPUBuffer,CPUBuffer})
     buffer.open || return nothing
     buffer.open = false
@@ -425,10 +391,14 @@ function _destroy(pipeline::GPUPipeline)
     return nothing      # its layout is the window's
 end
 
-function _destroy(g::Graphics, buffer::HostBuffer)
-    vkDestroyBuffer(g, g.device, buffer.buffer, C_NULL)
-    vkFreeMemory(g, g.device, buffer.memory, C_NULL)   # freeing the memory also unmaps it
-    return nothing
+# `buffer` if it is open and holds at least `bytes` bytes; otherwise a new
+# one made by `make(g, size)` (`_cpu_buffer!` or `_gpu_buffer!`), with room to
+# grow, in its place. For the buffers of the frame, which the GPU is not using
+# between frames.
+function _room(make::F, g::Graphics, buffer::Union{Nothing,GPUBuffer,CPUBuffer}, bytes::Integer) where {F}
+    buffer !== nothing && isopen(buffer) && buffer.size >= bytes && return buffer
+    buffer === nothing || close(buffer)
+    return make(g, max(2 * bytes, 1 << 16))
 end
 
 function _create_view(g::Graphics, image::VkImage, format::VkFormat, aspect; levels::Integer = 1)
@@ -1089,7 +1059,11 @@ function _create_gui_objects!(g::Graphics, family::Integer, color_format::VkForm
     info = @vkstruct VkCommandPoolCreateInfo(queueFamilyIndex = family,
         flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT)
     g.command_pool = @vkout VkCommandPool vkCreateCommandPool(g, device, info, C_NULL)
-    _create_frame_slots!(g)
+    info = @vkstruct VkCommandBufferAllocateInfo(commandPool = g.command_pool,
+        level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, commandBufferCount = 1)
+    g.frame_commands = @vkout VkCommandBuffer vkAllocateCommandBuffers(g, device, info)
+    g.upload_commands = @vkout VkCommandBuffer vkAllocateCommandBuffers(g, device, info)
+    g.image_available = _create_semaphore(g, device)
     _create_texture_set!(g)
     families = @vklist VkQueueFamilyProperties vkGetPhysicalDeviceQueueFamilyProperties(g, g.physical_device)
     g.compute = families[family + 1].queueFlags & _flags(VK_QUEUE_COMPUTE_BIT) != 0
@@ -1153,9 +1127,6 @@ function _create_texture_set!(g::Graphics)
     info = @vkstruct VkDescriptorSetAllocateInfo(descriptorPool = g.texture_pool, pSetLayouts = g.texture_layout)
     g.texture_set = @vkout VkDescriptorSet vkAllocateDescriptorSets(g, device, info)
     _create_samplers!(g)
-    info = @vkstruct VkCommandBufferAllocateInfo(commandPool = g.command_pool,
-        level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, commandBufferCount = 1)
-    g.upload_commands = @vkout VkCommandBuffer vkAllocateCommandBuffers(g, device, info)
     return
 end
 
@@ -1194,23 +1165,30 @@ function _write_sampler!(g::Graphics, index::Integer, sampler::VkSampler)
 end
 
 # Record commands with `record(command_buffer)`, apart from any frame, and
-# wait for the GPU to have run them.
+# wait for the GPU to have run them: for FrontPane's own uploads and readbacks.
 function _run_commands(record::F, g::Graphics) where {F}
     cmd = g.upload_commands
-    done = false
+    submitted = false
+    code = VK_SUCCESS
     try
         _begin_commands(g, cmd)
         record(cmd)
+        # What the commands wrote, the CPU and every later command see.
+        _memory_barrier!(g, cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+            VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_HOST_READ_BIT)
         @vkcheck vkEndCommandBuffer(g, cmd)
         info = @vkstruct VkSubmitInfo(pCommandBuffers = cmd)
         @vkcheck vkQueueSubmit(g, g.queue, 1, info, VkFence(C_NULL))
-        done = true
+        submitted = true
     finally
         # Also after a failure: nothing the commands use is let go of while
-        # the GPU may still be using it.
-        vkQueueWaitIdle(g, g.queue)
-        done || vkResetCommandBuffer(g, cmd, 0)
+        # the GPU may still be using it. What the wait returns is checked
+        # below, where it is not in the way of an error already on its way.
+        code = vkQueueWaitIdle(g, g.queue)
+        submitted || vkResetCommandBuffer(g, cmd, 0)
     end
+    _vk_checked(code, "vkQueueWaitIdle")
     return
 end
 
@@ -1265,15 +1243,14 @@ end
 # have done so.
 function _fill_texture!(g::Graphics, image::VkImage, width::Int, height::Int, levels::Int,
                         rows::Matrix)
-    staging = HostBuffer(g, sizeof(rows), VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
+    staging = _cpu_buffer!(g, rows)
     try
-        _copy_to_mapped!(staging.pointer, rows)
         _run_commands(g) do cmd
             transfer = VK_PIPELINE_STAGE_TRANSFER_BIT
             _transition!(g, cmd, image, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, transfer; levels)
-            vkCmdCopyBufferToImage(g, cmd, staging.buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            vkCmdCopyBufferToImage(g, cmd, staging.handle, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                    1, Ref(_whole_image(width, height)))
             # Each level is the one before it at half the size, and is ready
             # for shaders once the next has been made from it.
@@ -1300,7 +1277,7 @@ function _fill_texture!(g::Graphics, image::VkImage, width::Int, height::Int, le
                 transfer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT; level = levels - 1)
         end
     finally
-        _destroy(g, staging)
+        close(staging)
     end
     return
 end
@@ -1406,10 +1383,8 @@ function _release!(g::Graphics)
         empty!(g.samplers)
         vkDestroyDescriptorPool(g, device, g.texture_pool, C_NULL)        # frees the descriptor set
         vkDestroyDescriptorSetLayout(g, device, g.texture_layout, C_NULL)
-        for slot in g.frames
-            _destroy(g, slot)
-        end
-        empty!(g.frames)
+        vkDestroySemaphore(g, device, g.image_available, C_NULL)
+        g.image_available = VkSemaphore(C_NULL)
         for pipeline in values(g.gui_pipelines)
             vkDestroyPipeline(g, device, pipeline, C_NULL)
         end
@@ -1472,11 +1447,6 @@ function _create_semaphore(vk, device::VkDevice)
     return @vkout VkSemaphore vkCreateSemaphore(vk, device, info, C_NULL)
 end
 
-function _create_fence(vk, device::VkDevice)
-    info = @vkstruct VkFenceCreateInfo(flags = VK_FENCE_CREATE_SIGNALED_BIT)
-    return @vkout VkFence vkCreateFence(vk, device, info, C_NULL)
-end
-
 # Build a target of exactly `width` x `height`, or return `nothing` when the
 # window system will not currently give us that size (the window was resized
 # since the frame was laid out, or is minimized).
@@ -1514,7 +1484,7 @@ function _create_target(w, width::Int, height::Int, old::Union{Nothing,Target})
                         target.color_views, depth_image, depth_memory, depth_view,
                         target.render_finished, false, false, nothing)
         if offscreen && w.handle != C_NULL
-            target.readback = HostBuffer(g, 4 * width * height, VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+            target.readback = _cpu_buffer!(g, 4 * width * height)
         end
         if !offscreen
             for _ in target.color_views
@@ -1545,7 +1515,7 @@ function _destroy(g::Graphics, target::Target)
     for semaphore in target.render_finished
         vkDestroySemaphore(g, device, semaphore, C_NULL)
     end
-    target.readback === nothing || _destroy(g, target.readback)
+    target.readback === nothing || close(target.readback)
     target.readback = nothing
     # Not called without one: with no swapchain extension enabled (headless),
     # the function does not exist for this device.
@@ -1614,18 +1584,18 @@ _whole_image(width::Integer, height::Integer) = VkBufferImageCopy(0, 0, 0,
 # vertex shader for their sizes, the fragment shader for their texels.
 const _GUI_SHADER_STAGES = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
 
-# Record the copy of `width` x `rows` texels from the start of `buffer` into
-# `texture`, from its row `top` down, leaving it ready to be sampled. With
+# Record the copy of `width` x `rows` texels, which start `offset` bytes into
+# `buffer`, to `texture` from its row `top` down, leaving it ready to be sampled. With
 # `keep`, the rest of what it holds stays; without, the rest is undefined.
-function _record_upload!(vk, cmd::VkCommandBuffer, buffer::HostBuffer, texture::GPUTexture, width::Int, rows::Int;
-                         top::Int = 0, keep::Bool = false)
+function _record_upload!(vk, cmd::VkCommandBuffer, buffer::CPUBuffer, texture::GPUTexture, width::Int, rows::Int;
+                         offset::Int = 0, top::Int = 0, keep::Bool = false)
     _transition!(vk, cmd, texture.handle, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
         keep ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         keep ? _GUI_SHADER_STAGES : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT)
-    region = VkBufferImageCopy(0, 0, 0, VkImageSubresourceLayers(VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1),
+    region = VkBufferImageCopy(offset, 0, 0, VkImageSubresourceLayers(VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1),
                                VkOffset3D(0, top, 0), VkExtent3D(width, rows, 1))
-    vkCmdCopyBufferToImage(vk, cmd, buffer.buffer, texture.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    vkCmdCopyBufferToImage(vk, cmd, buffer.handle, texture.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                            1, Ref(region))
     _transition!(vk, cmd, texture.handle, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -1633,19 +1603,29 @@ function _record_upload!(vk, cmd::VkCommandBuffer, buffer::HostBuffer, texture::
     return
 end
 
-# The color images of the frame share one texture, in which `_pack_images!`
-# has given each a place. Record its upload. The texture only ever grows, and
-# what is left in it from earlier frames is never sampled.
-function _upload_images!(w, slot::FrameSlot)
-    g = w.graphics
-    texture = w.image_texture
-    isempty(w.frame_images) && return
+# The atlas's texture, made anew if the atlas has changed size, which loses
+# what the texture held.
+function _atlas_texture!(w)
+    width, height = size(w.gui.atlas.pixels)
+    texture = w.texture
+    if texture === nothing || (texture.width, texture.height) != (width, height)
+        texture === nothing || _destroy(texture)
+        w.texture = nothing
+        texture = w.texture = _create_texture(w, width, height, ATLAS_TEXTURE)
+        w.atlas_lost = true
+    end
+    return texture
+end
+
+# The texture that the frame's color images share, grown if they do not fit
+# in it. It only ever grows, and what is left in it from earlier frames is
+# never sampled.
+function _image_texture!(w)
     width, height = w.image_canvas
+    texture = w.image_texture
     if texture === nothing
         texture = w.image_texture = _create_texture(w, width, height, IMAGES_TEXTURE)
     elseif texture.width < width || texture.height < height
-        # Pending frames still draw with the old image.
-        @vkcheck vkDeviceWaitIdle(g, g.device)
         # Grow by more than is needed, so that this does not happen often.
         new_width = max(width, texture.width)
         new_height = min(max(nextpow(2, height), texture.height), w.max_texture_size)
@@ -1653,63 +1633,62 @@ function _upload_images!(w, slot::FrameSlot)
         w.image_texture = nothing
         texture = w.image_texture = _create_texture(w, new_width, new_height, IMAGES_TEXTURE)
     end
-    staging = slot.image_staging
-    if staging === nothing || staging.size < 4 * width * height
-        staging === nothing || _destroy(g, staging)
-        slot.image_staging = nothing
-        staging = slot.image_staging = HostBuffer(g, max(4 * width * height, 4096),
-                                                  VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
-    end
-    destination = Ptr{UInt8}(staging.pointer)
-    bytes = Base.cconvert(Ptr{UInt8}, w.image_bytes)
-    GC.@preserve bytes begin
-        source = Base.unsafe_convert(Ptr{UInt8}, bytes)
-        for (image, (x, y)) in zip(w.frame_images, w.image_places), row in 0:image.height - 1
-            unsafe_copyto!(destination + 4 * ((y + row) * width + x),
-                           source + image.bytes + 4 * row * image.width, 4 * image.width)
-        end
-    end
-    _record_upload!(g, slot.command_buffer, staging, texture, width, height)
-    return
+    return texture
 end
 
-# Record the upload of what has changed in the atlas into the slot's command
-# buffer: the rows that have, or all of those in use into a new texture, or
-# into one whose contents were lost (see `_abandon_frame!`). Rows that are not
-# in use yet are never sampled, so they need not be uploaded.
-function _upload_atlas!(w, slot::FrameSlot)
+# Record the frame's uploads, which go before any render pass, all copied
+# from the one staging buffer, one after the other:
+# - the interface's vertices, into the buffer it draws them from;
+# - what has changed in the atlas: the rows that have, or all of those in use
+#   into a new texture, or into one whose contents were lost (see
+#   `_abandon_frame!`). Rows that are not in use yet are never sampled;
+# - the color images, in the places `_pack_images!` gave them.
+function _upload_frame!(w)
     g = w.graphics
+    cmd = g.frame_commands
     atlas = w.gui.atlas
     pixels = atlas.pixels                       # [column, row]: row after row, as the GPU takes them
-    width, height = size(pixels)
-    texture = w.texture
-    if texture === nothing || (texture.width, texture.height) != (width, height)
-        if texture !== nothing
-            # Pending frames still draw with the old image.
-            @vkcheck vkDeviceWaitIdle(g, g.device)
-            _destroy(texture)
-            w.texture = nothing
-        end
-        texture = w.texture = _create_texture(w, width, height, ATLAS_TEXTURE)
-        w.atlas_lost = true
-    end
+    atlas_width, atlas_height = size(pixels)
+    atlas_texture = _atlas_texture!(w)
     keep = !w.atlas_lost
     top, bottom = keep ? (atlas.dirty_top, atlas.dirty_bottom) : (0, _used_rows(atlas))
-    top < bottom || return
-    # Writing new pixels into the same image needs no waiting: the GPU runs
-    # this copy after the frames that were submitted before it.
-    bytes = 4 * width * (bottom - top)
-    staging = slot.staging
-    if staging === nothing || staging.size < bytes
-        staging === nothing || _destroy(g, staging)
-        slot.staging = nothing
-        staging = slot.staging = HostBuffer(g, max(bytes, 1 << 16), VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
+    rows = max(bottom - top, 0)
+    image_width, image_height = isempty(w.frame_images) ? (0, 0) : w.image_canvas
+    # Each part starts at a multiple of 4 bytes, as copies into images need:
+    # a vertex is 20 bytes, a texel 4.
+    vertex_bytes = sizeof(w.vertices)
+    atlas_bytes = 4 * atlas_width * rows
+    image_bytes = 4 * image_width * image_height
+    staging = g.staging = _room(_cpu_buffer!, g, g.staging, vertex_bytes + atlas_bytes + image_bytes)
+    if vertex_bytes > 0
+        buffer = g.vertex_buffer = _room(_gpu_buffer!, g, g.vertex_buffer, vertex_bytes)
+        _copy_to_mapped!(staging.pointer, w.vertices)
+        vkCmdCopyBuffer(g, cmd, staging.handle, buffer.handle, 1, Ref(VkBufferCopy(0, 0, vertex_bytes)))
+        _memory_barrier!(g, cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                         VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT)
     end
-    _copy_to_mapped!(staging.pointer, view(vec(pixels), width * top + 1:width * bottom))
-    _record_upload!(g, slot.command_buffer, staging, texture, width, bottom - top; top, keep)
-    atlas.dirty_top, atlas.dirty_bottom = height, 0
-    w.atlas_lost = false
-    return nothing
+    if rows > 0
+        _copy_to_mapped!(staging.pointer + vertex_bytes,
+                         view(vec(pixels), atlas_width * top + 1:atlas_width * bottom))
+        _record_upload!(g, cmd, staging, atlas_texture, atlas_width, rows; offset = vertex_bytes, top, keep)
+        atlas.dirty_top, atlas.dirty_bottom = atlas_height, 0
+        w.atlas_lost = false
+    end
+    if image_bytes > 0
+        texture = _image_texture!(w)
+        offset = vertex_bytes + atlas_bytes
+        destination = Ptr{UInt8}(staging.pointer) + offset
+        bytes = Base.cconvert(Ptr{UInt8}, w.image_bytes)
+        GC.@preserve bytes begin
+            source = Base.unsafe_convert(Ptr{UInt8}, bytes)
+            for (image, (x, y)) in zip(w.frame_images, w.image_places), row in 0:image.height - 1
+                unsafe_copyto!(destination + 4 * ((y + row) * image_width + x),
+                               source + image.bytes + 4 * row * image.width, 4 * image.width)
+            end
+        end
+        _record_upload!(g, cmd, staging, texture, image_width, image_height; offset)
+    end
+    return
 end
 
 # ---------------------------------------------------------------------------
@@ -1718,11 +1697,6 @@ end
 # Waiting for the GPU or for the display's next refresh can take a whole frame
 # time. Such functions are called GC-safe (see `VK_GC_SAFE_COMMANDS`), so that
 # a task on another thread that needs to collect garbage does not wait for them.
-
-function _wait_fence(w, slot::FrameSlot)
-    @vkcheck vkWaitForFences(w, w.device, 1, Ref(slot.fence), VK_TRUE, typemax(UInt64))
-    return
-end
 
 # Returns (image index, result code); the code may be an error.
 function _acquire_next_image(w, target::Target, semaphore::VkSemaphore, timeout_ns::Integer)
@@ -1745,9 +1719,9 @@ const ACQUIRE_TIMEOUT_NS = 250_000_000
 
 # Returns the index of the swapchain image to draw to, or `nothing` if no
 # image can be had right now.
-function _acquire!(w, slot::FrameSlot)
+function _acquire!(w)
     target = w.target::Target
-    index, code = _acquire_next_image(w, target, slot.image_available, ACQUIRE_TIMEOUT_NS)
+    index, code = _acquire_next_image(w, target, w.graphics.image_available, ACQUIRE_TIMEOUT_NS)
     if code == VK_ERROR_OUT_OF_DATE_KHR
         target.stale = true
         return nothing
@@ -1760,14 +1734,14 @@ function _acquire!(w, slot::FrameSlot)
     return index
 end
 
-function _record_gui!(w, slot::FrameSlot, pipeline::VkPipeline)
+function _record_gui!(w, pipeline::VkPipeline)
     isempty(w.batches) && return
     g = w.graphics
-    cmd = slot.command_buffer
+    cmd = g.frame_commands
     width, height = w.size
     vkCmdBindPipeline(g, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline)
     vkCmdSetViewport(g, cmd, 0, 1, Ref(VkViewport(0, 0, width, height, 0, 1)))
-    vkCmdBindVertexBuffers(g, cmd, 0, 1, Ref((slot.vertex_buffer::HostBuffer).buffer), Ref(UInt64(0)))
+    vkCmdBindVertexBuffers(g, cmd, 0, 1, Ref((g.vertex_buffer::GPUBuffer).handle), Ref(UInt64(0)))
     current = (Int32(-1), Int32(-1), Int32(-1))    # what the shader is set up to draw from, and how
     for batch in w.batches
         if (batch.texture, batch.sampler, batch.mode) != current
@@ -1782,47 +1756,6 @@ function _record_gui!(w, slot::FrameSlot, pipeline::VkPipeline)
         vkCmdDraw(g, cmd, batch.count, 1, batch.first, 0)
     end
     return
-end
-
-function _upload_vertices!(w, slot::FrameSlot)
-    vertices = w.vertices
-    isempty(vertices) && return
-    bytes = sizeof(vertices)
-    buffer = slot.vertex_buffer
-    if buffer === nothing || buffer.size < bytes
-        buffer === nothing || _destroy(w.graphics, buffer)
-        slot.vertex_buffer = nothing
-        buffer = slot.vertex_buffer = HostBuffer(w.graphics, max(2 * bytes, 1 << 16),
-                                                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
-    end
-    _copy_to_mapped!(buffer.pointer, vertices)
-    return
-end
-
-function _create_frame_slots!(g::Graphics)
-    device = g.device
-    buffers = Vector{VkCommandBuffer}(undef, FRAMES_IN_FLIGHT)
-    info = @vkstruct VkCommandBufferAllocateInfo(commandPool = g.command_pool,
-        level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, commandBufferCount = FRAMES_IN_FLIGHT)
-    @vkcheck vkAllocateCommandBuffers(g, device, info, buffers)
-    for buffer in buffers
-        slot = FrameSlot(buffer, VkFence(C_NULL), VkSemaphore(C_NULL), nothing, nothing, nothing)
-        push!(g.frames, slot)       # first, so that a failure below still releases it
-        slot.fence = _create_fence(g, device)
-        slot.image_available = _create_semaphore(g, device)
-    end
-    return
-end
-
-function _destroy(g::Graphics, slot::FrameSlot)
-    vkDestroyFence(g, g.device, slot.fence, C_NULL)
-    vkDestroySemaphore(g, g.device, slot.image_available, C_NULL)
-    slot.fence, slot.image_available = VkFence(C_NULL), VkSemaphore(C_NULL)
-    slot.vertex_buffer === nothing || _destroy(g, slot.vertex_buffer)
-    slot.staging === nothing || _destroy(g, slot.staging)
-    slot.image_staging === nothing || _destroy(g, slot.image_staging)
-    slot.vertex_buffer = slot.staging = slot.image_staging = nothing
-    return nothing   # the command buffer goes with its pool
 end
 
 # Bind the window's arrays of textures and samplers as set 0, for every
@@ -1844,53 +1777,34 @@ function _begin_commands(vk, cmd::VkCommandBuffer)
     return
 end
 
-# Submit the slot's command buffer. With `wait` and `signal`, the commands
-# wait for the first semaphore before drawing and signal the second when done.
-function _submit(w, slot::FrameSlot, wait::VkSemaphore = VkSemaphore(C_NULL),
-                 signal::VkSemaphore = VkSemaphore(C_NULL))
-    @vkcheck vkResetFences(w, w.device, 1, Ref(slot.fence))
-    info = isnull(wait) ? @vkstruct(VkSubmitInfo(pCommandBuffers = slot.command_buffer)) :
-        @vkstruct(VkSubmitInfo(pWaitSemaphores = wait,
-            pWaitDstStageMask = _flags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),
-            pCommandBuffers = slot.command_buffer, pSignalSemaphores = signal))
-    @vkcheck vkQueueSubmit(w, w.queue, 1, info, slot.fence)
-    return
-end
-
-# The first half of a frame: get the image to draw to, start the slot's command
+# The first half of a frame: get the image to draw to, start the frame's command
 # buffer, and record the uploads the interface needs, which go before any
 # render pass. Returns the index of the image, or `nothing` if there is no
 # image to be had right now.
 function _begin_frame!(w)
-    slot = w.frames[w.frame_index]
-    # Returns at once: every frame is waited for before `submit_commands!` returns.
-    # Kept for a frame whose wait was cut short by an error.
-    _wait_fence(w, slot)
     _ensure_target!(w) || return nothing
     target = w.target::Target
     onscreen = !isnull(target.swapchain)
     image_index = 0
     if onscreen
-        acquired = _acquire!(w, slot)
+        acquired = _acquire!(w)
         if acquired === nothing && target.stale
             # Out of date: rebuild once and try again.
             _ensure_target!(w) || return nothing
             target = w.target::Target
-            acquired = _acquire!(w, slot)
+            acquired = _acquire!(w)
         end
         acquired === nothing && return nothing
         image_index = acquired
     end
     started = false
     try
-        _upload_vertices!(w, slot)
-        _begin_commands(w, slot.command_buffer)
-        _bind_textures!(w.graphics, slot.command_buffer)
-        _upload_atlas!(w, slot)
-        _upload_images!(w, slot)
+        cmd = w.graphics.frame_commands
+        _begin_commands(w, cmd)
+        _bind_textures!(w.graphics, cmd)
+        _upload_frame!(w)
         # What was in the images is not kept. From here to the end of the
         # frame they are in the layouts that render passes draw to them in.
-        cmd = slot.command_buffer
         _transition!(w, cmd, target.color_images[image_index + 1], 0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
@@ -1926,14 +1840,14 @@ end
 # The second half: submit what was recorded, queue the image for the display,
 # and wait.
 function _end_frame!(w, image_index::Int)
-    slot = w.frames[w.frame_index]
+    g = w.graphics
     target = w.target::Target
     onscreen = !isnull(target.swapchain)
     submitted = false
     try
         # The image leaves the layout it was drawn to in: for the display, or
         # for `screenshot` to copy from.
-        cmd, image = slot.command_buffer, target.color_images[image_index + 1]
+        cmd, image = g.frame_commands, target.color_images[image_index + 1]
         if onscreen
             _transition!(w, cmd, image, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0,
                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
@@ -1944,48 +1858,46 @@ function _end_frame!(w, image_index::Int)
                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT)
             readback = target.readback
             if readback !== nothing
-                vkCmdCopyImageToBuffer(w, cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer, 1,
+                vkCmdCopyImageToBuffer(w, cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.handle, 1,
                                        Ref(_whole_image(target.width, target.height)))
-                # For the CPU to read once the frame's fence has been signaled.
-                barrier = @vkstruct VkMemoryBarrier(srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-                                                    dstAccessMask = VK_ACCESS_HOST_READ_BIT)
-                vkCmdPipelineBarrier(w, cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
-                                     1, barrier, 0, C_NULL, 0, C_NULL)
             end
         end
         # Whatever the frame wrote, the CPU sees once it is done: in a
-        # `CPUBuffer` that a copy of the frame went to, for one.
+        # `CPUBuffer` that a copy of the frame went to, for one, or the readback.
         _memory_barrier!(w, cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
                          VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT)
         @vkcheck vkEndCommandBuffer(w, cmd)
-        if onscreen
-            _submit(w, slot, slot.image_available, target.render_finished[image_index + 1])
-        else
-            _submit(w, slot)
-            target.rendered = true
-        end
+        info = onscreen ?
+            @vkstruct(VkSubmitInfo(pWaitSemaphores = g.image_available,
+                pWaitDstStageMask = _flags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),
+                pCommandBuffers = cmd, pSignalSemaphores = target.render_finished[image_index + 1])) :
+            @vkstruct(VkSubmitInfo(pCommandBuffers = cmd))
+        @vkcheck vkQueueSubmit(w, w.queue, 1, info, VkFence(C_NULL))
+        target.rendered = !onscreen
         submitted = true
     finally
         submitted || _abandon_frame!(w)
     end
-    w.frame_index = mod1(w.frame_index + 1, FRAMES_IN_FLIGHT)
-    if onscreen
-        # Queues the image for display; the GPU may not have drawn it yet.
-        _before_present(w.handle)
-        code = _queue_present(w, target, image_index)
-        if code == VK_ERROR_OUT_OF_DATE_KHR || code == VK_SUBOPTIMAL_KHR
-            target.stale = true
-        else
-            _vk_checked(code, "vkQueuePresentKHR")
+    try
+        if onscreen
+            # Queues the image for display; the GPU may not have drawn it yet.
+            _before_present(w.handle)
+            code = _queue_present(w, target, image_index)
+            if code == VK_ERROR_OUT_OF_DATE_KHR || code == VK_SUBOPTIMAL_KHR
+                target.stale = true
+            else
+                _vk_checked(code, "vkQueuePresentKHR")
+            end
+            @atomic w.inbox.presented = _pack_size(target.width, target.height)
+            @atomic w.inbox.frames += 1
         end
-        @atomic w.inbox.presented = _pack_size(target.width, target.height)
-        @atomic w.inbox.frames += 1
+    finally
+        # The frame is not done until the GPU has drawn it, and the next one is
+        # not started before that: frames that wait for the GPU are frames drawn
+        # from old input. There is no limit on this wait. A program whose frames
+        # take long is slow, and should look it.
+        @vkcheck vkQueueWaitIdle(w, w.queue)
     end
-    # The frame is not done until the GPU has drawn it, and the next one is
-    # not started before that: frames that wait for the GPU are frames drawn
-    # from old input. There is no limit on this wait. A program whose frames
-    # take long is slow, and should look it.
-    _wait_fence(w, slot)
     # Only now for the display, and that wait has a limit of its own.
     onscreen && _after_present(w.handle)
     target.readback === nothing || _show_frame!(w, target)
@@ -2008,7 +1920,7 @@ function _show_frame!(w, target::Target)
     # it is due. The thread sleeps, as it would in the driver with a GPU: a
     # task's `sleep` is too coarse to keep a steady 60 a second.
     g.show_paced || _sleep_ns(Int64(g.show_due) - Int64(time_ns()))
-    readback = target.readback::HostBuffer
+    readback = target.readback::CPUBuffer
     _before_present(w.handle)
     _request(platform, :show; handle = w.handle, width = target.width,
              height = target.height, pixels = readback.pointer)
@@ -2034,9 +1946,10 @@ function _sleep_ns(ns::Int64)
 end
 
 # A frame was begun and will not be submitted: recording it failed, or the
-# application started another one instead of ending it. Put the slot back into
-# a usable state; the swapchain image that was acquired is only recovered by
-# rebuilding the swapchain.
+# application started another one instead of ending it. Its command buffer
+# must leave the recording state, and the semaphore that the acquire signaled
+# but nothing waited on is unusable; the swapchain image that was acquired is
+# only recovered by rebuilding the swapchain.
 function _abandon_frame!(w)
     w.pending = 0
     w.in_pass = false
@@ -2048,27 +1961,14 @@ function _abandon_frame!(w)
     target = w.target
     target === nothing && return
     target.stale = true
-    _recover_slot!(w, w.frames[w.frame_index], !isnull(target.swapchain))
-    return
-end
-
-# After a frame that was started in `slot` was not submitted: its fence must
-# read as signaled again, its command buffer must leave the recording state,
-# and a semaphore that an acquire signaled but nothing waited on is unusable.
-function _recover_slot!(w, slot::FrameSlot, acquired::Bool)
-    device = w.device
-    @vkcheck vkDeviceWaitIdle(w, device)
-    if vkGetFenceStatus(w, device, slot.fence) != VK_SUCCESS
-        vkDestroyFence(w, device, slot.fence, C_NULL)
-        slot.fence = VkFence(C_NULL)
-        slot.fence = _create_fence(w, device)
+    g = w.graphics
+    @vkcheck vkDeviceWaitIdle(g, g.device)
+    if !isnull(target.swapchain)
+        vkDestroySemaphore(g, g.device, g.image_available, C_NULL)
+        g.image_available = VkSemaphore(C_NULL)
+        g.image_available = _create_semaphore(g, g.device)
     end
-    if acquired
-        vkDestroySemaphore(w, device, slot.image_available, C_NULL)
-        slot.image_available = VkSemaphore(C_NULL)
-        slot.image_available = _create_semaphore(w, device)
-    end
-    vkResetCommandBuffer(w, slot.command_buffer, 0)
+    vkResetCommandBuffer(g, g.frame_commands, 0)
     return
 end
 
@@ -2120,24 +2020,13 @@ function _read_pixels(w)
         "nothing has been drawn yet; call `end_drawing!` before `screenshot`")
     w.pending == 0 || error("a frame is being recorded; call `submit_commands!` before `screenshot`")
     g = w.graphics
-    @vkcheck vkDeviceWaitIdle(g, g.device)   # the frame to read, and every slot, is finished
-    slot = w.frames[w.frame_index]
     width, height = target.width, target.height
-    readback = HostBuffer(g, 4 * width * height, VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+    readback = _cpu_buffer!(g, 4 * width * height)
     try
-        cmd = slot.command_buffer
-        _begin_commands(g, cmd)
-        vkCmdCopyImageToBuffer(g, cmd, target.color_images[1], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                               readback.buffer, 1, Ref(_whole_image(width, height)))
-        @vkcheck vkEndCommandBuffer(g, cmd)
-        submitted = false
-        try
-            _submit(w, slot)
-            submitted = true
-        finally
-            submitted || _recover_slot!(w, slot, false)
+        _run_commands(g) do cmd
+            vkCmdCopyImageToBuffer(g, cmd, target.color_images[1], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                   readback.handle, 1, Ref(_whole_image(width, height)))
         end
-        _wait_fence(w, slot)
         # The GPU image is row after row; Julia images are indexed [row, column].
         if w.color_format == VK_FORMAT_B8G8R8A8_SRGB
             rows = _copy_from_c!(Matrix{BGRA{N0f8}}(undef, width, height), readback.pointer)
@@ -2146,6 +2035,6 @@ function _read_pixels(w)
         rows = _copy_from_c!(Matrix{RGBA{N0f8}}(undef, width, height), readback.pointer)
         return permutedims(map!(_straight_alpha, rows, rows))
     finally
-        _destroy(g, readback)
+        close(readback)
     end
 end

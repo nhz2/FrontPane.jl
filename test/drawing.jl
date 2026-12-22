@@ -1754,6 +1754,18 @@ end
     close(other)
     @test !isopen(theirs) && !isopen(mine)
 
+    # A copy that fails leaves no buffer behind.
+    held = length(window.graphics.cpu_buffers), length(window.graphics.buffers)
+    @test_throws ErrorException GPUBuffer(window, 1:100)        # not laid out in memory as an `Array`
+    @test_throws ErrorException CPUBuffer(window, 1:100)
+    @test (length(window.graphics.cpu_buffers), length(window.graphics.buffers)) == held
+    # Closing the window while a frame is recorded: ending it is an error that says so.
+    doomed = headless(size = (4, 4))
+    begin_drawing!(doomed)
+    frame_commands = begin_commands!(doomed)
+    close(doomed)
+    @test occursin("window was closed", message(() -> submit_commands!(frame_commands)))
+
     # Shaders draw what is copied in the frame before the pass.
     covering(color) = [SceneVertex((x, y, 0, 1), color) for (x, y) in ((-1, -1), (3, -1), (-1, 3))]
     pipeline = GPUPipeline(window, SCENE_VERTEX, SCENE_FRAGMENT)

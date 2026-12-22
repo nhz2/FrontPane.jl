@@ -73,12 +73,15 @@ numbers, so a `vec3` is an `NTuple{3,Float32}` and nothing has to be padded.
 
 The buffer is destroyed by `close(buffer)`, or with its window.
 """
-function GPUBuffer(window::Window, bytes::Integer)
+GPUBuffer(window::Window, bytes::Integer) = _gpu_buffer!(_open_graphics(window), bytes)
+
+# A `GPUBuffer` of `g`'s window, which is added to its list of buffers.
+function _gpu_buffer!(g::Graphics, bytes::Integer)
     usage = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
             VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
             VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
             VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
-    return _make_buffer(window, bytes, usage) do g, requirements
+    return _make_buffer(g, bytes, usage) do requirements
         kind = _memory_type(g, g.physical_device, requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
         flags = @vkstruct VkMemoryAllocateFlagsInfo(flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT)
         return kind, flags
@@ -87,7 +90,7 @@ end
 
 function GPUBuffer(window::Window, data::AbstractArray{T}) where {T}
     _check_plain(T)
-    buffer = GPUBuffer(window, length(data) * sizeof(T))
+    buffer = _gpu_buffer!(_open_graphics(window), length(data) * sizeof(T))
     try
         _upload!(buffer, data)
     catch
@@ -133,9 +136,14 @@ that uses them, as `write_buffer!` may for large copies, does so itself.
 
 The buffer is destroyed by `close(buffer)`, or with its window.
 """
-function CPUBuffer(window::Window, bytes::Integer)
+CPUBuffer(window::Window, bytes::Integer) = _cpu_buffer!(_open_graphics(window), bytes)
+CPUBuffer(window::Window, data::AbstractArray) = _cpu_buffer!(_open_graphics(window), data)
+
+# A `CPUBuffer` of `g`'s window, of `bytes` bytes or a copy of `data`, which is
+# added to its list of buffers.
+function _cpu_buffer!(g::Graphics, bytes::Integer)
     usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
-    return _make_buffer(window, bytes, usage) do g, requirements
+    return _make_buffer(g, bytes, usage) do requirements
         # Coherent, so that nothing has to be flushed; cached if it can be.
         coherent = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
         kind = something(
@@ -146,27 +154,35 @@ function CPUBuffer(window::Window, bytes::Integer)
     end
 end
 
-function CPUBuffer(window::Window, data::AbstractArray{T}) where {T}
+function _cpu_buffer!(g::Graphics, data::AbstractArray{T}) where {T}
     _check_plain(T)
-    buffer = CPUBuffer(window, length(data) * sizeof(T))
-    _copy_to_mapped!(buffer.pointer, data)
+    buffer = _cpu_buffer!(g, length(data) * sizeof(T))
+    try
+        _copy_to_mapped!(buffer.pointer, data)
+    catch
+        close(buffer)
+        rethrow()
+    end
     return buffer
 end
 
-# A buffer of `bytes` bytes for `usage`, in the memory type that
-# `memory(graphics, requirements)` gives, with what goes in the `pNext` of its
-# allocation.
-function _make_buffer(memory::F, window::Window, bytes::Integer, usage) where {F}
+function _open_graphics(window::Window)
     window.open || throw(ArgumentError("the window is closed"))
+    return window.graphics
+end
+
+# A buffer of `bytes` bytes for `usage`, in the memory type that
+# `memory(requirements)` gives, with what goes in the `pNext` of its
+# allocation.
+function _make_buffer(memory::F, g::Graphics, bytes::Integer, usage) where {F}
     bytes > 0 || throw(ArgumentError("a buffer needs a size of at least one byte"))
-    g = window.graphics
     device = g.device
     info = @vkstruct VkBufferCreateInfo(size = bytes, usage = usage, sharingMode = VK_SHARING_MODE_EXCLUSIVE)
     handle = @vkout VkBuffer vkCreateBuffer(g, device, info, C_NULL)
     allocation = VkDeviceMemory(C_NULL)
     try
         requirements = @vkout VkMemoryRequirements vkGetBufferMemoryRequirements(g, device, handle)
-        kind, next = memory(g, requirements)
+        kind, next = memory(requirements)
         info = next === nothing ?
             @vkstruct(VkMemoryAllocateInfo(allocationSize = requirements.size, memoryTypeIndex = kind)) :
             @vkstruct(VkMemoryAllocateInfo(allocationSize = requirements.size, memoryTypeIndex = kind, pNext = next))
@@ -195,17 +211,13 @@ end
 function _upload!(buffer::GPUBuffer, data::AbstractArray)
     bytes = buffer.size
     g = buffer.graphics::Graphics
-    staging = HostBuffer(g, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
+    staging = _cpu_buffer!(g, data)
     try
-        _copy_to_mapped!(staging.pointer, data)
         _run_commands(g) do cmd
-            vkCmdCopyBuffer(g, cmd, staging.buffer, buffer.handle, 1, Ref(VkBufferCopy(0, 0, bytes)))
-            _memory_barrier!(g, cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                             VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT)
+            vkCmdCopyBuffer(g, cmd, staging.handle, buffer.handle, 1, Ref(VkBufferCopy(0, 0, bytes)))
         end
     finally
-        _destroy(g, staging)
+        close(staging)
     end
     return
 end
