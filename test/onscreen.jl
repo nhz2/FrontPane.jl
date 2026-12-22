@@ -97,11 +97,13 @@ end
     begin_drawing!(with_icon); end_drawing!(with_icon)
     backend = FrontPane.PLATFORM[].backend
     if isdefined(FrontPane, :X11Backend) && backend isa FrontPane.X11Backend
-        type, format = Ref{FrontPane.XAtom}(0), Ref{Cint}(0)
+        type, format = Ref{Culong}(0), Ref{Cint}(0)
         items, remaining, data = Ref{Culong}(0), Ref{Culong}(0), Ref{Ptr{UInt8}}(C_NULL)
+        # The types are C's, not the backend's names for them: Julia looks
+        # those up on every system, also where this does not run.
         ccall((:XGetWindowProperty, FrontPane.libX11), Cint,
-              (Ptr{Cvoid}, FrontPane.XID, FrontPane.XAtom, Clong, Clong, Cint, FrontPane.XAtom,
-               Ptr{FrontPane.XAtom}, Ptr{Cint}, Ptr{Culong}, Ptr{Culong}, Ptr{Ptr{UInt8}}),
+              (Ptr{Cvoid}, Culong, Culong, Clong, Clong, Cint, Culong,
+               Ptr{Culong}, Ptr{Cint}, Ptr{Culong}, Ptr{Culong}, Ptr{Ptr{UInt8}}),
               backend.display, FrontPane._window_id(with_icon.handle),
               FrontPane._x11_atom(backend.display, "_NET_WM_ICON"), 0, 1000, 0, 6,     # CARDINAL
               type, format, items, remaining, data)
