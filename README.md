@@ -3,7 +3,7 @@
 > [!NOTE]
 > This package was vibe coded with [Claude Code](https://claude.com/claude-code).
 >
-> It has not been released yet, so the API may still change a lot.
+> This package is a WIP. The API may still change a lot.
 
 FrontPane is for Julia desktop applications that draw a **3D scene with
 Vulkan** and put a **2D user interface** over it. It gives you:
@@ -38,7 +38,7 @@ and examples, use Julia's help mode (`?GPUTexture`, for example), or
 ## 📦 Install
 
 ```
-pkg> add https://github.com/nhz2/FrontPane.jl
+pkg> add FrontPane
 ```
 
 ## 🚀 Your first window
