@@ -1596,14 +1596,13 @@ _check_drawing(window::Window) = window.drawing || throw(ArgumentError(
 """
     request_frame_info!(window) -> Bool
 
-Ask, before [`end_drawing!`](@ref) or [`begin_commands!`](@ref), for an
-`EventTags.frame_info` event that tells when this frame was presented. A frame
-that is dropped gets none. Returns `false`, and there will be no event, if the
-window system cannot tell: only Wayland can. A headless window's events come
-from [`feed_frame_info!`](@ref).
+Request an `EventTags.frame_info` event that tells when the current frame was
+presented. Call this before [`end_drawing!`](@ref) or [`begin_commands!`](@ref).
+There is no event for a frame that is dropped.
 
-The event ends [`wait_events!`](@ref) like any other: a loop that draws after
-each event, and asks for every frame, never rests.
+Returns `false` if the window system does not support this. Currently only
+Wayland and headless windows support it. In a headless window,
+[`feed_frame_info!`](@ref) sends the event.
 """
 function request_frame_info!(window::Window)
     _check_open(window)
