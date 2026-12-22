@@ -101,12 +101,12 @@ end
         items, remaining, data = Ref{Culong}(0), Ref{Culong}(0), Ref{Ptr{UInt8}}(C_NULL)
         # The types are C's, not the backend's names for them: Julia looks
         # those up on every system, also where this does not run.
-        ccall((:XGetWindowProperty, FrontPane.libX11), Cint,
-              (Ptr{Cvoid}, Culong, Culong, Clong, Clong, Cint, Culong,
-               Ptr{Culong}, Ptr{Cint}, Ptr{Culong}, Ptr{Culong}, Ptr{Ptr{UInt8}}),
-              backend.display, FrontPane._window_id(with_icon.handle),
-              FrontPane._x11_atom(backend.display, "_NET_WM_ICON"), 0, 1000, 0, 6,     # CARDINAL
-              type, format, items, remaining, data)
+        @ccall FrontPane.libX11.XGetWindowProperty(
+            backend.display::Ptr{Cvoid}, FrontPane._window_id(with_icon.handle)::Culong,
+            FrontPane._x11_atom(backend.display, "_NET_WM_ICON")::Culong, 0::Clong, 1000::Clong, 0::Cint,
+            6::Culong,                                                                   # CARDINAL
+            type::Ptr{Culong}, format::Ptr{Cint}, items::Ptr{Culong}, remaining::Ptr{Culong},
+            data::Ptr{Ptr{UInt8}})::Cint
         # 32-bit items, as C longs that Xlib fills in with their sign.
         values = [unsafe_load(Ptr{Culong}(data[]), i) % UInt32 for i in 1:Int(items[])]
         ccall((:XFree, FrontPane.libX11), Cint, (Ptr{Cvoid},), data[])
