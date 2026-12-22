@@ -96,22 +96,23 @@ end
     with_icon = open_window(; size = (100, 100), icon = [large, fill(RGBA{N0f8}(0, 0, 1, 1), 1, 1)])
     begin_drawing!(with_icon); end_drawing!(with_icon)
     backend = FrontPane.PLATFORM[].backend
-    if isdefined(FrontPane, :X11Backend) && backend isa FrontPane.X11Backend
-        type, format = Ref{Culong}(0), Ref{Cint}(0)
-        items, remaining, data = Ref{Culong}(0), Ref{Culong}(0), Ref{Ptr{UInt8}}(C_NULL)
-        # The types are C's, not the backend's names for them: Julia looks
-        # those up on every system, also where this does not run.
-        @ccall FrontPane.libX11.XGetWindowProperty(
-            backend.display::Ptr{Cvoid}, FrontPane._window_id(with_icon.handle)::Culong,
-            FrontPane._x11_atom(backend.display, "_NET_WM_ICON")::Culong, 0::Clong, 1000::Clong, 0::Cint,
-            6::Culong,                                                                   # CARDINAL
-            type::Ptr{Culong}, format::Ptr{Cint}, items::Ptr{Culong}, remaining::Ptr{Culong},
-            data::Ptr{Ptr{UInt8}})::Cint
-        # 32-bit items, as C longs that Xlib fills in with their sign.
-        values = [unsafe_load(Ptr{Culong}(data[]), i) % UInt32 for i in 1:Int(items[])]
-        ccall((:XFree, FrontPane.libX11), Cint, (Ptr{Cvoid},), data[])
-        @test format[] == 32 && values[1:3] == [1, 1, 0xff0000ff] && length(values) == 3 + 18
-        @test values[4:5] == [4, 4] && values[6 + 1] == 0x99ff9900 && count(!iszero, values[6:end]) == 1
+    # `@static`, as the types in a `@ccall` are looked up even if it does not run.
+    @static if isdefined(FrontPane, :X11Backend)
+        if backend isa FrontPane.X11Backend
+            type, format = Ref{FrontPane.XAtom}(0), Ref{Cint}(0)
+            items, remaining, data = Ref{Culong}(0), Ref{Culong}(0), Ref{Ptr{UInt8}}(C_NULL)
+            @ccall FrontPane.libX11.XGetWindowProperty(
+                backend.display::Ptr{Cvoid}, FrontPane._window_id(with_icon.handle)::FrontPane.XID,
+                FrontPane._x11_atom(backend.display, "_NET_WM_ICON")::FrontPane.XAtom,
+                0::Clong, 1000::Clong, 0::Cint, 6::FrontPane.XAtom,                      # CARDINAL
+                type::Ptr{FrontPane.XAtom}, format::Ptr{Cint}, items::Ptr{Culong}, remaining::Ptr{Culong},
+                data::Ptr{Ptr{UInt8}})::Cint
+            # 32-bit items, as C longs that Xlib fills in with their sign.
+            values = [unsafe_load(Ptr{Culong}(data[]), i) % UInt32 for i in 1:Int(items[])]
+            @ccall FrontPane.libX11.XFree(data[]::Ptr{Cvoid})::Cint
+            @test format[] == 32 && values[1:3] == [1, 1, 0xff0000ff] && length(values) == 3 + 18
+            @test values[4:5] == [4, 4] && values[6 + 1] == 0x99ff9900 && count(!iszero, values[6:end]) == 1
+        end
     end
     close(with_icon)
     # The X11 backend, fed X events addressed to our own window: the same
