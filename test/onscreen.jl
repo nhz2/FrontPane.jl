@@ -4,6 +4,94 @@
 # An on-screen window's clock: real time since it opened, in nanoseconds.
 clock(window) = FrontPane._clock(window.inbox)
 
+# Whether the window system can say when frames are presented.
+function knows_frame_info()
+    backend = FrontPane.PLATFORM[].backend
+    isdefined(FrontPane, :WaylandBackend) && backend isa FrontPane.WaylandBackend || return false
+    backend.presentation == C_NULL && @info "not tested: this compositor has no wp_presentation"
+    return backend.presentation != C_NULL
+end
+
+is_frame_info(event) = event.tag === EventTags.frame_info
+frame_infos(events) = [event.frame_info for event in events if is_frame_info(event)]
+
+# Take the `frame_info` events that come, until that of frame `last` has.
+function wait_frame_infos!(answers, window, last)
+    deadline = clock(window) + 5_000_000_000
+    while (isempty(answers) || answers[end].frame_info.frame < last) && clock(window) < deadline
+        append!(answers, filter(is_frame_info, wait_events!(window, deadline)))
+        empty!(window.events)
+    end
+    return answers
+end
+
+# When frames are presented: the window says, on Wayland, for those it is asked about.
+function check_frame_info(window)
+    known = knows_frame_info()
+    answers = Event[]
+    began = Dict{Int,Int64}()
+    asked = Int[]
+    for i in 1:20
+        begin_drawing!(window)
+        append!(answers, filter(is_frame_info, window.frame_events))
+        began[window.frame] = window.time
+        rect!(window, 0, 0, window.size[1], window.size[2], colorant"orange")
+        requested = iseven(i) && request_frame_info!(window)
+        @test requested == (known && iseven(i))
+        end_drawing!(window) && requested && push!(asked, window.frame)
+    end
+    known && !isempty(asked) || return
+    wait_frame_infos!(answers, window, last(asked))
+    @test [info.frame for info in frame_infos(answers)] == asked    # each once, in order, and no others
+    filter!(event -> event.frame_info.shown, answers)
+    @test !isempty(answers)                                 # the window may be covered, but hardly all this time
+    # Compositors may say so ahead of time, but not by much.
+    @test all(event -> began[event.frame_info.frame] < event.frame_info.time < event.time + 1_000_000_000, answers)
+
+    # Two that are never handed over. One is withdrawn; for the other the
+    # compositor says that it was presented 5 seconds ago, on another clock
+    # than that of `time_ns()`: CLOCK_REALTIME.
+    platform = FrontPane.PLATFORM[]
+    backend = platform.backend
+    FrontPane._before_present(window.handle, 1000, true)
+    FrontPane._before_present(window.handle, 1001, true)
+    FrontPane._present_failed(window.handle, 1001)
+    before = clock(window)
+    lock(platform.turn) do
+        presentation_clock, backend.presentation_clock = backend.presentation_clock, 0
+        feedback, frame = only(backend.windows[window.handle].feedbacks)
+        @test frame == 1000
+        seconds, nanoseconds = divrem(round(Int64, time() * 1e9) - 5_000_000_000, 1_000_000_000)
+        arguments = FrontPane.WlArgument[seconds >> 32, seconds % UInt32, nanoseconds, 8_333_333, 0, 0, 0]
+        GC.@preserve arguments FrontPane._wl_event!(backend, FrontPane.WL_FEEDBACK, feedback, 1, pointer(arguments))
+        backend.presentation_clock = presentation_clock
+        @test isempty(backend.windows[window.handle].feedbacks)
+    end
+    after = clock(window)
+    withdrawn, presented = frame_infos(poll_events!(window))
+    @test withdrawn === FrameInfo(1001, false, 0, 0)
+    @test presented.frame == 1000 && presented.shown && presented.refresh == 8_333_333
+    @test before - 1_000_000 < presented.time + 5_000_000_000 < after + 1_000_000
+    empty!(window.events)
+    return
+end
+
+# A frame that `fail` ends without the window system getting it was not shown,
+# and its event is not about the next frame, which has its own.
+function check_failed_frame(fail, window)
+    knows_frame_info() || return
+    begin_drawing!(window)
+    @test request_frame_info!(window)
+    fail(FrontPane.PLATFORM[].backend)
+    failed = window.frame
+    begin_drawing!(window)
+    @test frame_infos(window.frame_events) == [FrameInfo(failed, false, 0, 0)]
+    @test request_frame_info!(window)
+    @test end_drawing!(window)
+    @test [event.frame_info.frame for event in wait_frame_infos!(Event[], window, failed + 1)] == [failed + 1]
+    return
+end
+
 @testset "on-screen window drawn by the software renderer" begin
     # Also what is used where no GPU has what FrontPane needs.
     window = open_window(; title = "FrontPane software test", size = (160, 120), software = true,
@@ -20,6 +108,12 @@ clock(window) = FrontPane._clock(window.inbox)
             shown += end_drawing!(window)
         end
         @test shown == 10 && (@atomic window.inbox.frames) == 10
+        check_frame_info(window)
+        check_failed_frame(window) do backend
+            shm, backend.shm = backend.shm, C_NULL
+            @test_throws "shared memory" end_drawing!(window)
+            backend.shm = shm
+        end
         @test_throws ArgumentError screenshot(window)
     finally
         close(window)
@@ -45,6 +139,16 @@ end
             shown += end_drawing!(window)
         end
         @test shown == 30
+        check_frame_info(window)
+        check_failed_frame(window) do _
+            pointers = window.graphics.vk.pointers
+            index = findfirst(==(:vkQueuePresentKHR), FrontPane.VK_COMMANDS)
+            present = pointers[index]
+            pointers[index] = @cfunction((queue, info) -> Int32(FrontPane.VK_ERROR_OUT_OF_DATE_KHR), Int32,
+                                         (Ptr{Cvoid}, Ptr{Cvoid}))
+            @test end_drawing!(window)
+            pointers[index] = present
+        end
         @test_throws ArgumentError screenshot(window)
         # Fed events arrive through the same path as real ones.
         feeder = Threads.@spawn (sleep(0.05); feed_button!(window, Buttons.key_a, true))

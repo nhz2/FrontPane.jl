@@ -192,6 +192,7 @@ mutable struct Request
     const instance::VkInstance      # in for :surface
     const vk::Union{Nothing,VulkanFunctions}  # in for :surface: the instance's functions
     const pixels::Ptr{Cvoid}        # in for :show
+    const frame::Int                # in for :show: the window's number for it
     const dialog::Union{Nothing,FileDialog}    # in for :show_file_dialog and :hide_file_dialog
     handle::Ptr{Cvoid}              # in for :surface, :destroy, :show_file_dialog and
                                     # :dialog_parent, out for :create
@@ -473,19 +474,37 @@ _after_frame(::Backend) = nothing
 # asked for frames at all; it is then drawn a few times a second.
 const FRAME_WAIT_NS = 100_000_000
 
-# Tell the backend that a frame for the window `handle` is about to be handed over.
-_frame_begins(::Backend, handle::Ptr{Cvoid}) = nothing
+# Tell the backend that a frame for the window `handle` is about to be handed
+# over: number `frame` of the window. With `wants_info`, which is only given if
+# `_has_frame_info`, it is to post an `EventTags.frame_info` event for it.
+_frame_begins(::Backend, handle::Ptr{Cvoid}, frame::Int, wants_info::Bool) = nothing
+# Frame `frame` was not handed over after all: if its event is still to come,
+# post that it was not shown, and expect no answer, which would be about the
+# next frame.
+_frame_withdrawn(::Backend, handle::Ptr{Cvoid}, frame::Int) = nothing
+# Whether the window system can say when a frame was presented.
+_has_frame_info(::Backend) = false
 # Whether the window system has yet to take the frame last handed over.
 _frame_pending(::Backend, handle::Ptr{Cvoid}) = false
 # Sleep until the window system has something to say, or for so many milliseconds.
 _wait_readable(::Backend, milliseconds::Integer) = nothing
 
-function _before_present(handle::Ptr{Cvoid})
+function _can_request_frame_info()
+    platform = PLATFORM[]
+    return platform !== nothing && _may_pump(platform) && (@atomic platform.state) === :running &&
+           _has_frame_info(platform.backend::Backend)
+end
+
+_before_present(handle::Ptr{Cvoid}, frame::Int, wants_info::Bool) =
+    _tell_backend(_frame_begins, handle, frame, wants_info)
+_present_failed(handle::Ptr{Cvoid}, frame::Int) = _tell_backend(_frame_withdrawn, handle, frame)
+
+function _tell_backend(tell::F, arguments::Vararg{Any,N}) where {F,N}
     platform = PLATFORM[]
     (platform === nothing || !_may_pump(platform)) && return
     lock(platform.turn)
     try
-        (@atomic platform.state) === :running && _frame_begins(platform.backend::Backend, handle)
+        (@atomic platform.state) === :running && tell(platform.backend::Backend, arguments...)
     finally
         unlock(platform.turn)
     end
@@ -875,9 +894,9 @@ Request(op::Symbol; title::String = "", width::Integer = 0, height::Integer = 0,
         maximized::Bool = false, icon::Vector{Matrix{RGBA{N0f8}}} = _NO_ICON,
         inbox::Union{Nothing,Inbox} = nothing, instance::VkInstance = VkInstance(C_NULL),
         vk::Union{Nothing,VulkanFunctions} = nothing, pixels::Ptr{Cvoid} = C_NULL,
-        dialog::Union{Nothing,FileDialog} = nothing,
+        frame::Int = 0, dialog::Union{Nothing,FileDialog} = nothing,
         handle::Ptr{Cvoid} = C_NULL, paths::Vector{String} = _NO_PATHS) =
-    Request(op, title, width, height, maximized, icon, inbox, instance, vk, pixels, dialog, handle,
+    Request(op, title, width, height, maximized, icon, inbox, instance, vk, pixels, frame, dialog, handle,
             VkSurfaceKHR(C_NULL), "",
             paths, (DOUBLE_CLICK_TIME, DOUBLE_CLICK_DISTANCE), nothing, nothing, Waker())
 
@@ -885,9 +904,10 @@ function _request(platform::Platform, op::Symbol; title::String = "", width::Int
                   height::Integer = 0, maximized::Bool = false, icon::Vector{Matrix{RGBA{N0f8}}} = _NO_ICON,
                   inbox::Union{Nothing,Inbox} = nothing,
                   instance::VkInstance = VkInstance(C_NULL), vk::Union{Nothing,VulkanFunctions} = nothing,
-                  pixels::Ptr{Cvoid} = C_NULL, dialog::Union{Nothing,FileDialog} = nothing,
+                  pixels::Ptr{Cvoid} = C_NULL, frame::Int = 0,
+                  dialog::Union{Nothing,FileDialog} = nothing,
                   handle::Ptr{Cvoid} = C_NULL, paths::Vector{String} = _NO_PATHS)
-    request = Request(op; title, width, height, maximized, icon, inbox, instance, vk, pixels, dialog, handle, paths)
+    request = Request(op; title, width, height, maximized, icon, inbox, instance, vk, pixels, frame, dialog, handle, paths)
     _dispatch!(platform, request) || _wait!(request.done)
     # With a window more or less, there may be something to watch, or no longer.
     (op === :create || op === :destroy) && _update_watch(platform)

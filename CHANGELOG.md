@@ -22,6 +22,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   (`VK_KHR_present_wait`), so that finished frames do not pile up in its queue.
 - Frames of the software renderer are shown sooner on X11 and macOS: the wait
   that keeps them to 60 a second comes after a frame is shown, not before.
+- `request_frame_info!(window)` asks for an `EventTags.frame_info` event that
+  tells when the current frame was presented, on Wayland. `feed_frame_info!`
+  feeds one, for tests.
+- `window.frame` is the number of the current frame.
 
 ## [v0.1.0](https://github.com/nhz2/FrontPane.jl/tree/v0.1.0) - 2026-12-17
 

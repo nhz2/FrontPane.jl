@@ -11,15 +11,16 @@ from other tasks while the window is in use are [`should_close`](@ref),
 [`should_close!`](@ref), [`feed_button!`](@ref), [`feed_text!`](@ref),
 [`feed_composition!`](@ref), [`feed_mouse_position!`](@ref),
 [`feed_locked_motion!`](@ref), [`feed_scroll!`](@ref), [`feed_drag!`](@ref),
-[`feed_drag_end!`](@ref), [`feed_drop!`](@ref), [`feed_close!`](@ref) and [`feed_time!`](@ref).
+[`feed_drag_end!`](@ref), [`feed_drop!`](@ref), [`feed_visible!`](@ref),
+[`feed_frame_info!`](@ref), [`feed_close!`](@ref) and [`feed_time!`](@ref).
 
 # The clock
 Every window has a clock: nanoseconds since it was opened, as an `Int64`. All
-times in FrontPane are on it: `window.time` and `window.dt`, `event.time`,
-and the deadlines of [`wait_events!`](@ref) and [`sleep_until`](@ref). An
-on-screen window's clock is real time. A headless window's clock only moves
-when [`feed_time!`](@ref) is called, so a test decides exactly when what
-happens; a wait on it ends when enough time has been fed.
+times in FrontPane are on it: `window.time` and `window.dt`, `event.time`, the
+`time` of a [`FrameInfo`](@ref), and the deadlines of [`wait_events!`](@ref)
+and [`sleep_until`](@ref). An on-screen window's clock is real time. A headless
+window's clock only moves when [`feed_time!`](@ref) is called, so a test decides
+exactly when what happens; a wait on it ends when enough time has been fed.
 
 # Public fields
 - `events::Vector{Event}`: the event queue. [`poll_events!`](@ref) and
@@ -54,6 +55,8 @@ happens; a wait on it ends when enough time has been fed.
   together with `size`.
 - `time::Int64`: the window's clock when this frame began, in nanoseconds.
   Updated together with `size`.
+- `frame::Int`: the number of this frame, counted by [`begin_drawing!`](@ref)
+  from 1.
 - `dt::Int64`: the time between the beginnings of the previous frame and this
   one, in nanoseconds; for the first frame, since the window was opened.
   `window.dt / 1e9` is in seconds. Updated together with `size`.
@@ -92,6 +95,7 @@ mutable struct Window
     scale::Float64
     time::Int64
     dt::Int64
+    frame::Int
     background::RGBA{Float32}
     cursor::Cursor
     text_input::Union{Nothing,PixelRect}
@@ -141,8 +145,8 @@ mutable struct Window
     mouse_locked::Bool
 
     # Frames; see `begin_commands!`.
-    pending::Int        # the `serial` of the frame that was begun and not ended; 0: none
-    frame_serial::Int   # of the last frame that was begun
+    pending::Int        # `frame`, from `begin_commands!` until the frame is ended; 0: none
+    wants_frame_info::Bool      # `request_frame_info!` was called for this frame
     in_pass::Bool       # a render pass that `begin_pass!` began is in progress
     pass_target::Union{Nothing,GPUTexture}         # the texture it draws to, if it does
     pass_depth::Union{Nothing,GPUTexture}          # ... and the texture of its depths
@@ -689,7 +693,7 @@ function _open_window(title::String, width::Int, height::Int, maximized::Bool, i
         properties = @vkout VkPhysicalDeviceProperties vkGetPhysicalDeviceProperties(graphics, physical_device)
 
         window = Window(Event[], Event[], ButtonSet(), (NaN, NaN), true,
-            _unpack_size(@atomic inbox.framebuffer), (@atomic inbox.scale), Int64(0), Int64(0),
+            _unpack_size(@atomic inbox.framebuffer), (@atomic inbox.scale), Int64(0), Int64(0), 0,
             background, Cursors.arrow, nothing,
             Gui(; font, double_click_time = double_click[1], double_click_distance = double_click[2]),
             graphics.instance, physical_device, device, queue, family,
@@ -699,7 +703,7 @@ function _open_window(title::String, width::Int, height::Int, maximized::Bool, i
             nothing, nothing, nothing,
             true,
             false, Vertex[], Batch[], FrameImage[], UInt8[], Tuple{Int,Int}[], (0, 0),
-            NTuple{4,Int32}[], frames_left, (NaN, NaN), headless, false, 0, 0, false, nothing, nothing)
+            NTuple{4,Int32}[], frames_left, (NaN, NaN), headless, false, 0, false, false, nothing, nothing)
     finally
         if window === nothing
             # Opening failed part-way: undo what was done.
@@ -1119,6 +1123,18 @@ May be called from any task or thread. See also [`feed_button!`](@ref).
 """
 function feed_visible!(window::Window, visible::Bool)
     _post!(window.inbox, EventTags.visibility; state = visible)
+    return nothing
+end
+
+"""
+    feed_frame_info!(window, info::FrameInfo)
+
+Deliver an `EventTags.frame_info` event to `window`, as if the window system
+had said when a frame was presented; see [`request_frame_info!`](@ref).
+May be called from any task or thread. See also [`feed_button!`](@ref).
+"""
+function feed_frame_info!(window::Window, info::FrameInfo)
+    _post!(window.inbox, EventTags.frame_info; frame_info = info)
     return nothing
 end
 
@@ -1543,8 +1559,8 @@ which then holds this frame's events and nothing else, leaving `window.events`
 empty. The widgets react to this frame's input, and [`pressed`](@ref),
 [`scrolled`](@ref) and [`dragged`](@ref) give the application what they leave.
 
-This also updates `window.size`, `window.scale`, `window.time` and
-`window.dt`, which then stay constant until the next `begin_drawing!`, so a
+This also updates `window.size`, `window.scale`, `window.time`, `window.dt` and
+`window.frame`, which then stay constant until the next `begin_drawing!`, so a
 whole frame is laid out for one size, and animated for one moment, even if the
 user is resizing the window meanwhile. The window's texture carries over from
 earlier frames.
@@ -1567,6 +1583,8 @@ function begin_drawing!(window::Window)
     window.scale = @atomic window.inbox.scale
     now = _clock(window.inbox)
     window.dt, window.time = now - window.time, now
+    window.frame += 1
+    window.wants_frame_info = false
     window.drawing = true
     _begin_gui_frame!(window)
     return
@@ -1574,6 +1592,25 @@ end
 
 _check_drawing(window::Window) = window.drawing || throw(ArgumentError(
     "this must be called between `begin_drawing!` and `end_drawing!`"))
+
+"""
+    request_frame_info!(window) -> Bool
+
+Ask, before [`end_drawing!`](@ref) or [`begin_commands!`](@ref), for an
+`EventTags.frame_info` event that tells when this frame was presented. A frame
+that is dropped gets none. Returns `false`, and there will be no event, if the
+window system cannot tell: only Wayland can. A headless window's events come
+from [`feed_frame_info!`](@ref).
+
+The event ends [`wait_events!`](@ref) like any other: a loop that draws after
+each event, and asks for every frame, never rests.
+"""
+function request_frame_info!(window::Window)
+    _check_open(window)
+    _check_drawing(window)
+    window.wants_frame_info = window.inbox.headless || _can_request_frame_info()
+    return window.wants_frame_info
+end
 
 """
     add_to_atlas!(window, image::AbstractMatrix{RGBA{N0f8}}) -> PixelRect
@@ -2013,8 +2050,8 @@ size after the mouse has stopped.
 So a loop that calls this is held to the rate of the display, or to the rate
 of the GPU if that is slower, and the place it is held is here, at the end of
 a frame: what the loop does next, reading input for the following frame,
-happens after the wait and is as fresh as it can be. No frame is drawn that is
-not shown.
+happens after the wait and is as fresh as it can be. Few frames are drawn
+that are not shown.
 
 The two waits differ:
 - The GPU is always waited for, on every system and for as long as it takes.
@@ -2113,7 +2150,7 @@ function begin_commands!(window::Window)
     window.in_pass = false
     window.pass_target = window.pass_depth = nothing
     window.graphics.pass_known = false
-    window.pending = window.frame_serial += 1
+    window.pending = window.frame
     return Commands(window, window.graphics.frame_commands,
                  target.color_images[index + 1], target.color_views[index + 1],
                  target.width, target.height, target.depth_image, target.depth_view,
