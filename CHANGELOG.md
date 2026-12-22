@@ -20,6 +20,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - On X11, frames are shown sooner: `end_drawing!` and `submit_commands!` wait
   until the graphics driver has presented the frame, if it can say so
   (`VK_KHR_present_wait`), so that finished frames do not pile up in its queue.
+- Frames of the software renderer are shown sooner on X11 and macOS: the wait
+  that keeps them to 60 a second comes after a frame is shown, not before.
 
 ## [v0.1.0](https://github.com/nhz2/FrontPane.jl/tree/v0.1.0) - 2026-12-17
 
