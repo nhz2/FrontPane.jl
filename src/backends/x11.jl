@@ -692,6 +692,10 @@ function _show_pixels!(backend::X11Backend, request::Request)
     return
 end
 
+# Nothing else keeps finished frames from waiting in the driver's queue: X11
+# does not say when it is ready for the next one, as Wayland does.
+_paced_by_driver(::X11Backend) = true
+
 # Names in the cursor theme, then the shape in the classic cursor font to fall back on.
 const X11_CURSORS = (
     (("default", "left_ptr"), 68),              # arrow

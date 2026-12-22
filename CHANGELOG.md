@@ -17,6 +17,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   copy between buffers of either kind in the frame, and
   `fill_buffer!(commands, dst, value::UInt32; offset, bytes)` a fill of one.
 - Every frame ends with a barrier that makes what it wrote visible to the CPU.
+- On X11, frames are shown sooner: `end_drawing!` and `submit_commands!` wait
+  until the graphics driver has presented the frame, if it can say so
+  (`VK_KHR_present_wait`), so that finished frames do not pile up in its queue.
 
 ## [v0.1.0](https://github.com/nhz2/FrontPane.jl/tree/v0.1.0) - 2026-12-17
 

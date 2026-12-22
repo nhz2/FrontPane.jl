@@ -6,7 +6,7 @@
 # `submit_commands!` hands the frame to the GPU and to the display's queue, waits
 # for the GPU to finish drawing it, however long that takes, and then, where
 # the window system says so, for the display to take it (see its documentation
-# and `_after_present`). So only one frame is ever in the works, and the GPU is
+# and `_after_present` and `_wait_presented`). So only one frame is ever in the works, and the GPU is
 # idle whenever none is: the window has one of each thing a frame needs (its
 # command buffer, the buffers its uploads are copied from, ...), and anything
 # can be replaced between frames without waiting.
@@ -253,6 +253,7 @@ mutable struct Target
     # One per swapchain image: a present may still hold its semaphore when the
     # next frame, which draws to another image, is submitted.
     const render_finished::Vector{VkSemaphore}
+    present_id::UInt64  # the number of the last frame queued in this swapchain, for `_wait_presented`
     stale::Bool      # the swapchain must be rebuilt before the next frame
     rendered::Bool   # offscreen only: the color image holds a finished frame
     # An on-screen window that the software renderer draws: where each frame
@@ -287,6 +288,7 @@ Base.@kwdef mutable struct Graphics <: AbstractGraphics
     # pipelines draw (see `_bind_textures!`).
     pipeline_layout::VkPipelineLayout = VkPipelineLayout(C_NULL)
     compute::Bool = false                       # the queue also runs compute pipelines
+    present_wait::Bool = false                  # frames are waited for with `_wait_presented`
     # The pipeline that draws the interface, one for each kind of render pass
     # it has been drawn in: the formats of the color, depth and stencil
     # attachments, and the samples per pixel.
@@ -926,11 +928,24 @@ function _pick_surface_format(vk, physical_device::VkPhysicalDevice, surface::Vk
     error("the window system offers no 8-bit sRGB surface format")
 end
 
+# The device extensions that `_wait_presented` needs.
+const PRESENT_WAIT_EXTENSIONS = ("VK_KHR_present_id", "VK_KHR_present_wait")
+
+function _has_present_wait(vk, physical_device::VkPhysicalDevice)
+    issubset(PRESENT_WAIT_EXTENSIONS, device_extension_names(vk, physical_device)) || return false
+    features = @vkstruct VkPhysicalDeviceFeatures2(pNext = (
+        VkPhysicalDevicePresentIdFeaturesKHR(), VkPhysicalDevicePresentWaitFeaturesKHR()))
+    vkGetPhysicalDeviceFeatures2(vk, physical_device, features)
+    return features[VkPhysicalDevicePresentIdFeaturesKHR].presentId == VK_TRUE &&
+           features[VkPhysicalDevicePresentWaitFeaturesKHR].presentWait == VK_TRUE
+end
+
 # `chain` is the feature structures the application asked for; the baseline
-# is turned on in them, or added to them.
+# is turned on in them, or added to them, and so is what `_wait_presented`
+# needs, with `present_wait`.
 function _create_device(vk, physical_device::VkPhysicalDevice, family::Integer,
                         extensions::Vector{String}, features::VkPhysicalDeviceFeatures,
-                        chain::Vector{_VkLink})
+                        chain::Vector{_VkLink}, present_wait::Bool)
     tags = UInt32[UInt32(link.structure_type) for link in chain]
     allunique(tags) || throw(ArgumentError("the same structure is given twice in the device features"))
     UInt32(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) in tags && throw(ArgumentError(
@@ -947,6 +962,12 @@ function _create_device(vk, physical_device::VkPhysicalDevice, family::Integer,
         push!(links, _vk_link(VkDeviceCreateInfo, @vkstruct VkPhysicalDeviceVulkan12Features()))
     UInt32(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES) in tags ||
         push!(links, _vk_link(VkDeviceCreateInfo, @vkstruct VkPhysicalDeviceVulkan13Features()))
+    if present_wait
+        UInt32(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR) in tags ||
+            push!(links, _vk_link(VkDeviceCreateInfo, @vkstruct VkPhysicalDevicePresentIdFeaturesKHR()))
+        UInt32(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR) in tags ||
+            push!(links, _vk_link(VkDeviceCreateInfo, @vkstruct VkPhysicalDevicePresentWaitFeaturesKHR()))
+    end
     info = @vkstruct VkDeviceCreateInfo(
         pQueueCreateInfos = VkDeviceQueueCreateInfo(queueFamilyIndex = family, queueCount = 1,
                                                     pQueuePriorities = 1.0f0),
@@ -966,6 +987,10 @@ function _create_device(vk, physical_device::VkPhysicalDevice, family::Integer,
     features13 = info[VkPhysicalDeviceVulkan13Features]
     features13.dynamicRendering = true
     features13.synchronization2 = true
+    if present_wait
+        info[VkPhysicalDevicePresentIdFeaturesKHR].presentId = true
+        info[VkPhysicalDevicePresentWaitFeaturesKHR].presentWait = true
+    end
     device = @vkout VkDevice vkCreateDevice(vk, physical_device, info, C_NULL)
     _vk_load_device!(_vk_table(vk), device)
     return device
@@ -1462,7 +1487,7 @@ function _create_target(w, width::Int, height::Int, old::Union{Nothing,Target})
     end
     target = Target(width, height, swapchain, VkImage[], VkDeviceMemory(C_NULL), VkImageView[],
                     VkImage(C_NULL), VkDeviceMemory(C_NULL), VkImageView(C_NULL), VkSemaphore[],
-                    false, false, nothing)
+                    UInt64(0), false, false, nothing)
     try
         color_memory = VkDeviceMemory(C_NULL)
         if offscreen
@@ -1482,7 +1507,7 @@ function _create_target(w, width::Int, height::Int, old::Union{Nothing,Target})
         # The fields above are constant; a target that is complete replaces the draft.
         target = Target(width, height, swapchain, target.color_images, color_memory,
                         target.color_views, depth_image, depth_memory, depth_view,
-                        target.render_finished, false, false, nothing)
+                        target.render_finished, UInt64(0), false, false, nothing)
         if offscreen && w.handle != C_NULL
             target.readback = _cpu_buffer!(g, 4 * width * height)
         end
@@ -1707,9 +1732,37 @@ end
 
 # Returns the result code, which may be an error.
 function _queue_present(w, target::Target, image_index::Int)
-    info = @vkstruct VkPresentInfoKHR(pWaitSemaphores = target.render_finished[image_index + 1],
+    # Two calls, so that the type of each structure is known when compiling.
+    if w.graphics.present_wait
+        target.present_id += 1
+        info = @vkstruct VkPresentInfoKHR(pNext = VkPresentIdKHR(pPresentIds = target.present_id),
+            pWaitSemaphores = target.render_finished[image_index + 1],
+            pSwapchains = target.swapchain, pImageIndices = UInt32(image_index))
+        return vkQueuePresentKHR(w, w.queue, info)
+    end
+    plain = @vkstruct VkPresentInfoKHR(pWaitSemaphores = target.render_finished[image_index + 1],
         pSwapchains = target.swapchain, pImageIndices = UInt32(image_index))
-    return vkQueuePresentKHR(w, w.queue, info)
+    return vkQueuePresentKHR(w, w.queue, plain)
+end
+
+# Wait until the driver has presented the last frame queued in `target`, so that
+# the next one is drawn from input as new as can be. Otherwise an application
+# that draws faster than the display refreshes keeps the swapchain's queue full,
+# and every frame waits in it behind those before, for a refresh each.
+#
+# With Mesa, a frame is presented when it is in the window. With NVIDIA's
+# driver it is when the frame is next in line, a refresh before that: one still
+# waits while the next is drawn, but no more than one.
+function _wait_presented(w, target::Target)
+    # Not for good: nothing may be presented in a window that is covered, or on
+    # a display that is off.
+    code = vkWaitForPresentKHR(w, w.device, target.swapchain, target.present_id, FRAME_WAIT_NS)
+    if code == VK_ERROR_OUT_OF_DATE_KHR || code == VK_SUBOPTIMAL_KHR
+        target.stale = true
+    elseif code != VK_TIMEOUT
+        _vk_checked(code, "vkWaitForPresentKHR")
+    end
+    return
 end
 
 # ---------------------------------------------------------------------------
@@ -1843,7 +1896,7 @@ function _end_frame!(w, image_index::Int)
     g = w.graphics
     target = w.target::Target
     onscreen = !isnull(target.swapchain)
-    submitted = false
+    submitted = queued = false
     try
         # The image leaves the layout it was drawn to in: for the display, or
         # for `screenshot` to copy from.
@@ -1888,6 +1941,7 @@ function _end_frame!(w, image_index::Int)
             else
                 _vk_checked(code, "vkQueuePresentKHR")
             end
+            queued = code != VK_ERROR_OUT_OF_DATE_KHR
             @atomic w.inbox.presented = _pack_size(target.width, target.height)
             @atomic w.inbox.frames += 1
         end
@@ -1900,6 +1954,7 @@ function _end_frame!(w, image_index::Int)
     end
     # Only now for the display, and that wait has a limit of its own.
     onscreen && _after_present(w.handle)
+    queued && g.present_wait && _wait_presented(w, target)
     target.readback === nothing || _show_frame!(w, target)
     return
 end
